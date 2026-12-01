@@ -74,6 +74,25 @@ export function crearSincronizador({
     const estado = new Map();
     /** cuenta → promesa de la pasada de cuerpos en curso */
     const cuerpos = new Map();
+    /**
+     * Los `c_` de los que ya se avisó hace poco. El mismo correo en dos cuentas (un Cco, una lista) llega dos veces, y en la puerta
+     * eso sería dos avisos al iPhone del mismo correo: se avisa una vez (auditoría del PR #2, punto 2.1).
+     */
+    const avisados = new Map();
+    /** Lo que un aviso así dura en la memoria: más que cualquier pasada, menos que volver a bajar la ventana entera. */
+    const AVISO_MS = 30 * 60_000;
+    /** Los ids que todavía no se han avisado (y los apunta). */
+    const sinAvisar = ids => {
+        const limite = ahora() - AVISO_MS;
+        for (const [id, cuando] of avisados) if (cuando < limite) avisados.delete(id);
+        const nuevos = [];
+        for (const id of ids) {
+            if (avisados.has(id)) continue;
+            avisados.set(id, ahora());
+            nuevos.push(id);
+        }
+        return nuevos;
+    };
     let parado = true;
     const relojes = new Set();
     const idle = new Map();
@@ -605,7 +624,9 @@ export function crearSincronizador({
         }
         const { nuevos: internos } = cuenta.tipo === "gmail" ? await incrementalGmail(cuenta) : await pasadaImap(cuenta);
         // Lo que sale de aquí habla ya en los ids del contrato (§6): el de dentro no sale del servidor.
-        const nuevos = internos.map(id => almacen.mensaje(id)?.id_c ?? id);
+        const todos = internos.map(id => almacen.mensaje(id)?.id_c ?? id);
+        // El aviso, una sola vez por correo aunque esté en dos cuentas.
+        const nuevos = sinAvisar(todos);
         if (nuevos.length) {
             // Contrato §8: el correo nuevo emite un evento que **pide aviso** (la puerta manda el aviso al iPhone: ninguna app
             // habla con Apple). Los ids son los `c_` del contrato §6.
@@ -620,7 +641,7 @@ export function crearSincronizador({
             }
         }
         await bajarCuerpos(cuenta);
-        return { nuevos };
+        return { nuevos: todos };
     }
 
     /**

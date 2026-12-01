@@ -270,6 +270,22 @@ const MIGRACIONES = [
         )`);
         db.exec("CREATE INDEX IF NOT EXISTS oauth_estados_creado ON oauth_estados(creado)");
         db.exec("DELETE FROM estado WHERE clave LIKE 'oauth:estado:%'");
+    },
+    // 4 → 5: el `c_` es único **por cuenta**, no en toda la copia (auditoría del PR #2, punto 2.1). El mismo `Message-ID` puede
+    // estar en dos buzones (un Cco, una lista), y con el índice único de antes la segunda pasada borraba la fila de la primera.
+    db => {
+        db.exec("DROP INDEX IF EXISTS mensajes_id_c");
+        // Una base muy vieja (la del prototipo) no tiene todavía la columna: la puso la migración 1 → 2, que va antes que esta; si
+        // por lo que sea no está, no hay nada que limpiar.
+        const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        if (columnas.has("id_c")) {
+            // Si una base vieja tuviera dos filas iguales dentro de la misma cuenta, se queda la última (no había forma de que
+            // pasara, pero crear el índice con una base así fallaría y la base no abriría).
+            db.exec(`DELETE FROM mensajes WHERE id_c IS NOT NULL AND rowid NOT IN (
+                SELECT MAX(rowid) FROM mensajes WHERE id_c IS NOT NULL GROUP BY cuenta, id_c
+            )`);
+        }
+        db.exec("CREATE UNIQUE INDEX IF NOT EXISTS mensajes_cuenta_id_c ON mensajes(cuenta, id_c)");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -528,9 +544,12 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             const faltan = CAMPOS.filter(c => !(c in fila));
             for (const c of faltan) fila[c] = DEFAULTS[c] ?? null;
             if (!fila.id_c) fila.id_c = idCDe(m);
-            // El mismo correo es **una sola fila**, aunque lo haya escrito el motor (un enviado, un borrador) y vuelva luego
-            // desde el proveedor con otro id de dentro: se adopta el asiento nuevo y se va el viejo, con el `c_` intacto.
-            const igual = sql("SELECT id, rowid AS fila FROM mensajes WHERE id_c = ? AND id <> ?").get(fila.id_c, m.id);
+            // El mismo correo es **una sola fila dentro de su cuenta**, aunque lo haya escrito el motor (un enviado, un borrador) y
+            // vuelva luego desde el proveedor con otro id de dentro: se adopta el asiento nuevo y se va el viejo, con el `c_`
+            // intacto. Entre cuentas **no** se adopta: el mismo `Message-ID` en dos buzones son dos copias, y una no puede borrar a
+            // la otra (auditoría del PR #2, punto 2.1).
+            const igual = sql("SELECT id, rowid AS fila FROM mensajes WHERE id_c = ? AND cuenta = ? AND id <> ?")
+                .get(fila.id_c, fila.cuenta, m.id);
             if (igual) {
                 borrarIndice(igual.fila);
                 sql("DELETE FROM mensajes WHERE id = ?").run(igual.id);
@@ -545,24 +564,36 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      * El id de dentro (`<cuenta>.g.<gid>` o `<cuenta>.<corto>.<uid>`) a partir de cualquiera de los dos: el de siempre o el `c_`
      * del contrato. Así la API y las acciones del prototipo aceptan los dos sin duplicar código.
      */
-    const internoDe = id => {
+    const internoDe = (id, { cuenta = null } = {}) => {
         const texto = String(id ?? "");
         if (!texto) return null;
-        if (sql("SELECT 1 AS hay FROM mensajes WHERE id = ?").get(texto)) return texto;
-        return sql("SELECT id FROM mensajes WHERE id_c = ?").get(texto)?.id ?? null;
+        const interno = sql("SELECT 1 AS hay FROM mensajes WHERE id = ?").get(texto);
+        if (interno && !cuenta) return texto;
+        if (interno && cuenta) return sql("SELECT id FROM mensajes WHERE id = ? AND cuenta = ?").get(texto, cuenta) ? texto : null;
+        // Un `c_` puede estar en dos cuentas (el mismo correo en dos buzones): con cuenta, la suya; sin ella, la primera en el
+        // tiempo (el orden es fijo, así que dos llamadas seguidas dan la misma).
+        const filas = cuenta
+            ? sql("SELECT id FROM mensajes WHERE id_c = ? AND cuenta = ? ORDER BY fecha, id LIMIT 1").all(texto, cuenta)
+            : sql("SELECT id FROM mensajes WHERE id_c = ? ORDER BY fecha, id LIMIT 1").all(texto);
+        return filas[0]?.id ?? null;
     };
 
-    /** La fila entera de un mensaje, con lo que va en JSON ya leído. `null` si no está. Acepta el id de siempre o el `c_`. */
-    const mensaje = id => {
-        const interno = internoDe(id);
+    /**
+     * La fila entera de un mensaje, con lo que va en JSON ya leído. `null` si no está. Acepta el id de siempre o el `c_`; con
+     * `{ cuenta }`, el de esa cuenta (el mismo `Message-ID` puede estar en dos).
+     */
+    const mensaje = (id, opciones = {}) => {
+        const interno = internoDe(id, opciones);
         if (!interno) return null;
         const f = sql("SELECT * FROM mensajes WHERE id = ?").get(interno);
         return f ? leerMensaje(f) : null;
     };
 
-    /** La fila por su `c_` (el id del contrato). */
-    const mensajePorC = idC => {
-        const f = sql("SELECT * FROM mensajes WHERE id_c = ?").get(String(idC ?? ""));
+    /** La fila por su `c_` (el id del contrato); con `{ cuenta }`, la de esa cuenta. */
+    const mensajePorC = (idC, { cuenta = null } = {}) => {
+        const f = cuenta
+            ? sql("SELECT * FROM mensajes WHERE id_c = ? AND cuenta = ? ORDER BY fecha, id LIMIT 1").get(String(idC ?? ""), cuenta)
+            : sql("SELECT * FROM mensajes WHERE id_c = ? ORDER BY fecha, id LIMIT 1").get(String(idC ?? ""));
         return f ? leerMensaje(f) : null;
     };
 

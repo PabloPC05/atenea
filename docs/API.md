@@ -142,6 +142,12 @@ el servidor decide con la misma función que comprueba el permiso, así que lo q
 - La Cco: a Gmail se le manda **con** `Bcc:` (si no, se pierde), al SMTP sin ella (se manda a cada destinatario), y la copia de
   Enviados la conserva.
 
+### El mismo correo en dos cuentas
+
+El `c_` sale del `Message-ID`, así que **el mismo correo en dos buzones tiene el mismo `c_`** (un Cco, una lista): son dos copias,
+una por cuenta, y ninguna borra a la otra. Donde hace falta decir cuál, se manda `cuenta`. El aviso de correo nuevo sale **una vez**
+por correo, aunque llegue por dos cuentas.
+
 ### Borradores con versiones
 
 `guardar_borrador` sin `id` crea (versión 1). Con `id`, **hace falta `version`** (la que devolvió `leer_borrador`):

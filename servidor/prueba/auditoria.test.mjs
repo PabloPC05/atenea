@@ -445,3 +445,68 @@ function verificarMala(memoria) {
         return e.codigo;
     }
 }
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 2.1. El mismo Message-ID en dos cuentas                                                                            */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/** Un mensaje de juguete (RFC 822) con su `Message-ID`: el mismo en las dos cuentas. */
+const mensajeIgual = () => Buffer.from([
+    "From: Luis <luis@ejemplo.com>",
+    "To: Ana <ana@ejemplo.com>",
+    "Cc: dos@ejemplo.com",
+    "Subject: Para las dos cuentas",
+    "Date: Mon, 02 Nov 2026 10:00:00 +0100",
+    "Message-ID: <igual@ejemplo.com>",
+    "",
+    "El mismo correo, en dos buzones.",
+    ""
+].join("\r\n"), "utf8");
+
+test("2.1: el mismo Message-ID en dos cuentas deja dos copias y un solo aviso", async () => {
+    const carpeta = temporal("correo-auditoria-doscuentas-");
+    const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });
+    const imap = await levantarImapJuguete({
+        cuentas: [
+            { usuario: "ana@ejemplo.com", contrasena: "clave", carpetas: { INBOX: { mensajes: [{ fuente: mensajeIgual(), flags: [] }] } } },
+            { usuario: "ana@ejemplo.org", contrasena: "clave", carpetas: { INBOX: { mensajes: [{ fuente: mensajeIgual(), flags: [] }] } } }
+        ]
+    });
+    try {
+        const ids = [];
+        const conectores = crearConectores({ permisos: { tokenDe: async () => "x", olvidar: () => {} }, opciones: { base: carpeta }, log: () => {} });
+        for (const [id, correo] of [["aaaa111122", "ana@ejemplo.com"], ["bbbb222233", "ana@ejemplo.org"]]) {
+            almacen.guardarCuenta({
+                id, correo, tipo: "imap", nombre: correo, remitentes: [{ name: "", address: correo }],
+                config: { imap: { host: "127.0.0.1", puerto: imap.puerto, tls: false, usuario: correo, clave: { valor: "clave" } } }
+            });
+            almacen.guardarCarpeta(id, { ruta: "INBOX", nombre: "Recibidos", uso: "entrada" });
+            ids.push(id);
+        }
+        const sincro = crearSincronizador({
+            almacen, conectores, log: () => {}, ventanaDias: 180, maxInicial: 100, conIdle: false,
+            cadaMs: 1e9, cadaGmailMs: 1e9
+        });
+        const uno = await sincro.sincronizar(ids[0]);
+        assert.equal(uno.nuevos.length, 1, JSON.stringify(uno));
+        const dos = await sincro.sincronizar(ids[1]);
+        assert.equal(dos.nuevos.length, 1, JSON.stringify(dos));
+
+        // Dos copias, una por cuenta (antes la segunda borraba la fila de la primera).
+        const filas = almacen.listar({ n: 50 });
+        assert.equal(filas.length, 2, `la copia tiene ${filas.length} correos: ${JSON.stringify(filas.map(f => `${f.cuenta} ${f.id_c}`))}`);
+        assert.deepEqual([...new Set(filas.map(f => f.id_c))], [uno.nuevos[0]], "el c_ es el mismo en las dos cuentas");
+        assert.deepEqual(filas.map(f => f.cuenta).sort(), ["aaaa111122", "bbbb222233"]);
+        // Y el `c_` sigue resolviendo (con la cuenta, o con la primera de ellas).
+        assert.ok(almacen.mensaje(uno.nuevos[0]), "el c_ dejó de resolver");
+        assert.ok(almacen.mensaje(uno.nuevos[0], { cuenta: "bbbb222233" }), "el c_ no resuelve con su cuenta");
+        // Un solo aviso para el mismo correo: la puerta no manda dos al iPhone.
+        const eventos = almacen.eventos({ limite: 50 }).filter(e => e.tipo === "correo_nuevo");
+        assert.equal(eventos.length, 1, `hay ${eventos.length} avisos de correo nuevo: ${JSON.stringify(eventos.map(e => e.datos))}`);
+        assert.deepEqual(eventos[0].datos.ids, [uno.nuevos[0]]);
+    } finally {
+        almacen.cerrar();
+        await imap.cerrar();
+        rmSync(carpeta, { recursive: true, force: true });
+    }
+});
