@@ -6,8 +6,8 @@
 
 # El paquete de la puerta y del contrato común, con las dos órdenes de la batería.
 #
-# OJO: `npmDepsHash` no se ha podido calcular aquí (en la máquina donde se escribió esto no había Nix). La
-# primera vez que se construya, Nix dirá el hash verdadero; se pega en su sitio y ya está.
+# `npmDepsHash` es el de `package-lock.json` (calculado con Nix 2.34 y Node 22): si cambian las dependencias,
+# hay que poner el nuevo. Nix lo dice al construir: «got: sha256-…».
 
 buildNpmPackage rec {
   pname = "atenea-puerta";
@@ -16,7 +16,7 @@ buildNpmPackage rec {
   src = lib.cleanSource ../.;
   nodejs = nodejs_22;
 
-  npmDepsHash = lib.fakeHash;
+  npmDepsHash = "sha256-chyNW4i4Jm28B9vgOqJxxdlltkB8MXT4VkGZ7pVx1Co=";
   npmWorkspaces = [
     "paquetes/contrato"
     "puerta"
@@ -31,7 +31,9 @@ buildNpmPackage rec {
   installPhase = ''
     runHook preInstall
 
-    mkdir -p $out/lib/atenea $out/bin
+    mkdir -p $out/lib/atenea $out/bin $out/share/licenses/atenea-puerta
+    # La AGPL-3.0 pide entregar la licencia junto con el programa (§4 y §5 de la propia licencia).
+    install -Dm644 LICENSE $out/share/licenses/atenea-puerta/LICENSE
     cp -r node_modules $out/lib/atenea/
     cp -r paquetes $out/lib/atenea/
     cp -r puerta $out/lib/atenea/

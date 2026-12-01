@@ -40,6 +40,9 @@ COPY --from=construccion /app/paquetes/contrato/dist ./paquetes/contrato/dist
 COPY --from=construccion /app/puerta/package.json ./puerta/package.json
 COPY --from=construccion /app/puerta/dist ./puerta/dist
 
+# La AGPL-3.0 va con el programa: la imagen que se distribuye lleva su licencia.
+COPY LICENSE /usr/share/licenses/atenea-puerta/LICENSE
+
 # Que el usuario de la puerta pueda leerlo todo aunque el contexto traiga modos raros.
 RUN chmod -R a+rX /app
 

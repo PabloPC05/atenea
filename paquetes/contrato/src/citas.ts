@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 los autores de Atenea
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
+
 /**
  * Las citas del contrato (§6): lo que las apps escriben en la memoria para nombrar un documento, un correo o
  * una nota. Se formatean en un solo sitio para que la memoria las pueda buscar sin sorpresas.

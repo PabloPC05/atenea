@@ -13,12 +13,94 @@
       paraCada = f: nixpkgs.lib.genAttrs sistemas (sistema: f nixpkgs.legacyPackages.${sistema});
     in
     {
-      # El módulo de la puerta. Se puede importar tal cual desde otra configuración de NixOS.
+      # El módulo de la puerta, con los dos nombres: `default` es el que pide el contrato (§9).
       nixosModules.puerta = ./nixos/puerta.nix;
+      nixosModules.default = ./nixos/puerta.nix;
 
       packages = paraCada (pkgs: {
         puerta = pkgs.callPackage ./nixos/paquete.nix { };
       });
+
+      # Lo que comprueba `nix flake check`: que el módulo evalúe de verdad (con apps y sin ellas, que es lo
+      # que rompía la aserción) y que la configuración que escribe lleve las rutas que toca. No construye el
+      # sistema entero: solo evalúa su derivación (`builtins.seq` la fuerza) y el fichero de configuración.
+      checks = paraCada (
+        pkgs:
+        let
+          lib = nixpkgs.lib;
+          sistema = pkgs.stdenv.hostPlatform.system;
+
+          configurar = ajustes:
+            lib.nixosSystem {
+              system = sistema;
+              modules = [
+                self.nixosModules.puerta
+                {
+                  services.atenea.puerta =
+                    {
+                      enable = true;
+                      origen = "https://atenea.ejemplo.com";
+                    }
+                    // ajustes;
+                  boot.loader.grub.enable = false;
+                  fileSystems."/" = {
+                    device = "/dev/sda1";
+                    fsType = "ext4";
+                  };
+                  system.stateVersion = "24.11";
+                }
+              ];
+            };
+
+          toplevelDe = ajustes: (configurar ajustes).config.system.build.toplevel.drvPath;
+          configuracionDe = ajustes: (configurar ajustes).config.environment.etc."atenea/puerta.json".source;
+
+          conApps = {
+            apps = {
+              correo = {
+                url = "http://127.0.0.1:8791";
+                claveArchivo = "/run/secrets/correo.clave";
+              };
+              archivos = {
+                url = "http://127.0.0.1:8792";
+                credencial = "/run/secrets/archivos.clave";
+                rutasPublicas = [ "/api/v1/archivos/compartido/*" ];
+                plazoMs = 1500;
+              };
+            };
+            avisos = {
+              credencial = "/run/secrets/atenea-apns.p8";
+              equipo = "EQUIPO1234";
+              keyId = "CLAVE12345";
+              tema = "com.ejemplo.atenea";
+            };
+          };
+
+          sinApps = { };
+        in
+        {
+          # Con apps y sin ellas: la aserción de las claves de las apps se evaluaba contra un conjunto.
+          modulo-evalua = builtins.seq (toplevelDe conApps) (
+            builtins.seq (toplevelDe sinApps) (
+              pkgs.runCommandLocal "atenea-modulo-evalua" { } ''
+                echo 'el módulo de la puerta evalúa con apps y sin ellas' > $out
+              ''
+            )
+          );
+
+          # Y lo que escribe: las claves por credencial de systemd, también la .p8 de APNs.
+          modulo-configuracion = pkgs.runCommandLocal "atenea-modulo-configuracion" { } ''
+            grep -q '/run/secrets/correo.clave' ${configuracionDe conApps}
+            grep -q '/run/credentials/atenea-puerta.service/archivos.clave' ${configuracionDe conApps}
+            grep -q '/run/credentials/atenea-puerta.service/apns.p8' ${configuracionDe conApps}
+            grep -q '"plazoMs": 1500' ${configuracionDe conApps}
+            # Las claves que no se dicen salen como null, y el binario tiene que leerlas como «no está»:
+            # por eso está la prueba de config.ts con esta misma forma.
+            grep -q '"plazoMs": null' ${configuracionDe conApps}
+            echo 'la configuración generada es la que toca' > $out
+          '';
+        }
+      );
 
       apps = paraCada (pkgs: {
         puerta = {

@@ -30,6 +30,15 @@ let
     inherit (app) plazoMs tamanoMaximo rutasPublicas;
   };
 
+  # La clave `.p8` de APNs, por el mismo camino que las de las apps.
+  claveApns =
+    if cfg.avisos == null then
+      null
+    else if cfg.avisos.credencial != null then
+      "/run/credentials/${nombreDelServicio}.service/apns.p8"
+    else
+      cfg.avisos.claveArchivo;
+
   ajustes =
     {
       escucha = cfg.escucha;
@@ -48,7 +57,7 @@ let
     }
     // lib.optionalAttrs (cfg.avisos != null) {
       avisos = {
-        claveArchivo = cfg.avisos.claveArchivo;
+        claveArchivo = claveApns;
         inherit (cfg.avisos)
           equipo
           keyId
@@ -58,9 +67,14 @@ let
       };
     };
 
-  credenciales = lib.mapAttrsToList (nombre: app: "${nombre}.clave:${app.credencial}") (
+  credencialesDeApps = lib.mapAttrsToList (nombre: app: "${nombre}.clave:${app.credencial}") (
     lib.filterAttrs (_nombre: app: app.credencial != null) cfg.apps
   );
+
+  credencialesApns =
+    if cfg.avisos != null && cfg.avisos.credencial != null then [ "apns.p8:${cfg.avisos.credencial}" ] else [ ];
+
+  credenciales = credencialesDeApps ++ credencialesApns;
 in
 {
   options.services.atenea.puerta = {
@@ -146,8 +160,10 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Si se hace caso a `X-Forwarded-For` para los límites de intentos. Ponlo a `false` si la puerta no está
-        detrás de un proxy de confianza.
+        Si se hace caso a `X-Forwarded-For` para los límites de intentos. Como el binario, viene activado: el
+        contrato (§3) pone un proxy delante de la puerta, y sin esto todos los clientes comparten un solo cubo.
+        Solo se cree el **último** salto de la cabecera, y solo si quien llama es de loopback o de la red
+        privada, así que exponer la puerta directamente no abre nada.
       '';
     };
 
@@ -210,8 +226,18 @@ in
         lib.types.submodule {
           options = {
             claveArchivo = lib.mkOption {
-              type = lib.types.str;
-              description = "La clave `.p8` de APNs de la instalación.";
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              description = "La clave `.p8` de APNs de la instalación, tal cual, sin pasar por systemd.";
+            };
+            credencial = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "/run/secrets/atenea-apns.p8";
+              description = ''
+                La clave `.p8` de APNs como credencial de systemd del servicio: es la forma que el contrato
+                recomienda para los secretos (§9).
+              '';
             };
             equipo = lib.mkOption {
               type = lib.types.str;
@@ -242,10 +268,15 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = lib.all (
-          _nombre: app: (app.credencial != null) != (app.claveArchivo != null)
-        ) cfg.apps;
+        assertion = lib.all (app: (app.credencial != null) != (app.claveArchivo != null)) (
+          lib.attrValues cfg.apps
+        );
         message = "services.atenea.puerta.apps.<nombre>: pon «credencial» o «claveArchivo», pero no las dos ni ninguna.";
+      }
+      {
+        assertion =
+          cfg.avisos == null || (cfg.avisos.credencial != null) != (cfg.avisos.claveArchivo != null);
+        message = "services.atenea.puerta.avisos: pon «credencial» o «claveArchivo», pero no las dos ni ninguna.";
       }
       {
         assertion = !cfg.confiarProxy || cfg.escucha == "127.0.0.1" || cfg.escucha == "::1";

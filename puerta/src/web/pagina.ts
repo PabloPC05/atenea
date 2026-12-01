@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 los autores de Atenea
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
+
 /** La página del dueño (contrato §4.1 y §4.2): entrar, dispositivos, emparejar con el QR. Sin framework. */
 
 export const HTML_PAGINA = `<!DOCTYPE html>

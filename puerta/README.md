@@ -20,13 +20,18 @@ Node 22 o posterior y TypeScript. Todo lo que se guarda de una clave o de un tok
 - **El reparto**: `/api/v1/<app>/…` va al servidor de la app, quitando el prefijo; la web de cada app, en
   `/<app>/…`. Las **rutas públicas** que declara cada app pasan sin sesión, con sujeto `anonimo` y sin
   permisos.
+- **Rutas raras, fuera**: una ruta con `%2f`, `%5c`, `%00`, `//` o `..` se rechaza con 400 antes de mirar a qué
+  app va. Se mira la ruta tal y como llega, la que deja el parser de URLs y la decodificada una vez, así que un
+  `..%2f` no puede meter una ruta pública dentro de una privada. Las `X-Atenea-*` que mande el cliente se tiran:
+  las pone la puerta.
 - **La firma** (§4.4): `X-Atenea-Sujeto`, `X-Atenea-Permisos`, `X-Atenea-Hora` y `X-Atenea-Firma` (HMAC-SHA256).
 - **`/api/v1/buscar`** (§7): todas las apps a la vez, con un plazo por app; la que no contesta sale en
   `parciales` y no frena a las demás.
 - **`/api/v1/eventos`** (§8): Server-Sent Events de todas las apps juntos, con `Last-Event-ID` y latido.
 - **Los avisos al iPhone** (§8): guarda los tokens de APNs de cada dispositivo y la clave `.p8`, y manda el
   aviso cuando un evento lo pide.
-- **`/salud`**: para saber si el proceso está vivo, sin sesión y sin tocar a las apps.
+- **`/salud`**: para saber si el proceso está vivo, sin sesión y sin tocar a las apps. Solo dice `estado`:
+  la versión y qué apps hay no se cuentan sin credencial.
 
 ## Cómo se arranca
 
@@ -92,7 +97,8 @@ Hay un ejemplo completo en [`puerta.ejemplo.json`](puerta.ejemplo.json).
 | `recuperacionMinutos` | Vida del enlace de recuperación | `15` |
 | `plazoAppMs` | Plazo por app para búsqueda y eventos | `2000` |
 | `tamanoMaximo` | Tamaño máximo de cuerpo, en bytes | `25 MiB` |
-| `confiarProxy` | Hacer caso a `X-Forwarded-For` para los límites | `false` |
+| `peticionesSimultaneas` | Peticiones a la vez a las apps (`ATENEA_PETICIONES_SIMULTANEAS`) | `64` |
+| `confiarProxy` | Hacer caso a `X-Forwarded-For` para los límites (`ATENEA_CONFIAR_PROXY`) | `true` |
 | `apps` | Las apps (`ATENEA_APPS`, un JSON) | `[]` |
 | `avisos` | Los avisos de APNs | ninguno |
 
@@ -101,6 +107,12 @@ Cada app: `nombre` (minúsculas, números y guiones; `api`, `auth` y `salud` est
 
 De los avisos: `claveArchivo` (la `.p8`), `equipo`, `keyId`, `tema`, `entorno` (`produccion` o `desarrollo`) y,
 para las pruebas, `urlBase` (`ATENEA_APNS_URL`).
+
+`confiarProxy` viene activado porque el contrato (§3) pone un proxy delante de la puerta: sin él, todos los
+clientes comparten un solo cubo en los límites de intentos y unos fallos ajenos dejan al dueño sin emparejar.
+Se cree **el último** salto de `X-Forwarded-For` (el que añade el proxy de casa; los de la izquierda los pone
+el cliente) y solo si quien llama es de loopback o de la red privada, así que exponer el puerto directamente
+tampoco permite elegir tu propio cubo.
 
 Las claves se leen como texto y se les quitan los espacios y saltos de los extremos; se exigen 16 bytes como
 mínimo. Una clave compartida se genera, por ejemplo, con `openssl rand -hex 32 > archivos.clave`, y la misma
@@ -112,26 +124,40 @@ Están aquí para que se puedan discutir, no porque sean invisibles:
 
 1. **Qué firma la firma**. La puerta firma la ruta **tal y como la recibe la app** (con el prefijo ya quitado)
    y la consulta sin tocar. La app puede comprobarlo con lo que tiene delante, sin saber cómo la llamaron.
-   Para los enlaces compartidos se manda además `X-Atenea-Ruta-Publica` con la ruta original: es informativa,
-   no va firmada y no autoriza nada.
+   Se manda además `X-Atenea-Ruta-Original` con la ruta pública por la que se entró: es informativa, no va
+   firmada y no autoriza nada.
 2. **Las rutas públicas se declaran por su ruta pública completa** (`/api/v1/archivos/compartido/*` o
    `/archivos/compartido/*`), y la puerta rechaza al arrancar una declaración que no entre por el prefijo de su
    app. Por defecto solo `GET` y `HEAD`; para otra cosa, `{"ruta": …, "metodos": ["GET", "POST"]}`.
 3. **Qué es un aviso**. Un evento pide aviso si sus `datos` traen `{"aviso": {"titulo": "…", "cuerpo": "…"}}`.
-   La puerta escucha los eventos de todas las apps como `agente:puerta` con permiso `leer` y reparte el aviso
-   entre los tokens apuntados. Las apps no hablan con Apple.
+   La puerta escucha los eventos de todas las apps como un agente de verdad —`Avisos de la puerta`, con permiso
+   `leer`, una fila en la tabla de dispositivos— y reparte el aviso entre los tokens apuntados. Así la app puede
+   comprobar el sujeto y el dueño puede revocarlo como a cualquier otro. Las apps no hablan con Apple.
 4. **Idempotencia** (§5). La puerta reenvía `Idempotency-Key` intacta a las apps y no deduplica nada: el efecto
    de una escritura está en la app, que es quien tiene que recordar la clave. Sus propias escrituras ya son
    idempotentes por naturaleza (crear un código que caduca, revocar), y guardar la respuesta de `emparejar`
    dejaría la clave del dispositivo recuperable en la base de datos, en contra de §4.2.
 5. **El QR** se entrega como `data:` URL con un SVG, en la misma respuesta que crea el código: así la puerta no
-   guarda el código en claro (solo su `sha256`) y no hay que volver a pedirlo.
+   guarda el código en claro (solo su `sha256`) y no hay que volver a pedirlo. La web del dueño pinta ese
+   `data:` directamente; no hay ninguna ruta que sirva el QR aparte.
 6. **Un solo origen, sin CORS**. La puerta no pone `Access-Control-Allow-Origin`: no quiere que nadie la llame
    desde otro sitio con una cookie.
 7. **`anonimo`** llega con la cabecera `X-Atenea-Permisos` vacía, no sin cabecera.
 8. **El ID del correo y el del documento** (`f_`/`c_`) usan base32 de Crockford en minúscula; los ejemplos del
    contrato llevan `0` y `1`, que la RFC 4648 no tiene, así que se elige el alfabeto que sí encaja con ellos. Lo
    hace el paquete [`@atenea/contrato`](../paquetes/contrato/README.md), que es el que usan las apps.
+
+9. **Crear identidades y revocarlas es solo del dueño**, con la sesión abierta en la web (§4.2, paso 1). Un
+   agente con `gestionar` trabaja con lo que hay, pero no crea códigos de emparejamiento ni revoca a otros: si
+   lo hiciera, cualquier clave de agente comprometida se fabricaría claves nuevas con más permisos.
+10. **Un solo código de arranque vivo**. Al arrancar sin passkeys se quema el código anterior y se da uno nuevo,
+   que se dice una sola vez (en la salida de error, que es lo que se lee en el registro del servicio). No se
+   reutiliza el anterior porque solo se guarda su `sha256`.
+11. **Límites de lo que se acumula**: como mucho `peticionesSimultaneas` peticiones a la vez hacia las apps
+   (503 si se pasa) y cinco flujos de eventos por sujeto (429). Cada cuerpo se lee entero en memoria, así que
+   el tope es lo que evita que veinte subidas a la vez se coman la máquina.
+12. **Los tokens de APNs tienen dueño**: un token vivo que ya es de un dispositivo no se reasigna (409); si
+   estaba revocado, sí (un aparato reinstalado).
 
 ## Docker y NixOS
 
@@ -149,18 +175,25 @@ En la imagen, la configuración se lee de `/etc/atenea/puerta.json` (y las `ATEN
 ella). El contenedor corre con el usuario `atenea-puerta` (uid 10001) y escucha en `0.0.0.0:8790`, así que el
 proxy de delante puede hablarle.
 
-El módulo de NixOS está en `nixosModules.puerta` y se configura con `services.atenea.puerta.*`; las claves de
-las apps se pueden pasar como `credenciales` de systemd (`LoadCredential`), que es lo que recomienda el §9.
+El módulo de NixOS está en `nixosModules.puerta` (y `nixosModules.default`, que es lo que pide el §9) y se
+configura con `services.atenea.puerta.*`; las claves de las apps **y la `.p8` de APNs** se pueden pasar como
+credenciales de systemd (`LoadCredential`), que es lo que recomienda el §9.
+
+```sh
+nix flake check                 # evalúa el módulo con apps y sin ellas y mira la configuración generada
+nix build .#puerta              # el paquete, con su LICENSE dentro
+```
 
 ## Pruebas
 
 ```sh
-npm test          # compila y pasa todo (122 pruebas)
+npm test          # compila y pasa todo (143 pruebas)
 ```
 
 Lo que se prueba: el reparto y el prefijo que se quita, la firma (buena, mala, caducada y con el cuerpo
 cambiado) contra un servidor de juguete que la comprueba de verdad, las passkeys con un autenticador de
 juguete (registro, entrada, repetición de un desafío, origen ajeno, recuperación), el emparejamiento y la
 revocación, los permisos, las rutas públicas, la búsqueda con una app lenta y otra caída, los eventos con
-`Last-Event-ID` y latido, los avisos (con un APNs de juguete por HTTP/2), el QR (contra las matrices de una
-implementación independiente) y la configuración.
+`Last-Event-ID` y latido, los avisos (con un APNs de juguete por HTTP/2), el QR, la configuración, las rutas
+raras, los límites (cabecera reenviada, peticiones a la vez, flujos), la paginación de la búsqueda, las firmas
+repetidas y que el código y la AGPL-3.0 estén donde tienen que estar.

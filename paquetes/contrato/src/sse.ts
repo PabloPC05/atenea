@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 los autores de Atenea
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
+
 /**
  * Los eventos del contrato (§8): `{ tipo, id, fecha, datos }` en Server-Sent Events, con `Last-Event-ID`.
  * Este módulo solo se ocupa del formato de la conexión; el sobre lo pone cada app.

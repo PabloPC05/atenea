@@ -1,3 +1,8 @@
+// SPDX-FileCopyrightText: 2026 los autores de Atenea
+// SPDX-License-Identifier: AGPL-3.0-only
+//
+// Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
+
 /** La hora, en un solo sitio, para que las pruebas puedan mover el reloj si hace falta. */
 export function ahora(): number {
   return Date.now();
