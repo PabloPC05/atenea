@@ -164,6 +164,8 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
   const porRuta = (ruta) => uno(`SELECT ${COLUMNAS} FROM archivos WHERE ruta = ? AND borrado IS NULL`, ruta);
   const vivos = () => preparar(`SELECT ${COLUMNAS} FROM archivos WHERE borrado IS NULL`).all().map(aFila);
   const borrados = () => preparar(`SELECT ${COLUMNAS} FROM archivos WHERE borrado IS NOT NULL ORDER BY borrado DESC`).all().map(aFila);
+  /** Lo mismo, con otro nombre: dentro de `escanear`, `borrados` es la lista del resumen. */
+  const bajas = borrados;
 
   /** Todas las rutas vivas con su ID, de una vez (para listar una carpeta sin preguntar una por una). */
   function idsEnCarpeta(carpeta) {
@@ -364,7 +366,26 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     const cambiados = [];
     const movidos = [];
     const borrados = [];
+    const recuperados = [];
     const hasheados = [];
+
+    /**
+     * Una baja reciente (dentro de los días de la papelera) cuyo archivo ha vuelto: se queda con su ID y con sus datos
+     * de ahora. Se apunta como `archivo_recuperado`, que es lo que es.
+     */
+    const revivir = (fila, rel, info) => {
+      hacer(
+        "UPDATE archivos SET ruta = ?, inodo = ?, tamano = ?, mtime_ns = ?, borrado = NULL, borrado_ruta = NULL, visto = ? WHERE id = ?",
+        rel,
+        info?.inodo ?? fila.inodo,
+        info?.tamano ?? fila.tamano,
+        info?.mtimeNs ?? fila.mtimeNs,
+        ahoraTexto,
+        fila.id,
+      );
+      recuperados.push({ id: fila.id, ruta: rel, deBorrado: fila.borrado });
+      if (emitir) anotarEvento("archivo_recuperado", fila.id, { ruta: rel });
+    };
 
     const vivosPorRuta = new Map(vivos().map((f) => [f.ruta, f]));
     const vistos = new Set();
@@ -391,10 +412,21 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     // 2. Lo que estaba y ha desaparecido: puede ser un movimiento, un renombrado… o que se haya borrado.
     const desaparecidos = [...vivosPorRuta.values()].filter((f) => !vistos.has(f.id));
 
-    // 3. Movimientos: la ruta es nueva y hay un desaparecido con el mismo inodo, tamaño y fecha.
+    // 2b. Y lo que se dio de baja hace poco (dentro de los días de la papelera) vuelve a ser candidato: un archivo que
+    //     sale y entra de la carpeta —`rsync`, una copia de seguridad que se restaura, un conflicto de Syncthing o un
+    //     `mv` que el escaneo pilla en medio— tiene que conservar su ID, como hacía el sistema anterior. Lo que se tiró a
+    //     la papelera a propósito no entra: su copia sigue en `.atenea/papelera/` y recuperarlo es cosa de `/recuperar`.
+    const limitePapelera = ahora - papeleraDias * 24 * 3600 * 1000;
+    const enLaPapelera = new Set(preparar("SELECT id FROM papelera").all().map((f) => f.id));
+    const revivibles = bajas().filter((f) => f.borrado !== null && isoAMs(f.borrado) >= limitePapelera && !enLaPapelera.has(f.id));
+
+    // 3. Movimientos: la ruta es nueva y hay un desaparecido —o uno que se dio de baja hace poco— con el mismo inodo,
+    //    tamaño y fecha. El que vuelve se queda como estaba de vivo, con su ruta nueva y sus datos de ahora.
     const quedan = new Map(pendientes);
-    const sinCasar = [];
-    for (const fila of desaparecidos) {
+    const sinCasar = []; // los que se pueden casar por el contenido (vivos que se fueron y bajas recientes)
+    const porBorrar = []; // de esos, solo los vivos: si no casan, se dan de baja
+    for (const fila of [...desaparecidos, ...revivibles]) {
+      const esVivo = fila.borrado === null;
       let casada = null;
       for (const [rel, info] of quedan) {
         if (coincidePorInodo(fila, info)) {
@@ -404,12 +436,18 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
       }
       if (casada === null) {
         sinCasar.push(fila);
+        if (esVivo) porBorrar.push(fila);
         continue;
       }
+      const info = quedan.get(casada);
       quedan.delete(casada);
-      hacer("UPDATE archivos SET ruta = ?, visto = ? WHERE id = ?", casada, ahoraTexto, fila.id);
-      movidos.push({ id: fila.id, de: fila.ruta, a: casada });
-      if (emitir) anotarEvento("archivo_movido", fila.id, { de: fila.ruta, a: casada });
+      if (esVivo) {
+        hacer("UPDATE archivos SET ruta = ?, visto = ? WHERE id = ?", casada, ahoraTexto, fila.id);
+        movidos.push({ id: fila.id, de: fila.ruta, a: casada });
+        if (emitir) anotarEvento("archivo_movido", fila.id, { de: fila.ruta, a: casada });
+        continue;
+      }
+      revivir(fila, casada, info);
     }
     // 4. Renombrados por el contenido: mismo tamaño y mismo sha256 que uno que ya no está (editor que guarda en un
     //    temporal y luego lo pone en su sitio). Solo si el tamaño coincide, que entonces el hash decide.
@@ -434,11 +472,18 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
         continue;
       }
       porTamano.set(casada.tamano, (porTamano.get(casada.tamano) ?? []).filter((f) => f.id !== casada.id));
-      hacer("UPDATE archivos SET ruta = ?, inodo = ?, mtime_ns = ?, visto = ? WHERE id = ?", rel, info.inodo, info.mtimeNs, ahoraTexto, casada.id);
-      movidos.push({ id: casada.id, de: casada.ruta, a: rel });
-      if (emitir) anotarEvento("archivo_movido", casada.id, { de: casada.ruta, a: rel });
-      const indice = sinCasar.indexOf(casada);
-      if (indice >= 0) sinCasar.splice(indice, 1);
+      if (casada.borrado === null) {
+        hacer("UPDATE archivos SET ruta = ?, inodo = ?, mtime_ns = ?, visto = ? WHERE id = ?", rel, info.inodo, info.mtimeNs, ahoraTexto, casada.id);
+        movidos.push({ id: casada.id, de: casada.ruta, a: rel });
+        if (emitir) anotarEvento("archivo_movido", casada.id, { de: casada.ruta, a: rel });
+      } else {
+        revivir(casada, rel, info);
+      }
+      // Ya está casado: no puede volver a darse de baja en el paso 6.
+      const enSinCasar = sinCasar.indexOf(casada);
+      if (enSinCasar >= 0) sinCasar.splice(enSinCasar, 1);
+      const enPorBorrar = porBorrar.indexOf(casada);
+      if (enPorBorrar >= 0) porBorrar.splice(enPorBorrar, 1);
     }
 
     // 5. Lo que de verdad es nuevo: un ID nuevo.
@@ -459,7 +504,7 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     }
 
     // 6. Lo que sigue sin casar es que ya no está: borrado suave (30 días, recuperable).
-    for (const fila of sinCasar) {
+    for (const fila of porBorrar) {
       hacer("UPDATE archivos SET borrado = ?, borrado_ruta = ?, visto = ? WHERE id = ?", ahoraTexto, fila.ruta, ahoraTexto, fila.id);
       borrados.push({ id: fila.id, ruta: fila.ruta });
       if (emitir) anotarEvento("archivo_borrado", fila.id, { ruta: fila.ruta });
@@ -497,11 +542,12 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
       cambiados: cambiados.length,
       movidos: movidos.length,
       borrados: borrados.length,
+      recuperados: recuperados.length,
       hasheados: hasheados.length,
       purgados,
       conflictos,
       total: encontrados.size,
-      detalle: { nuevos, cambiados, movidos, borrados },
+      detalle: { nuevos, cambiados, movidos, borrados, recuperados },
       fecha: ahoraTexto,
     };
   }

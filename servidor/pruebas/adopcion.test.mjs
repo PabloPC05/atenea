@@ -240,3 +240,75 @@ test("si el origen no es un índice del sistema anterior, se dice y no se toca n
     assert.equal(indice.vivos().length, 0);
   });
 });
+
+test("un nombre en NFD (macOS, rsync, Syncthing) se adopta tal cual, y no cambia de ID al escanear", async () => {
+  // `limpiarRuta` normaliza a NFC; un nombre que en el disco está en NFD («café» con la e y el acento sueltos) se
+  // adoptaba con otra forma, así que el escaneo siguiente no lo reconocía: daba de baja la fila adoptada y le ponía un
+  // ID nuevo al archivo. Es justo lo que la adopción tiene que impedir.
+  await conIndices(async ({ indice, raiz, rutaVieja }) => {
+    const enNfd = "cafe\u0301.txt";
+    escribir(raiz, enNfd, "un café");
+    crearIndiceViejo(rutaVieja, raiz, [{ id: "f_0tt4v9zw", path: enNfd }]);
+
+    const informe = adoptar(indice, { desde: rutaVieja });
+    assert.equal(informe.archivos, 1);
+    assert.deepEqual(informe.conflictos, []);
+    assert.equal(indice.porId("f_0tt4v9zw").ruta, enNfd, "la ruta se adopta con los bytes que tiene en el disco");
+
+    const resumen = await indice.escanear();
+    assert.equal(resumen.nuevos, 0, "el escaneo no puede inventarse un archivo que ya estaba");
+    assert.equal(resumen.borrados, 0, "ni dar de baja la fila adoptada");
+    assert.equal(indice.porRuta(enNfd).id, "f_0tt4v9zw");
+    assert.equal(indice.porId("f_0tt4v9zw").borrado, null);
+  });
+});
+
+test("una ruta que se queda vacía se cuenta como conflicto y no se adopta", async () => {
+  await conIndices(async ({ indice, raiz, rutaVieja }) => {
+    escribir(raiz, "notas.txt", "unas notas");
+    crearIndiceViejo(rutaVieja, raiz, [
+      { id: "f_0tt4v9zw", path: "notas.txt" },
+      { id: "f_1nnnnnnn", path: "./" },
+    ]);
+
+    const informe = adoptar(indice, { desde: rutaVieja });
+    assert.equal(informe.archivos, 1);
+    assert.equal(informe.conflictos.length, 1);
+    assert.equal(informe.conflictos[0].id, "f_1nnnnnnn");
+    assert.match(informe.conflictos[0].motivo, /ruta/);
+    assert.equal(indice.porId("f_1nnnnnnn"), null);
+    assert.equal(indice.vivos().length, 1, "no puede quedar un documento con la ruta vacía");
+  });
+});
+
+test("adoptar dos veces no duplica las citas de un documento que ya no está (file_id nulo)", async () => {
+  await conIndices(async ({ indice, rutaVieja }) => {
+    crearIndiceViejo(rutaVieja, indice.raiz, []);
+    // Una cita sin documento (el sistema anterior también las tenía: `file_id` nulo).
+    const viejo = new DatabaseSync(rutaVieja);
+    viejo.prepare("INSERT INTO doc_refs (file_id, note_path, section, line, cite_text, cited_path, agent, reason, commit_sha, updated_at) VALUES (NULL, ?, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL)").run("Diario.md", 7, "una cita suelta");
+    viejo.close();
+
+    const primera = adoptar(indice, { desde: rutaVieja });
+    assert.equal(primera.citas, 3, "las dos de juguete y la suelta");
+    const segunda = adoptar(indice, { desde: rutaVieja });
+    assert.equal(segunda.citas, 0, "adoptar otra vez no puede duplicar nada");
+    assert.equal(segunda.citasYaEstaban, 3);
+    assert.equal(Number(indice.bd.prepare("SELECT COUNT(*) AS n FROM citas WHERE archivo_id IS NULL").get().n), 1, "la cita sin documento no se duplica");
+  });
+});
+
+test("el informe cuenta los IDs que no acaban en el mismo estado, no solo si la fila existe", async () => {
+  await conIndices(async ({ indice, raiz, rutaVieja }) => {
+    escribir(raiz, "notas.txt", "unas notas");
+    // En el destino ese documento ya existe con su ID, pero en la papelera: el ID no ha cambiado, pero el estado sí.
+    const enDestino = indice.registrar("notas.txt");
+    indice.borrarSuave(enDestino.id, "notas.txt");
+
+    crearIndiceViejo(rutaVieja, raiz, [{ id: enDestino.id, path: "notas.txt" }]);
+    const informe = adoptar(indice, { desde: rutaVieja });
+    assert.equal(informe.yaEstaban, 1);
+    assert.equal(informe.idsCambiados, 1, "antes siempre decía 0: ahora se mira la ruta y el estado");
+    assert.deepEqual(informe.conflictos, []);
+  });
+});

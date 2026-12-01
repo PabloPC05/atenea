@@ -256,3 +256,70 @@ test("registrar no le da un ID a un enlace simbólico", async () => {
     assert.equal(indice.vivos().length, 0);
   });
 });
+
+test("un archivo que se va y vuelve conserva su ID (el que sale y entra de la carpeta)", async () => {
+  // `rsync`, una copia de seguridad que se restaura, un conflicto de Syncthing o un `mv` que el escaneo pilla en medio:
+  // el archivo desaparece (el escaneo lo da de baja) y vuelve. El sistema anterior resucitaba la fila; aquí solo se
+  // miraban las filas vivas, así que el archivo se quedaba con un ID nuevo y la cita vieja apuntaba a la papelera.
+  await conIndice(async ({ indice, raiz, carpeta }) => {
+    escribir(raiz, "a.txt", "el contenido de siempre");
+    await indice.escanear();
+    const id = indice.porRuta("a.txt").id;
+    assert.notEqual(indice.porId(id).sha256, null, "hace falta el hash para reconocerlo por el contenido");
+
+    // Se va: el escaneo lo da de baja.
+    renameSync(join(raiz, "a.txt"), join(carpeta, "fuera.txt"));
+    const fuera = await indice.escanear();
+    assert.equal(fuera.borrados, 1);
+    assert.notEqual(indice.porId(id).borrado, null);
+
+    // Y vuelve con el mismo contenido pero otro inodo, que es lo que hace una copia.
+    copyFileSync(join(carpeta, "fuera.txt"), join(raiz, "a.txt"));
+    const vuelta = await indice.escanear();
+    assert.equal(vuelta.nuevos, 0, "no puede ser un archivo nuevo: es el mismo documento");
+    assert.equal(vuelta.borrados, 0);
+    assert.equal(indice.porRuta("a.txt").id, id);
+    assert.equal(indice.porId(id).borrado, null, "vuelve a estar vivo, no en la papelera");
+  });
+});
+
+test("un archivo que se va y vuelve con el mismo inodo también conserva su ID", async () => {
+  await conIndice(async ({ indice, raiz, carpeta }) => {
+    escribir(raiz, "b.txt", "otro contenido");
+    await indice.escanear();
+    const id = indice.porRuta("b.txt").id;
+
+    renameSync(join(raiz, "b.txt"), join(carpeta, "b.txt"));
+    await indice.escanear();
+    renameSync(join(carpeta, "b.txt"), join(raiz, "b.txt"));
+    const vuelta = await indice.escanear();
+
+    assert.equal(vuelta.nuevos, 0);
+    assert.equal(indice.porRuta("b.txt").id, id);
+    assert.equal(indice.porId(id).borrado, null);
+    assert.equal(indice.porId(id).borradoRuta, null);
+  });
+});
+
+test("lo que se tiró a la papelera a propósito no resucita solo al aparecer un archivo igual", async () => {
+  // La papelera de `/papelera` guarda una copia del archivo: si un archivo nuevo idéntico resucitara esa fila, la copia
+  // se quedaría huérfana y el documento estaría dos veces. Recuperarlo es cosa de `/recuperar`.
+  await conIndice(async ({ indice, raiz, carpeta }) => {
+    escribir(raiz, "c.txt", "contenido de la papelera");
+    await indice.escanear();
+    const id = indice.porRuta("c.txt").id;
+    // Se tira a la papelera como lo hace el servidor: la copia a `.atenea/papelera/` y la fila en `papelera`.
+    mkdirSync(indice.carpetaPapelera, { recursive: true });
+    renameSync(join(raiz, "c.txt"), join(indice.carpetaPapelera, id));
+    indice.anotarEnPapelera({ id, ruta: "c.txt", tipo: "archivo", nombre: "c.txt", copia: id });
+    indice.borrarSuave(id, "c.txt");
+
+    // Y alguien deja un archivo idéntico en la misma ruta.
+    escribir(raiz, "c.txt", "contenido de la papelera");
+    const resumen = await indice.escanear();
+    assert.equal(resumen.nuevos, 1, "es otro documento: el de la papelera sigue donde estaba");
+    assert.notEqual(indice.porRuta("c.txt").id, id);
+    assert.notEqual(indice.porId(id).borrado, null);
+    void carpeta;
+  });
+});

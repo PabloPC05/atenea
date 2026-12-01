@@ -18,7 +18,25 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ALFABETO, LARGO } from "../ids.mjs";
-import { limpiarRuta } from "../rutas.mjs";
+import { METADATOS } from "../rutas.mjs";
+
+/**
+ * La ruta de una fila del índice viejo, como está en el disco: se quitan `.`, `..`, la carpeta de metadatos y los NUL, y
+ * nada más. **No se normaliza el Unicode**: `limpiarRuta` (la de la API) pasa a NFC, y un nombre que en el disco está en
+ * NFD —macOS, `rsync`, Syncthing— se adoptaba con otra forma que el archivo no tiene. El escaneo siguiente no lo
+ * reconocía, daba de baja la fila adoptada y le ponía un ID nuevo: justo lo que la adopción tiene que impedir.
+ */
+export function limpiarRutaAdoptada(crudo) {
+  const trozos = [];
+  for (const trozo of String(crudo ?? "").split("/")) {
+    if (trozo === "" || trozo === ".") continue;
+    if (trozo === "..") throw new Error("la ruta se sale de la carpeta de archivos");
+    if (trozo === METADATOS) throw new Error(`«${METADATOS}» es una carpeta reservada del servidor`);
+    if (trozo.includes("\0")) throw new Error("la ruta lleva un byte nulo");
+    trozos.push(trozo);
+  }
+  return trozos.join("/");
+}
 
 /** ¿Tiene la forma de un ID del contrato? */
 function idValido(id) {
@@ -102,33 +120,45 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
     const insertar = indice.bd.prepare(
       "INSERT INTO archivos (id, ruta, inodo, tamano, mtime_ns, sha256, creado, visto, borrado, borrado_ruta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
-    const buscar = indice.bd.prepare("SELECT id, ruta FROM archivos WHERE id = ?");
+    const buscar = indice.bd.prepare("SELECT id, ruta, borrado FROM archivos WHERE id = ?");
     const enDestino = new Map(indice.bd.prepare("SELECT id, ruta FROM archivos").all().map((f) => [f.id, f.ruta]));
+
+    // Los IDs que no se han adoptado (y por qué), para no volver a contarlos en la comprobación del final.
+    const conflictivos = new Set();
+    const conflictoDe = (id, ruta, motivo) => {
+      conflictivos.add(id);
+      informe.conflictos.push({ id, ruta, motivo });
+    };
 
     if (!simular) indice.bd.exec("BEGIN");
     try {
       for (const fila of filas) {
         const id = String(fila.id);
         if (!idValido(id)) {
-          informe.conflictos.push({ id, ruta: String(fila.path), motivo: "el ID no tiene la forma del contrato (f_ y 8 caracteres)" });
+          conflictoDe(id, String(fila.path), "el ID no tiene la forma del contrato (f_ y 8 caracteres)");
           continue;
         }
+        const esViejo = fila.deleted_at !== null && fila.deleted_at !== undefined;
         let ruta;
         try {
-          ruta = limpiarRuta(fila.path);
+          ruta = limpiarRutaAdoptada(fila.path);
         } catch {
-          informe.conflictos.push({ id, ruta: String(fila.path), motivo: "la ruta no vale en el índice nuevo" });
+          conflictoDe(id, String(fila.path), "la ruta no vale en el índice nuevo");
+          continue;
+        }
+        if (ruta === "") {
+          conflictoDe(id, String(fila.path), "la ruta se queda vacía al limpiarla");
           continue;
         }
         if (ruta !== String(fila.path)) informe.rutasNormalizadas++;
-        if (fila.deleted_at !== null) informe.archivosViejos++;
+        if (esViejo) informe.archivosViejos++;
 
         if (enDestino.has(id)) {
           if (enDestino.get(id) === ruta) {
             informe.yaEstaban++;
             continue;
           }
-          informe.conflictos.push({ id, ruta, motivo: `ese ID ya está en el índice nuevo con la ruta «${enDestino.get(id)}»` });
+          conflictoDe(id, ruta, `ese ID ya está en el índice nuevo con la ruta «${enDestino.get(id)}»`);
           continue;
         }
         if (simular) {
@@ -163,10 +193,16 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
         const insertarCita = indice.bd.prepare(
           "INSERT INTO citas (archivo_id, nota_ruta, seccion, linea, cita, ruta_citada, agente, motivo, commit_sha, actualizado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         );
+        // `archivo_id = NULL` no casa nunca en SQL: la cita que no tiene documento se busca con `IS NULL`, o se
+        // duplicaría en cada adopción.
         const yaEsta = indice.bd.prepare("SELECT 1 AS hay FROM citas WHERE archivo_id = ? AND nota_ruta = ? AND linea = ? LIMIT 1");
+        const yaEstaSinDocumento = indice.bd.prepare("SELECT 1 AS hay FROM citas WHERE archivo_id IS NULL AND nota_ruta = ? AND linea = ? LIMIT 1");
         for (const c of leerCitas.all()) {
-          const archivoId = c.file_id === null ? null : String(c.file_id);
-          if (yaEsta.get(archivoId, String(c.note_path), Number(c.line ?? 0))) {
+          const archivoId = c.file_id === null || c.file_id === undefined ? null : String(c.file_id);
+          const existe = archivoId === null
+            ? yaEstaSinDocumento.get(String(c.note_path), Number(c.line ?? 0))
+            : yaEsta.get(archivoId, String(c.note_path), Number(c.line ?? 0));
+          if (existe) {
             informe.citasYaEstaban++;
             continue;
           }
@@ -193,15 +229,29 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
       throw e;
     }
 
-    // La comprobación que de verdad importa: ningún ID ha cambiado. Se comparan los del origen con los del destino.
+    // La comprobación que de verdad importa: ningún ID ha cambiado. Se mira el del origen contra el del destino y se
+    // compara la ruta y el estado (vivo o en la papelera); que la fila exista no basta. Si un ID no está, se avisa y se
+    // cuenta como perdido, no como cambiado.
     informe.idsCambiados = 0;
-    for (const fila of filas) {
-      const id = String(fila.id);
-      if (!idValido(id)) continue;
-      const encontrado = simular ? null : buscar.get(id);
-      if (!simular && encontrado === undefined) {
-        const yaEstaba = enDestino.has(id);
-        if (!yaEstaba) informe.conflictos.push({ id, ruta: String(fila.path), motivo: "se ha perdido al escribir" });
+    if (!simular) {
+      for (const fila of filas) {
+        const id = String(fila.id);
+        if (!idValido(id) || conflictivos.has(id)) continue;
+        let ruta;
+        try {
+          ruta = limpiarRutaAdoptada(fila.path);
+        } catch {
+          continue;
+        }
+        if (ruta === "") continue;
+        const enDestinoFila = buscar.get(id);
+        if (!enDestinoFila) {
+          conflictoDe(id, ruta, "se ha perdido al escribir");
+          continue;
+        }
+        const estabaBorrado = fila.deleted_at !== null && fila.deleted_at !== undefined;
+        const estaBorrado = enDestinoFila.borrado !== null && enDestinoFila.borrado !== undefined;
+        if (enDestinoFila.ruta !== ruta || estaBorrado !== estabaBorrado) informe.idsCambiados++;
       }
     }
 
