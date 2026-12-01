@@ -785,12 +785,10 @@ test("los eventos tienen un tope de conexiones por sujeto", async () => {
   // quiera abiertas.
   await conServidor(
     async ({ base, config }) => {
+      // Abrir es tener las cabeceras: no se espera a un evento (el primer latido tarda 25 s).
       const abrir = async () => {
         const respuesta = await fetch(`${base}/eventos`, { headers: cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/eventos" }) });
-        if (respuesta.status !== 200) return { respuesta, lector: null };
-        const lector = respuesta.body.getReader();
-        await lector.read();
-        return { respuesta, lector };
+        return { respuesta, cuerpo: respuesta.status === 200 ? respuesta.body : null };
       };
 
       const una = await abrir();
@@ -802,12 +800,12 @@ test("los eventos tienen un tope de conexiones por sujeto", async () => {
       assert.equal((await tres.respuesta.json()).error.codigo, "demasiadas_conexiones");
 
       // Al cerrar una, vuelve a haber sitio.
-      await una.lector.cancel();
-      await dos.lector.cancel();
+      await una.cuerpo.cancel();
+      await dos.cuerpo.cancel();
       await new Promise((listo) => setTimeout(listo, 50));
       const otra = await abrir();
       assert.equal(otra.respuesta.status, 200);
-      await otra.lector.cancel();
+      await otra.cuerpo.cancel();
     },
     { config: { eventosMaximos: 2 } },
   );
