@@ -28,10 +28,12 @@ export function fechaCorta(valor: unknown): string {
 	if (!texto) return "";
 	const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(texto);
 	if (iso) {
-		// Un `2026-99-99` o un `2026-02-30` no es una fecha: se recorta solo si lo es de verdad.
+		// Un `2026-99-99` o un `2026-02-30` no es una fecha: se deja el texto tal cual. Recortarlo con `new Date` sería
+		// peor que no recortar, porque JavaScript arrastra el día (`2026-02-30` → `2026-03-02`) y se inventaría uno.
 		const corta = `${iso[1]}-${iso[2]}-${iso[3]}`;
 		const fecha = new Date(`${corta}T00:00:00Z`);
-		if (!Number.isNaN(fecha.getTime()) && fecha.toISOString().slice(0, 10) === corta) return corta;
+		if (Number.isNaN(fecha.getTime()) || fecha.toISOString().slice(0, 10) !== corta) return texto;
+		return corta;
 	}
 	const fecha = new Date(texto);
 	if (Number.isNaN(fecha.getTime())) return texto;

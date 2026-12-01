@@ -32,9 +32,13 @@ describe("las fechas cortas", () => {
 		assert.equal(fechaCorta("2026-11-26"), "2026-11-26");
 	});
 
-	it("una fecha que no existe no se imprime como si existiera", () => {
-		assert.notEqual(fechaCorta("2026-99-99T10:00:00Z"), "2026-99-99");
-		assert.notEqual(fechaCorta("2026-02-30T10:00:00Z"), "2026-02-30");
+	it("una fecha que no existe no se imprime como si existiera, ni se inventa el día", () => {
+		// JavaScript arrastra el día (`2026-02-30` es el 2 de marzo) y `2026-02-29` no existe: se dejan tal cual.
+		assert.equal(fechaCorta("2026-99-99T10:00:00Z"), "2026-99-99T10:00:00Z");
+		assert.equal(fechaCorta("2026-02-30T00:00:00Z"), "2026-02-30T00:00:00Z");
+		assert.equal(fechaCorta("2026-02-29T00:00:00Z"), "2026-02-29T00:00:00Z", "2026 no es bisiesto");
+		assert.equal(fechaCorta("2026-02-30"), "2026-02-30");
+		assert.equal(fechaCorta("2028-02-29T00:00:00Z"), "2028-02-29", "2028 sí es bisiesto");
 	});
 
 	it("lo que no es una fecha se deja tal cual y lo vacío no pinta nada", () => {
