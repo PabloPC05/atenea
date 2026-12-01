@@ -9,8 +9,9 @@ import { ErrorHttp } from './errores.js';
  * Lo que la puerta no reenvía nunca a una app (contrato §3, desde la v0.2): rutas con separadores
  * codificados (`%2f`, `%5c`), un byte nulo (`%00`), segmentos vacíos (`//`) o `..`.
  *
- * Se mira la ruta tal y como llega (antes de que el parser de URLs la normalice), la normalizada y la
- * decodificada una vez: lo que la app vea no puede ser un `..` aunque el cliente haya codificado las barras.
+ * Se miran la ruta tal y como llega (antes de que el parser de URLs la normalice) y la normalizada, y sus dos
+ * decodificaciones: ni lo que la app ve ni lo que vería una app que decodifique dos veces puede ser un `..`, y
+ * un `..` codificado que el parser se ha comido por el camino (`%2e%2e`) también se caza en la ruta cruda.
  */
 
 const CODIFICADO = /%(?:2f|5c|00)/i;
@@ -20,7 +21,10 @@ export function motivoDeRutaRara(ruta: string): string | undefined {
   if (CODIFICADO.test(ruta)) return 'un separador o un byte nulo codificado';
   if (ruta.includes('\\')) return 'una barra invertida';
   if (ruta.includes('//')) return 'un segmento vacío';
-  if (ruta.split('/').includes('..')) return 'un segmento «..»';
+  const segmentos = ruta.split('/');
+  if (segmentos.includes('..')) return 'un segmento «..»';
+  // `..;` es un `..` para quien se come los parámetros `;` de un segmento (los servlets de siempre).
+  if (segmentos.some((segmento) => segmento.split(';')[0] === '..')) return 'un segmento «..;»';
   return undefined;
 }
 
@@ -28,13 +32,20 @@ export function motivoDeRutaRara(ruta: string): string | undefined {
 export function motivoDeRutaProhibida(cruda: string, normalizada: string): string | undefined {
   const directo = motivoDeRutaRara(cruda) ?? motivoDeRutaRara(normalizada);
   if (directo) return directo;
-  let decodificada: string;
-  try {
-    decodificada = decodeURIComponent(normalizada);
-  } catch {
-    return 'una codificación que no se puede leer';
+  for (const ruta of [cruda, normalizada]) {
+    let decodificada = ruta;
+    // Dos vueltas: la app puede decodificar otra vez, y `%252e%252e` es un `..` para ella.
+    for (let vuelta = 0; vuelta < 2; vuelta += 1) {
+      try {
+        decodificada = decodeURIComponent(decodificada);
+      } catch {
+        return 'una codificación que no se puede leer';
+      }
+      const motivo = motivoDeRutaRara(decodificada);
+      if (motivo) return motivo;
+    }
   }
-  return motivoDeRutaRara(decodificada);
+  return undefined;
 }
 
 /** El error del contrato para una ruta rara: 400, y se dice por qué. */
