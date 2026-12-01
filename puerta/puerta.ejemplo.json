@@ -17,7 +17,9 @@
       "claveArchivo": "/run/credenciales/atenea/correo.clave",
       "plazoMs": 2000,
       "tamanoMaximo": 26214400,
-      "rutasPublicas": []
+      "rutasPublicas": [
+        "/api/v1/correo/oauth/volver"
+      ]
     },
     {
       "nombre": "archivos",
@@ -26,9 +28,20 @@
       "plazoMs": 2000,
       "tamanoMaximo": 26214400,
       "rutasPublicas": [
-        "/api/v1/archivos/compartido/*",
+        {
+          "ruta": "/api/v1/archivos/compartido/*",
+          "metodos": ["GET", "HEAD", "PUT"]
+        },
         "/archivos/compartido/*"
       ]
+    },
+    {
+      "nombre": "memoria",
+      "url": "http://127.0.0.1:8781",
+      "claveArchivo": "/run/credenciales/atenea/memoria.clave",
+      "plazoMs": 2000,
+      "tamanoMaximo": 26214400,
+      "rutasPublicas": []
     }
   ]
 }

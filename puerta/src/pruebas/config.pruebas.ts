@@ -4,7 +4,7 @@
 // Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
 
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -330,6 +330,44 @@ test('un null de un JSON generado no se traga el plazo ni el tamaño de cuerpo (
     const otra = cargarConfig({ ATENEA_CONFIG: conNumero });
     assert.equal(otra.apps[0]?.plazoMs, 500);
     assert.equal(otra.apps[0]?.tamanoMaximo, 2048);
+  });
+});
+
+test('el ejemplo del repo carga, con la memoria y las rutas públicas que piden las apps', () => {
+  const ejemplo = JSON.parse(
+    readFileSync(new URL('../../puerta.ejemplo.json', import.meta.url), 'utf8'),
+  ) as { apps: Array<Record<string, unknown> & { nombre: string }>; datos: string };
+
+  conCarpeta((carpeta, escribir) => {
+    const claves: Record<string, string> = {
+      correo: escribirClave(carpeta, 'correo', CLAVE),
+      archivos: escribirClave(carpeta, 'archivos', CLAVE),
+      memoria: escribirClave(carpeta, 'memoria', CLAVE),
+    };
+    // El ejemplo trae las rutas de las credenciales de systemd; aquí se ponen las de la carpeta temporal.
+    const archivo = escribir('puerta.json', {
+      ...ejemplo,
+      datos: carpeta,
+      apps: ejemplo.apps.map((app) => ({ ...app, claveArchivo: claves[app.nombre] })),
+    });
+
+    const config = cargarConfig({ ATENEA_CONFIG: archivo });
+    assert.deepEqual(
+      config.apps.map((app) => app.nombre),
+      ['correo', 'archivos', 'memoria'],
+      'el ejemplo tiene que traer las tres apps, memoria incluida',
+    );
+    assert.equal(config.apps.find((app) => app.nombre === 'memoria')?.url, 'http://127.0.0.1:8781');
+
+    const correo = config.apps.find((app) => app.nombre === 'correo');
+    assert.ok(
+      correo?.rutasPublicas.some((ruta) => ruta.ruta === '/api/v1/correo/oauth/volver' && ruta.metodos.includes('GET')),
+      'la vuelta del OAuth del correo pasa sin sesión',
+    );
+
+    const archivos = config.apps.find((app) => app.nombre === 'archivos');
+    const compartido = archivos?.rutasPublicas.find((ruta) => ruta.ruta === '/api/v1/archivos/compartido/*');
+    assert.deepEqual(compartido?.metodos.slice().sort(), ['GET', 'HEAD', 'PUT'], 'los enlaces de subida van con PUT');
   });
 });
 
