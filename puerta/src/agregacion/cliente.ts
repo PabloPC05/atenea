@@ -6,6 +6,7 @@
 import { cabecerasFirmadas } from '@atenea/contrato';
 
 import type { AppConfig } from '../config.js';
+import { horaDeFirma } from '../util/tiempo.js';
 
 /** Hablar con una app desde la puerta, siempre firmando (§4.4). */
 export type PeticionApp = {
@@ -31,6 +32,7 @@ export async function pedirAApp(peticion: PeticionApp): Promise<Response> {
       ruta: peticion.ruta,
       sujeto: peticion.sujeto,
       permisos: peticion.permisos,
+      hora: horaDeFirma(),
       cuerpo,
     },
     peticion.app.clave,

@@ -10,6 +10,7 @@ import { cabecerasFirmadas } from '@atenea/contrato';
 
 import type { AppConfig } from './config.js';
 import { responderErrorCrudo } from './http/respuesta.js';
+import { horaDeFirma } from './util/tiempo.js';
 
 /**
  * El reparto por prefijo (contrato §3): la puerta quita el prefijo, firma la petición (§4.4) y la reenvía al
@@ -71,6 +72,7 @@ function cabecerasParaLaApp(destino: DestinoProxy): Record<string, string> {
         ruta: destino.rutaApp,
         sujeto: destino.sujeto,
         permisos: destino.permisos,
+        hora: horaDeFirma(),
         cuerpo: destino.cuerpo,
       },
       destino.app.clave,
@@ -90,6 +92,10 @@ function cabecerasParaLaApp(destino: DestinoProxy): Record<string, string> {
 /**
  * Reenvía la petición a la app y devuelve su respuesta tal cual. Si la app no está, contesta 502 con el
  * error del contrato.
+ *
+ * La promesa se cumple en cuanto la app contesta, no cuando termina su cuerpo: el cuerpo se va copiando a
+ * quien llamó y una respuesta que no termina (los flujos de eventos de una app) es la app la que la sostiene,
+ * no la puerta. Así el aforo cuenta las peticiones en vuelo y no las respuestas largas.
  */
 export function reenviarConFirma(res: ServerResponse, destino: DestinoProxy): Promise<void> {
   return new Promise((resolver) => {
@@ -164,6 +170,8 @@ export function reenviarConFirma(res: ServerResponse, destino: DestinoProxy): Pr
 
       res.writeHead(respuestaApp.statusCode ?? 502, cabeceras);
       respuestaApp.pipe(res);
+      // La app ya ha contestado: la petición deja de estar en vuelo y el sitio del aforo se suelta aquí.
+      acabar();
       respuestaApp.on('end', () => acabar());
       respuestaApp.on('error', () => {
         res.end();
