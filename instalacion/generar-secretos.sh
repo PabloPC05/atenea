@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 # Crea los secretos de la instalación en ./secretos (o en $ATENEA_SECRETOS). No pisa lo que ya está.
 #
 #   ./generar-secretos.sh
@@ -13,8 +15,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 carpeta="${ATENEA_SECRETOS:-./secretos}"
-mkdir -p "$carpeta"
+# El `umask` va antes del `mkdir`: si no, la carpeta nace en 0755 y cualquiera la puede listar y atravesar.
 umask 077
+mkdir -p "$carpeta"
+chmod 700 "$carpeta"
 
 archivo="$carpeta/clave-compartida"
 if [ -s "$archivo" ]; then
