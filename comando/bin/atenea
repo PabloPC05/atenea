@@ -1,0 +1,10 @@
+#!/usr/bin/env node
+// El binario `atenea`: carga el comando (TypeScript, tal cual: Node 22.18 y posteriores quitan los tipos solos) y le pasa
+// los argumentos. Sin compilación y sin dependencias.
+
+import("../src/cli.ts")
+	.then((modulo) => modulo.ejecutarCli(process.argv.slice(2)))
+	.catch((error) => {
+		process.stderr.write(`atenea: ${error?.message ?? error}\n`);
+		process.exitCode = 3;
+	});

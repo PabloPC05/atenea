@@ -1,0 +1,452 @@
+// Pruebas del comando: caja negra, lanzando `atenea` de verdad contra la puerta de juguete en 127.0.0.1.
+// Nada de servicios reales ni de la configuración de nadie: cada prueba tiene su carpeta temporal.
+
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { carpetaTemporal, correr, guardarClave, type Corrida } from "./auxiliar.ts";
+import { levantarPuerta, type PuertaDeJuguete } from "./puerta-juguete.ts";
+
+let puerta: PuertaDeJuguete;
+let temporal: Awaited<ReturnType<typeof carpetaTemporal>>;
+
+const CLAVE_GESTIONAR = "clave-gestionar-0123456789";
+const CLAVE_ENVIAR = "clave-enviar-0123456789";
+const CLAVE_LEER = "clave-leer-0123456789";
+
+beforeEach(async () => {
+	puerta = await levantarPuerta();
+	temporal = await carpetaTemporal();
+});
+
+afterEach(async () => {
+	await puerta.cerrar();
+	await temporal.limpiar();
+});
+
+/** Corre `atenea` contra la puerta de juguete con la clave que se diga. */
+function atenea(args: string[], opciones: { clave?: string; entorno?: Record<string, string>; entrada?: string } = {}): Promise<Corrida> {
+	return correr(args, {
+		ATENEA_URL: puerta.url,
+		ATENEA_CLAVE: opciones.clave ?? CLAVE_GESTIONAR,
+		HOME: temporal.raiz,
+		XDG_CONFIG_HOME: temporal.config,
+		...opciones.entorno
+	}, opciones.entrada);
+}
+
+const escrituras = () => puerta.peticiones.filter((peticion) => peticion.metodo !== "GET");
+
+describe("uso y configuración", () => {
+	it("--version y --help no necesitan la puerta", async () => {
+		const version = await correr(["--version"]);
+		assert.equal(version.codigo, 0);
+		assert.match(version.salida, /^atenea 0\.1\.0/);
+
+		const ayuda = await correr(["--help"]);
+		assert.equal(ayuda.codigo, 0);
+		assert.match(ayuda.salida, /atenea buscar <texto…>/);
+		assert.match(ayuda.salida, /Códigos de salida/);
+	});
+
+	it("sin ATENEA_URL sale con 3 y lo explica", async () => {
+		const { codigo, error } = await correr(["buscar", "factura"]);
+		assert.equal(codigo, 3);
+		assert.match(error, /falta ATENEA_URL/);
+	});
+
+	it("no habla sin TLS con una puerta que no es la propia máquina", async () => {
+		const { codigo, error } = await atenea(["buscar", "x"], { entorno: { ATENEA_URL: "http://atenea.ejemplo.com" } });
+		assert.equal(codigo, 3);
+		assert.match(error, /sin TLS/);
+	});
+
+	it("sin clave en ningún sitio sale con 3 y dice dónde ponerla", async () => {
+		const { codigo, error } = await correr(["buscar", "x"], { ATENEA_URL: puerta.url, HOME: temporal.raiz, XDG_CONFIG_HOME: temporal.config });
+		assert.equal(codigo, 3);
+		assert.match(error, /no encuentro la clave/);
+		assert.match(error, /atenea\/clave/);
+	});
+
+	it("la clave del archivo por defecto vale, pero solo si está en 0600", async () => {
+		await guardarClave(temporal.config, CLAVE_LEER, 0o644);
+		const abierta = await correr(["buscar", "factura"], {
+			ATENEA_URL: puerta.url,
+			HOME: temporal.raiz,
+			XDG_CONFIG_HOME: temporal.config
+		});
+		assert.equal(abierta.codigo, 3);
+		assert.match(abierta.error, /chmod 600/);
+
+		await guardarClave(temporal.config, CLAVE_LEER, 0o600);
+		const buena = await correr(["buscar", "factura"], {
+			ATENEA_URL: puerta.url,
+			HOME: temporal.raiz,
+			XDG_CONFIG_HOME: temporal.config
+		});
+		assert.equal(buena.codigo, 0);
+		assert.match(buena.salida, /Factura de noviembre/);
+	});
+
+	it("una opción que no existe es un error de uso (2)", async () => {
+		const { codigo, error } = await atenea(["buscar", "x", "--raro"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /opción desconocida --raro/);
+	});
+
+	it("una orden que no existe sugiere lo que hay (2)", async () => {
+		const { codigo, error } = await atenea(["enviar"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /no existe «enviar».*correo, archivos y memoria/s);
+	});
+
+	it("sin conexión sale con 7", async () => {
+		const { codigo, error } = await atenea(["buscar", "x"], { entorno: { ATENEA_URL: "http://127.0.0.1:1" } });
+		assert.equal(codigo, 7);
+		assert.match(error, /no pude hablar con la puerta/);
+	});
+
+	it("salud no necesita clave", async () => {
+		const { codigo, salida } = await correr(["salud"], { ATENEA_URL: puerta.url, HOME: temporal.raiz });
+		assert.equal(codigo, 0);
+		assert.equal(salida.trim(), "bien · versión juguete");
+	});
+});
+
+describe("buscar", () => {
+	it("una línea por resultado y el formato compacto del contrato", async () => {
+		const { codigo, salida } = await atenea(["buscar", "factura"]);
+		assert.equal(codigo, 0);
+		const lineas = salida.trim().split("\n");
+		assert.ok(lineas.length >= 2, `esperaba varias líneas, salió: ${salida}`);
+		assert.match(lineas[0] as string, /^c_3hq8z0v2k1ma · 2026-11-26 · correo · Factura de noviembre/);
+	});
+
+	it("--json da el objeto entero", async () => {
+		const { codigo, salida } = await atenea(["buscar", "café", "--json"]);
+		assert.equal(codigo, 0);
+		const datos = JSON.parse(salida) as { total: number; resultados: { id: string; tipo: string; titulo: string }[] };
+		assert.equal(typeof datos.total, "number");
+		assert.ok(datos.resultados.some((resultado) => resultado.id === "temas/cafe.md" && resultado.tipo === "nota"));
+	});
+
+	it("--limite se lo dice a la puerta", async () => {
+		await atenea(["buscar", "e", "--limite", "3"]);
+		const buscar = puerta.peticiones.find((peticion) => peticion.ruta === "/api/v1/buscar");
+		assert.equal(buscar?.consulta.limite, "3");
+		assert.equal(buscar?.consulta.q, "e");
+	});
+
+	it("--en pregunta a cada parte y junta los resultados", async () => {
+		const { codigo, salida } = await atenea(["buscar", "factura", "--en", "correo,archivos"]);
+		assert.equal(codigo, 0);
+		const rutas = puerta.peticiones.map((peticion) => peticion.ruta);
+		assert.ok(rutas.includes("/api/v1/correo/buscar"));
+		assert.ok(rutas.includes("/api/v1/archivos/buscar"));
+		assert.ok(!rutas.includes("/api/v1/buscar"));
+		assert.match(salida, /c_3hq8z0v2k1ma/);
+	});
+
+	it("si una parte falla, avisa por stderr y salen las demás (código 0)", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ fallos: { "/api/v1/correo/buscar": 500 } });
+		const { codigo, salida, error } = await atenea(["buscar", "e", "--en", "correo,archivos,memoria"]);
+		assert.equal(codigo, 0);
+		assert.match(error, /la parte «correo» no contestó/);
+		assert.ok(salida.trim().length > 0, "las otras partes tienen que dar resultados");
+	});
+
+	it("si no contesta ninguna parte, sale con el código del fallo", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({
+			fallos: { "/api/v1/correo/buscar": 500, "/api/v1/archivos/buscar": 500, "/api/v1/memoria/buscar": 500 }
+		});
+		const { codigo, error } = await atenea(["buscar", "e", "--en", "correo,archivos"]);
+		assert.equal(codigo, 1);
+		assert.match(error, /no contestó/);
+	});
+
+	it("--en con una parte que no existe es error de uso", async () => {
+		const { codigo, error } = await atenea(["buscar", "x", "--en", "correo,papeles"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /--en no conoce «papeles»/);
+	});
+
+	it("sin resultados no imprime nada y sale con 0", async () => {
+		const { codigo, salida } = await atenea(["buscar", "zzzz-no-existe"]);
+		assert.equal(codigo, 0);
+		assert.equal(salida, "");
+	});
+});
+
+describe("leer, usos y citar", () => {
+	it("leer un documento da la ficha y el contenido", async () => {
+		const { codigo, salida } = await atenea(["leer", "f_3p8n2wqz"]);
+		assert.equal(codigo, 0);
+		const lineas = salida.trimEnd().split("\n");
+		assert.match(lineas[0] as string, /^f_3p8n2wqz · 2026-11-20 · documento · lista\.md/);
+		assert.match(salida, /# Lista/);
+	});
+
+	it("leer un correo y una nota", async () => {
+		const correo = await atenea(["leer", "c_3hq8z0v2k1ma"]);
+		assert.equal(correo.codigo, 0);
+		assert.match(correo.salida, /Factura de noviembre/);
+		assert.match(correo.salida, /Te paso la factura/);
+
+		const nota = await atenea(["leer", "temas/cafe.md"]);
+		assert.equal(nota.codigo, 0);
+		assert.match(nota.salida, /Espresso, filtrado y moka/);
+	});
+
+	it("leer --json da el elemento entero", async () => {
+		const { salida } = await atenea(["leer", "f_7k2m9xqa", "--json"]);
+		const datos = JSON.parse(salida) as { id: string; ruta: string; tipo: string };
+		assert.equal(datos.id, "f_7k2m9xqa");
+		assert.equal(datos.ruta, "Facturas/factura-noviembre.pdf");
+		assert.equal(datos.tipo, "documento");
+	});
+
+	it("leer lo que no existe sale con 6", async () => {
+		const { codigo, error } = await atenea(["leer", "c_000000000000"]);
+		assert.equal(codigo, 6);
+		assert.match(error, /no hay ningún correo/);
+	});
+
+	it("usos dice qué notas citan el documento", async () => {
+		const { codigo, salida } = await atenea(["usos", "f_7k2m9xqa"]);
+		assert.equal(codigo, 0);
+		assert.match(salida, /proyectos\/alfa\.md/);
+	});
+
+	it("usos de una nota es error de uso", async () => {
+		const { codigo, error } = await atenea(["usos", "temas/cafe.md"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /no es un documento ni un correo/);
+	});
+
+	it("citar da las tres formas del contrato", async () => {
+		const documento = await atenea(["citar", "f_7k2m9xqa"]);
+		assert.equal(documento.salida.trim(), "[doc: f_7k2m9xqa · Facturas/factura-noviembre.pdf]");
+
+		const correo = await atenea(["citar", "c_3hq8z0v2k1ma"]);
+		assert.equal(correo.salida.trim(), "[correo: c_3hq8z0v2k1ma · 2026-11-26 · «Factura de noviembre»]");
+
+		const nota = await atenea(["citar", "temas/cafe.md"]);
+		assert.equal(nota.salida.trim(), "[[cafe]]");
+	});
+
+	it("citar una nota que no existe sale con 6", async () => {
+		const { codigo } = await atenea(["citar", "temas/no-existe.md"]);
+		assert.equal(codigo, 6);
+	});
+
+	it("los nombres en inglés de las órdenes valen como alias", async () => {
+		const { codigo, salida } = await atenea(["search", "factura"]);
+		assert.equal(codigo, 0);
+		assert.match(salida, /Factura de noviembre/);
+	});
+});
+
+describe("permisos", () => {
+	it("permisos dice quién es la clave y qué puede", async () => {
+		const { codigo, salida } = await atenea(["permisos"], { clave: CLAVE_ENVIAR });
+		assert.equal(codigo, 0);
+		assert.equal(salida.trim(), "agente:a2 · Agente que solo envía · permisos: enviar");
+	});
+
+	it("permisos contesta aunque la clave no tenga ninguno", async () => {
+		const { codigo, salida } = await atenea(["permisos"], { clave: "clave-sin-permisos-0123" });
+		assert.equal(codigo, 0);
+		assert.match(salida, /permisos: \(ninguno\)/);
+	});
+
+	it("una orden que pide más permiso del que hay sale con 5 sin escribir nada", async () => {
+		const { codigo, error } = await atenea(["correo", "enviar", "--para", "ana@ejemplo.com", "--texto", "hola", "--si"], {
+			clave: CLAVE_LEER
+		});
+		assert.equal(codigo, 5);
+		assert.match(error, /no tiene el permiso «enviar»/);
+		assert.equal(escrituras().length, 0);
+	});
+
+	it("una clave sin permisos no puede ni leer", async () => {
+		const { codigo, error } = await atenea(["buscar", "x"], { clave: "clave-sin-permisos-0123" });
+		assert.equal(codigo, 5);
+		assert.match(error, /permiso «leer»/);
+	});
+
+	it("una clave que no vale sale con 4", async () => {
+		const { codigo, error } = await atenea(["buscar", "x"], { clave: "no-es-una-clave" });
+		assert.equal(codigo, 4);
+		assert.match(error, /no_autorizado/);
+	});
+
+	it("si la puerta no dice los permisos, decide su 403 (código 5)", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 404 } });
+		const { codigo, error } = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma", "--si"], { clave: CLAVE_LEER });
+		assert.equal(codigo, 5);
+		assert.match(error, /permiso_insuficiente/);
+		assert.match(error, /esta orden necesita el permiso «gestionar»/);
+	});
+});
+
+describe("escrituras: --si, --simular e idempotencia", () => {
+	it("enviar correo sin --si no manda nada (código 8)", async () => {
+		const { codigo, error } = await atenea(["correo", "enviar", "--para", "ana@ejemplo.com", "--texto", "hola"]);
+		assert.equal(codigo, 8);
+		assert.match(error, /no se hizo nada/);
+		assert.match(error, /--si/);
+		assert.equal(escrituras().length, 0);
+	});
+
+	it("enviar correo con --si manda el cuerpo y la clave de idempotencia", async () => {
+		const { codigo, salida } = await atenea([
+			"correo",
+			"enviar",
+			"--para",
+			"ana@ejemplo.com",
+			"--asunto",
+			"Prueba",
+			"--texto",
+			"hola",
+			"--si"
+		]);
+		assert.equal(codigo, 0);
+		assert.match(salida, /^enviado · c_env/);
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/mensajes");
+		assert.deepEqual(envio?.cuerpo, { para: ["ana@ejemplo.com"], asunto: "Prueba", texto: "hola" });
+		assert.ok(envio?.idempotencia && envio.idempotencia.length > 10, "tiene que llevar Idempotency-Key");
+	});
+
+	it("--simular enseña la petición y no la manda", async () => {
+		const { codigo, salida } = await atenea(["correo", "enviar", "--para", "ana@ejemplo.com", "--texto", "hola", "--simular"]);
+		assert.equal(codigo, 0);
+		const datos = JSON.parse(salida) as { simulado: boolean; permiso: string; peticiones: { metodo: string; url: string }[] };
+		assert.equal(datos.simulado, true);
+		assert.equal(datos.permiso, "enviar");
+		assert.equal(datos.peticiones[0]?.metodo, "POST");
+		assert.match(datos.peticiones[0]?.url ?? "", /\/api\/v1\/correo\/mensajes$/);
+		assert.equal(escrituras().length, 0);
+	});
+
+	it("repetir con la misma clave de idempotencia no repite el envío", async () => {
+		const args = ["correo", "enviar", "--para", "ana@ejemplo.com", "--texto", "hola", "--si", "--clave-idempotencia", "clave-1"];
+		const primera = await atenea(args);
+		const segunda = await atenea(args);
+		assert.equal(primera.codigo, 0);
+		assert.equal(segunda.codigo, 0);
+		assert.equal(primera.salida, segunda.salida);
+		const enviados = puerta.datos.correo.filter((mensaje) => mensaje.carpeta === "enviados");
+		assert.equal(enviados.length, 1, "la puerta no puede haber mandado dos");
+	});
+
+	it("borrar sin --si no borra; con --si, sí", async () => {
+		const sinSi = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma"]);
+		assert.equal(sinSi.codigo, 8);
+		assert.ok(puerta.datos.correo.some((mensaje) => mensaje.id === "c_3hq8z0v2k1ma"));
+
+		const conSi = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma", "--si"]);
+		assert.equal(conSi.codigo, 0);
+		assert.equal(conSi.salida.trim(), "borrado · c_3hq8z0v2k1ma");
+		assert.ok(!puerta.datos.correo.some((mensaje) => mensaje.id === "c_3hq8z0v2k1ma"));
+	});
+
+	it("marcar y mover piden gestionar y funcionan", async () => {
+		const marcado = await atenea(["correo", "marcar", "c_3hq8z0v2k1ma", "--leido"]);
+		assert.equal(marcado.codigo, 0);
+		assert.equal(puerta.datos.correo.find((mensaje) => mensaje.id === "c_3hq8z0v2k1ma")?.leido, true);
+
+		const movido = await atenea(["correo", "mover", "c_3hq8z0v2k1ma", "--a", "archivo"]);
+		assert.equal(movido.codigo, 0);
+		assert.equal(movido.salida.trim(), "movido · c_3hq8z0v2k1ma → archivo");
+		assert.equal(puerta.datos.correo.find((mensaje) => mensaje.id === "c_3hq8z0v2k1ma")?.carpeta, "archivo");
+	});
+
+	it("marcar sin decir qué marcar es error de uso", async () => {
+		const { codigo, error } = await atenea(["correo", "marcar", "c_3hq8z0v2k1ma"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /di qué marcar/);
+	});
+});
+
+describe("archivos y memoria", () => {
+	it("listar documentos y decir el ID de una ruta", async () => {
+		const listado = await atenea(["archivos", "listar", "--carpeta", "Facturas"]);
+		assert.equal(listado.codigo, 0);
+		assert.match(listado.salida, /f_7k2m9xqa · .* · documento · factura-noviembre\.pdf/);
+
+		const id = await atenea(["archivos", "id", "Notas/lista.md"]);
+		assert.equal(id.codigo, 0);
+		assert.equal(id.salida.trim(), "f_3p8n2wqz");
+
+		const ruta = await atenea(["archivos", "ruta", "f_8v1c4rtb"]);
+		assert.equal(ruta.salida.trim(), "suelto.txt");
+	});
+
+	it("compartir exige --si y da el enlace", async () => {
+		const sinSi = await atenea(["archivos", "compartir", "f_7k2m9xqa"]);
+		assert.equal(sinSi.codigo, 8);
+
+		const conSi = await atenea(["archivos", "compartir", "f_7k2m9xqa", "--si"]);
+		assert.equal(conSi.codigo, 0);
+		assert.match(conSi.salida, /^compartido · https:\/\/atenea\.ejemplo\.com\/s\/[0-9a-f]+ · caduca 2026-12-08/);
+	});
+
+	it("subir un archivo lo manda en base64 y --simular no lo lee", async () => {
+		const simulado = await atenea(["archivos", "subir", "no-hace-falta-que-exista.bin", "--a", "Notas", "--simular"]);
+		assert.equal(simulado.codigo, 2, "en simulacro, un archivo que no está es error de uso");
+
+		const archivo = `${temporal.raiz}/informe.txt`;
+		const { writeFile } = await import("node:fs/promises");
+		await writeFile(archivo, "hola mundo\n", "utf8");
+
+		const subido = await atenea(["archivos", "subir", archivo, "--a", "Notas"]);
+		assert.equal(subido.codigo, 0);
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/archivos/documentos");
+		assert.deepEqual(envio?.cuerpo, {
+			carpeta: "Notas",
+			nombre: "informe.txt",
+			contenido_base64: Buffer.from("hola mundo\n").toString("base64")
+		});
+	});
+
+	it("escribir una nota con el texto por la entrada estándar", async () => {
+		const { codigo, salida } = await atenea(["memoria", "escribir", "temas/nueva.md", "--texto", "-"], {
+			entrada: "# Nueva\n\nHola.\n"
+		});
+		assert.equal(codigo, 0);
+		assert.equal(salida.trim(), "escrita · temas/nueva.md");
+		const nota = puerta.datos.notas.find((candidata) => candidata.ruta === "temas/nueva.md");
+		assert.equal(nota?.texto, "# Nueva\n\nHola.\n");
+	});
+
+	it("anexar añade al final y borrar exige --si", async () => {
+		const anexado = await atenea(["memoria", "anexar", "temas/cafe.md", "--texto", "\nMás café.\n"]);
+		assert.equal(anexado.codigo, 0);
+		assert.match(puerta.datos.notas.find((nota) => nota.ruta === "temas/cafe.md")?.texto ?? "", /Más café/);
+
+		const sinSi = await atenea(["memoria", "borrar", "inbox.md"]);
+		assert.equal(sinSi.codigo, 8);
+		const conSi = await atenea(["memoria", "borrar", "inbox.md", "--si"]);
+		assert.equal(conSi.codigo, 0);
+		assert.ok(!puerta.datos.notas.some((nota) => nota.ruta === "inbox.md"));
+	});
+
+	it("la paginación pasa el cursor tal cual", async () => {
+		const primera = await atenea(["correo", "listar", "--limite", "1", "--json"]);
+		const datos = JSON.parse(primera.salida) as { siguiente?: string };
+		assert.ok(datos.siguiente, "con límite 1 y tres mensajes tiene que haber siguiente");
+		await atenea(["correo", "listar", "--limite", "1", "--despues", datos.siguiente]);
+		const conCursor = puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/correo/mensajes").at(-1);
+		assert.equal(conCursor?.consulta.despues, datos.siguiente);
+	});
+
+	it("un listado sale con una línea por elemento", async () => {
+		const { codigo, salida } = await atenea(["memoria", "listar"]);
+		assert.equal(codigo, 0);
+		const lineas = salida.trim().split("\n");
+		assert.equal(lineas.length, 3);
+		assert.match(lineas[0] as string, /^proyectos\/alfa\.md · 2026-11-26 · nota · Alfa/);
+	});
+});

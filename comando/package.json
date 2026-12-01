@@ -1,0 +1,25 @@
+{
+	"name": "atenea-comando",
+	"version": "0.1.0",
+	"description": "El comando `atenea`: búsqueda, lectura, correo, archivos y memoria por la puerta de Atenea, con la clave de un agente",
+	"license": "AGPL-3.0-only",
+	"type": "module",
+	"bin": {
+		"atenea": "./bin/atenea"
+	},
+	"engines": {
+		"node": ">=22.18"
+	},
+	"files": [
+		"bin",
+		"src"
+	],
+	"scripts": {
+		"test": "node --test \"pruebas/*.test.ts\"",
+		"comprobar": "tsc -p tsconfig.json"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.5",
+		"typescript": "^7.0.2"
+	}
+}

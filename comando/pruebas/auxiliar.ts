@@ -1,0 +1,54 @@
+// Lo común de las pruebas del comando: lanzarlo de verdad (como lo lanzaría un agente) y una carpeta temporal para la
+// configuración, para no tocar la de nadie.
+
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const RAIZ = dirname(dirname(fileURLToPath(import.meta.url)));
+export const RUTA_BIN = join(RAIZ, "bin", "atenea");
+
+export type Corrida = { codigo: number; salida: string; error: string };
+
+/**
+ * Lanza `atenea` con un entorno mínimo y limpio (nada de `ATENEA_*` heredado): el que se pase y poco más.
+ * `entrada` va por la entrada estándar, para `--texto -`.
+ */
+export function correr(args: string[], entorno: Record<string, string> = {}, entrada = ""): Promise<Corrida> {
+	return new Promise((resolver, rechazar) => {
+		const hijo = spawn(process.execPath, [RUTA_BIN, ...args], {
+			cwd: RAIZ,
+			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: entorno.HOME ?? "/tmp", ...entorno },
+			stdio: ["pipe", "pipe", "pipe"]
+		});
+		const salida: Buffer[] = [];
+		const error: Buffer[] = [];
+		hijo.stdout.on("data", (trozo: Buffer) => salida.push(trozo));
+		hijo.stderr.on("data", (trozo: Buffer) => error.push(trozo));
+		hijo.on("error", rechazar);
+		hijo.on("close", (codigo) =>
+			resolver({ codigo: codigo ?? -1, salida: Buffer.concat(salida).toString("utf8"), error: Buffer.concat(error).toString("utf8") })
+		);
+		hijo.stdin.end(entrada);
+	});
+}
+
+/** Una carpeta temporal con su `XDG_CONFIG_HOME`, que se borra al acabar. */
+export async function carpetaTemporal(): Promise<{ raiz: string; config: string; limpiar: () => Promise<void> }> {
+	const raiz = await mkdtemp(join(tmpdir(), "atenea-comando-"));
+	const config = join(raiz, "config");
+	await mkdir(config, { recursive: true });
+	return { raiz, config, limpiar: () => rm(raiz, { recursive: true, force: true }) };
+}
+
+/** Deja la clave en `$XDG_CONFIG_HOME/atenea/clave` con los permisos que se digan. */
+export async function guardarClave(config: string, clave: string, modo = 0o600): Promise<string> {
+	const carpeta = join(config, "atenea");
+	await mkdir(carpeta, { recursive: true });
+	const ruta = join(carpeta, "clave");
+	await writeFile(ruta, `${clave}\n`, "utf8");
+	await chmod(ruta, modo);
+	return ruta;
+}
