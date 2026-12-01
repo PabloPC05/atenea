@@ -68,7 +68,7 @@ export const cursorLeido = texto => {
  * la puerta (se relee en cada petición).
  */
 export function crearApi({
-    host = "127.0.0.1", puerto = 8791, llamar, cuentas = null, eventos = null, salud = null, clave,
+    host = "127.0.0.1", puerto = 8791, llamar, cuentas = null, eventos = null, salud = null, clave, web = null,
     idempotencia = null, guardarIdempotencia = null, reservarIdempotencia = null, liberarIdempotencia = null,
     log = () => {}, maxCuerpo = MAX_CUERPO, trabajoMs = TRABAJO_MS, maxConexiones = 64, maxEventos = MAX_EVENTOS,
     latidoMs = 25_000, ahora = () => Date.now()
@@ -260,7 +260,13 @@ export function crearApi({
             throw e;
         }
 
-        // 2) El permiso de la ruta (las acciones lo miran aparte, con sus argumentos).
+        // 2) La web de la app (contrato §3). La puerta quita el prefijo igual a la web que a la API (`/correo/x` y
+        //    `/api/v1/correo/x` llegan como `/x`), así que lo que decide es `X-Atenea-Ruta-Original`: si es de la web, se sirven
+        //    sus estáticos y, para cualquier otra ruta, `index.html` (los enlaces directos). Va después de la firma —también la
+        //    web se pide a través de la puerta— y antes de los permisos, que no son cosa de la web.
+        if (web?.atender(req, res, { rutaOriginal: req.headers["x-atenea-ruta-original"] }) === true) return undefined;
+
+        // 3) El permiso de la ruta (las acciones lo miran aparte, con sus argumentos).
         const permiso = permisoDeRuta(metodo, resto, url);
         if (permiso === "ninguno") return json(res, 404, errorJson("ruta_desconocida", `no hay «${metodo} ${url.pathname}»: mira docs/API.md`));
         if (permiso === "publica") {

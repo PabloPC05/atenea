@@ -21,12 +21,12 @@ const esperar = ms => new Promise(r => setTimeout(r, ms));
  */
 export async function levantarApiDeJuguete({
     llamar, cuentas = null, eventos = null, salud = null, idempotencia = null, guardarIdempotencia = null,
-    reservarIdempotencia = null, liberarIdempotencia = null,
+    reservarIdempotencia = null, liberarIdempotencia = null, web = null,
     maxEventos = 8, trabajoMs = 110_000
 } = {}) {
     const api = crearApi({
         host: "127.0.0.1", puerto: 0, llamar, cuentas, eventos, salud, idempotencia, guardarIdempotencia,
-        reservarIdempotencia, liberarIdempotencia,
+        reservarIdempotencia, liberarIdempotencia, web,
         clave: () => CLAVE_PUERTA, log: () => {}, maxEventos, trabajoMs
     });
     api.arrancar();

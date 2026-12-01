@@ -32,12 +32,15 @@
 //   ATENEA_MEMORIA            (opcional) la carpeta de la memoria, solo para leer qué notas citan un correo (`usos`)
 //   ATENEA_GOOGLE_CLIENTE · ATENEA_GOOGLE_SECRETO · ATENEA_MICROSOFT_CLIENTE · ATENEA_MICROSOFT_SECRETO · ATENEA_MICROSOFT_INQUILINO
 //                             el cliente OAuth de la instalación (el secreto, una ruta a su archivo)
+//   ATENEA_CORREO_WEB         <repo>/web/dist                    lo construido de la web (la sirve este mismo servidor en
+//                                                               `/correo/`, contrato §3; sin ella, solo la API)
 //   ATENEA_CORREO_SILENCIO    «1» = sin registro (pruebas)
 //
 // Sin dependencias. Ver `docs/API.md` y `docs/INSTALACION.md`.
 
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { abrirAlmacen } from "./almacen.mjs";
 import { crearApi } from "./api.mjs";
@@ -49,6 +52,7 @@ import { crearMemoria } from "./memoria.mjs";
 import { crearMotor } from "./motor.mjs";
 import { claveDePuerta } from "./puerta.mjs";
 import { crearSincronizador } from "./sincronizador.mjs";
+import { crearWeb } from "./web.mjs";
 
 const env = process.env;
 const linea = (mensaje, extra = {}) => console.log(JSON.stringify({ hora: new Date().toISOString(), mensaje, ...extra }));
@@ -88,6 +92,8 @@ export function configuracion(entorno = env) {
         soloLectura: si(entorno.ATENEA_CORREO_SOLO_LECTURA),
         // La retención de los envíos: unos segundos para poder deshacerlos (0 o vacío, sin retención).
         retencionMs: Math.max(0, Number(entorno.ATENEA_CORREO_RETENCION ?? 5)) * 1000,
+        // La web construida, junto al servidor en el repo (`web/dist`) y en la imagen (`/app/web/dist`).
+        web: (entorno.ATENEA_CORREO_WEB || "").trim() || join(dirname(fileURLToPath(import.meta.url)), "..", "web", "dist"),
         cuotaGmail: { unidadesPorVentana: Number.isFinite(cuota) && cuota > 0 ? cuota : 1500 },
         ventanaDias: Number(entorno.ATENEA_CORREO_VENTANA_DIAS ?? 180),
         maxInicial: Number(entorno.ATENEA_CORREO_MAX_INICIAL ?? 3000),
@@ -172,6 +178,7 @@ export async function crearServicio({ config = configuracion(), log = config.log
     });
 
     const clave = claveDePuerta(config.clavePuerta, log);
+    const web = crearWeb({ carpeta: config.web, log });
 
     const api = crearApi({
         host: config.host,
@@ -180,6 +187,7 @@ export async function crearServicio({ config = configuracion(), log = config.log
         cuentas: cuentasApi,
         eventos,
         clave,
+        web,
         idempotencia: almacen.idempotencia,
         guardarIdempotencia: almacen.guardarIdempotencia,
         reservarIdempotencia: almacen.reservarIdempotencia,
