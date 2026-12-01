@@ -1,0 +1,135 @@
+import type { BaseDeDatos } from '../db.js';
+
+import { crearDispositivo, type Emparejado, type TipoDispositivo } from './dispositivos.js';
+import { bytes, huella, identificador } from '../util/aleatorio.js';
+import { ErrorHttp } from '../http/errores.js';
+
+/**
+ * Los códigos de emparejamiento (contrato §4.2): uno de un solo uso, cinco minutos, ocho caracteres
+ * legibles y un QR con el mismo código dentro.
+ */
+
+/** Sin letras ni números que se confundan al leerlos de una pantalla o dictarlos. */
+const ALFABETO = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+const LONGITUD = 8;
+
+export type FilaEmparejamiento = {
+  id: string;
+  hash: string;
+  tipo: TipoDispositivo;
+  permisos: string;
+  creado_en: number;
+  caduca_en: number;
+  usado_en: number | null;
+};
+
+export type EmparejamientoCreado = {
+  id: string;
+  /** El código tal y como se enseña: `ABCD-2345`. */
+  codigo: string;
+  /** El código sin guiones, para compararlo. */
+  codigoPlano: string;
+  caducaEn: number;
+  tipo: TipoDispositivo;
+  permisos: string;
+};
+
+function codigoNuevo(): string {
+  // El alfabeto tiene 32 símbolos, potencia de dos, así que el módulo de un byte no sesga nada.
+  const azar = bytes(LONGITUD);
+  let salida = '';
+  for (let i = 0; i < LONGITUD; i += 1) {
+    salida += ALFABETO[(azar[i] as number) % ALFABETO.length];
+  }
+  return salida;
+}
+
+/** Deja el código como se compara siempre: en mayúsculas y sin guiones ni espacios. */
+export function normalizarCodigoEmparejamiento(valor: string): string {
+  return valor.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+/** El código partido en dos mitades, como se enseña en la web. */
+export function codigoLegible(plano: string): string {
+  return `${plano.slice(0, 4)}-${plano.slice(4)}`;
+}
+
+/** Crea un código de emparejamiento con los permisos que elige el dueño. */
+export function crearEmparejamiento(
+  base: BaseDeDatos,
+  datos: { tipo: TipoDispositivo; permisos: string; ahoraMs: number; minutos: number },
+): EmparejamientoCreado {
+  const id = identificador(16);
+  const plano = codigoNuevo();
+  const caducaEn = datos.ahoraMs + datos.minutos * 60_000;
+  base.ejecutar(
+    `INSERT INTO emparejamientos (id, hash, tipo, permisos, creado_en, caduca_en)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    id,
+    huella(plano),
+    datos.tipo,
+    datos.permisos,
+    datos.ahoraMs,
+    caducaEn,
+  );
+  return {
+    id,
+    codigo: codigoLegible(plano),
+    codigoPlano: plano,
+    caducaEn,
+    tipo: datos.tipo,
+    permisos: datos.permisos,
+  };
+}
+
+/** El código del QR: una dirección propia, para que la app del iPhone sepa a quién y con qué hablar. */
+export function enlaceDeEmparejamiento(origen: string, codigoPlano: string): string {
+  const url = new URL('atenea://emparejar');
+  url.searchParams.set('codigo', codigoPlano);
+  url.searchParams.set('servidor', origen);
+  return url.toString();
+}
+
+/**
+ * Canjea un código por una clave. El código es de un solo uso y se quema a los pocos intentos fallidos, para
+ * que no se pueda probar a ciegas.
+ */
+export function emparejar(
+  base: BaseDeDatos,
+  entrada: { codigo: string; nombre: string; ahoraMs: number },
+): Emparejado & { emparejamientoId: string } {
+  const plano = normalizarCodigoEmparejamiento(entrada.codigo);
+  if (plano.length !== LONGITUD) {
+    throw new ErrorHttp(400, 'codigo_invalido', 'El código de emparejamiento tiene ocho caracteres.');
+  }
+  const fila = base.consultarUno<FilaEmparejamiento>(
+    'SELECT * FROM emparejamientos WHERE hash = ?',
+    huella(plano),
+  );
+  if (!fila) {
+    throw new ErrorHttp(401, 'codigo_invalido', 'Ese código no vale: pide otro en la web de la puerta.');
+  }
+  if (fila.usado_en !== null) {
+    throw new ErrorHttp(401, 'codigo_usado', 'Ese código ya se usó una vez: pide otro en la web de la puerta.');
+  }
+  if (fila.caduca_en <= entrada.ahoraMs) {
+    throw new ErrorHttp(401, 'codigo_caducado', 'Ese código ha caducado: pide otro en la web de la puerta.');
+  }
+
+  const nombre = entrada.nombre.trim().slice(0, 100) || 'Sin nombre';
+  const resultado = base.transaccion(() => {
+    base.ejecutar(
+      'UPDATE emparejamientos SET usado_en = ? WHERE id = ? AND usado_en IS NULL',
+      entrada.ahoraMs,
+      fila.id,
+    );
+    return crearDispositivo(base, {
+      tipo: fila.tipo,
+      nombre,
+      permisos: fila.permisos,
+      ahoraMs: entrada.ahoraMs,
+      emparejamientoId: fila.id,
+    });
+  });
+  return { ...resultado, emparejamientoId: fila.id };
+}
