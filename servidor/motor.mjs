@@ -1201,6 +1201,10 @@ export function crearMotor({
     /** El reloj de los envíos: manda los que ya tocaban y comprueba los dudosos. Lo llama el servicio cada pocos segundos. */
     async function procesarEnvios({ limite = 10 } = {}) {
         if (soloLectura) return { mandados: 0, mirados: 0 };
+        // Un envío que se quedó en «enviando» (el proceso se murió ahí) no se mira nunca si no se rescata: pasa a dudoso y lo
+        // resuelve la comprobación con el proveedor (auditoría del PR #2, punto 2.2).
+        const atascados = almacen.reviveEnviosAtascados({ ahora: ahora() });
+        if (atascados) log("envíos que se quedaron en «enviando»: se comprueban con el proveedor", { atascados });
         const tocan = almacen.enviosQueTocan(ahora(), limite);
         let mandados = 0;
         for (const e of tocan) {
@@ -1211,8 +1215,15 @@ export function crearMotor({
                 log("un envío retenido falló al mandarse", { envio: e.id, error: err.message });
             }
         }
-        return { mandados, mirados: tocan.length };
+        return { mandados, mirados: tocan.length, atascados };
     }
+
+    /** Lo que el servicio cuenta de los envíos en `/salud`: los retenidos, los dudosos y los que están «enviando» ahora. */
+    const saludEnvios = () => ({
+        retenidos: almacen.enviosDe({ estado: "retenido", limite: 200 }).length,
+        dudosos: almacen.enviosDe({ estado: "dudoso", limite: 200 }).length,
+        enviando: almacen.enviosDe({ estado: "enviando", limite: 200 }).length
+    });
 
     /**
      * Guarda un borrador. **Con versiones**: si se edita uno que ya existe hay que decir su `version`, y una edición vieja no pisa
@@ -1226,26 +1237,43 @@ export function crearMotor({
         const remitente = remitenteDe(cuenta, a.de);
         const existente = a.id ? exigirMensaje(a.id) : null;
         let version = 1;
+        // La versión se **reserva antes** de hablar con el proveedor (y en una transacción): dos ediciones a la vez con la misma
+        // versión no pueden pasar las dos (auditoría del PR #2, punto 2.3).
+        let reservada = null;
         if (existente) {
             const idC = existente.id_c ?? existente.id;
-            const ficha = almacen.borrador(idC);
-            const actual = ficha?.version ?? Number(existente.version ?? 0) ?? 0;
-            // Lo que pasó con este borrador mientras se editaba.
-            if (ficha?.estado === "enviado") {
-                throw new FalloApi("ese borrador ya se envió en otro sitio: no se guarda encima", 1, { http: 409, codigoTexto: "borrador_enviado", detalle: { version_actual: actual } });
+            const reserva = almacen.reservarVersionBorrador({
+                idC, versionEsperada: a.version ?? null, versionInicial: existente.version ?? 0, cuenta: existente.cuenta,
+                id: existente.id, asunto: String(a.asunto ?? existente.asunto ?? ""), dato: { asunto: a.asunto ?? "", para }
+            });
+            if (!reserva.ok) {
+                const detalle = { version_actual: reserva.version_actual };
+                if (reserva.motivo === "enviado") {
+                    throw new FalloApi("ese borrador ya se envió en otro sitio: no se guarda encima", 1, { http: 409, codigoTexto: "borrador_enviado", detalle });
+                }
+                if (reserva.motivo === "borrado") {
+                    throw new FalloApi("ese borrador se borró en otro sitio: no se guarda encima", 1, { http: 409, codigoTexto: "borrador_borrado", detalle });
+                }
+                if (reserva.motivo === "falta_version") {
+                    throw new FalloApi("para editar un borrador hace falta su «version» (la que devolvió al leerlo): así una edición vieja no pisa una nueva", 2, { http: 400, codigoTexto: "falta_version", detalle });
+                }
+                throw new FalloApi(`el borrador se editó en otro sitio (versión ${reserva.version_actual}; has mandado la ${a.version}): vuelve a leerlo antes de guardarlo`, 1, { http: 409, codigoTexto: "conflicto_de_version", detalle });
             }
-            if (ficha?.estado === "borrado") {
-                throw new FalloApi("ese borrador se borró en otro sitio: no se guarda encima", 1, { http: 409, codigoTexto: "borrador_borrado", detalle: { version_actual: actual } });
-            }
-            if (a.version === undefined || a.version === null) {
-                throw new FalloApi("para editar un borrador hace falta su «version» (la que devolvió al leerlo): así una edición vieja no pisa una nueva", 2, { http: 400, codigoTexto: "falta_version", detalle: { version_actual: actual } });
-            }
-            if (Number(a.version) !== Number(actual)) {
-                throw new FalloApi(`el borrador se editó en otro sitio (versión ${actual}; has mandado la ${a.version}): vuelve a leerlo antes de guardarlo`, 1, { http: 409, codigoTexto: "conflicto_de_version", detalle: { version_actual: actual } });
-            }
-            version = actual + 1;
+            version = reserva.version;
+            reservada = { idC, version: reserva.version, anterior: reserva.anterior };
         }
         const messageId = existente?.message_id ?? messageIdDe(remitente.correo, a.message_id);
+        try {
+            return await guardarBorradorDeVerdad({ ...a, cuenta, existente, version, reservada, messageId, remitente, para });
+        } catch (e) {
+            // El proveedor no lo guardó: la versión reservada no se queda gastada.
+            if (reservada) almacen.soltarVersionBorrador(reservada);
+            throw e;
+        }
+    }
+
+    /** El resto de `guardar_borrador`: componer, hablar con el proveedor y dejar la copia (con la versión ya reservada). */
+    async function guardarBorradorDeVerdad({ cuenta, existente, version, messageId, remitente, para, ...a }) {
         const fuente = await componer(cuenta, {
             de: remitente, para, cc: lista(a.cc), cco: lista(a.cco), asunto: a.asunto ?? "", texto: a.texto ?? "", html: a.html,
             adjuntos: a.adjuntos, enRespuestaA: a.en_respuesta_a, referencias: a.referencias, messageId
@@ -1727,7 +1755,7 @@ export function crearMotor({
     }
 
     return {
-        llamar, accionesDe, motor: ACCIONES, alLlegarCorreo, procesarCola, procesarEnvios, reglas, cuentas, preparar,
+        llamar, accionesDe, motor: ACCIONES, alLlegarCorreo, procesarCola, procesarEnvios, saludEnvios, reglas, cuentas, preparar,
         /** Le da al motor lo que llega después (la memoria, para `usos`): lo monta el servicio al arrancar. */
         ponerMemoria: m => { memoria = m; },
         cerrar: () => {}

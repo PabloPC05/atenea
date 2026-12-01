@@ -510,3 +510,62 @@ test("2.1: el mismo Message-ID en dos cuentas deja dos copias y un solo aviso", 
         rmSync(carpeta, { recursive: true, force: true });
     }
 });
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 2.2. Un envío que se queda en «enviando»                                                                            */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("2.2: un envío atascado en «enviando» pasa a dudoso, se mira y se cuenta en /salud", async () => {
+    const s = montarSencillo();
+    try {
+        // El proceso se murió justo después de apuntar «enviando»: la fila lleva diez minutos así.
+        s.almacen.guardarEnvio({
+            id: "abcd1234", cuenta: "aaaa111122", id_c: "c_aaaaaaaaaaaa", message_id: "<atascado@ejemplo.com>",
+            estado: "enviando", retiene_hasta: 0, datos: { de: "ana@ejemplo.com", para: [{ correo: "luis@ejemplo.com" }] }
+        });
+        s.almacen.db.prepare("UPDATE envios SET actualizado = ?, creado = ? WHERE id = ?").run(Date.now() - 10 * 60_000, Date.now() - 10 * 60_000, "abcd1234");
+        s.almacen.guardarMimeEnvio("abcd1234", Buffer.from("From: ana@ejemplo.com\r\n\r\nHola\r\n"));
+
+        const r = await s.motor.procesarEnvios();
+        assert.ok(r.mirados >= 1, `el envío atascado no se miró: ${JSON.stringify(r)}`);
+        const envio = s.almacen.envio("abcd1234");
+        assert.notEqual(envio.estado, "enviando", "el envío se quedó colgado en «enviando»");
+        assert.equal(envio.estado, "dudoso", `tenía que pasar a dudoso (para comprobarlo con el proveedor): ${envio.estado}`);
+        // Y se ve en lo que cuenta el servicio.
+        assert.equal(typeof s.motor.saludEnvios?.().enviando, "number", "el motor no cuenta los que están enviando");
+        assert.equal(s.motor.saludEnvios().enviando, 0, "después de la pasada no queda ninguno en «enviando»");
+    } finally {
+        s.cerrar();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 2.3. Dos ediciones a la vez con la misma versión                                                                    */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("2.3: dos ediciones simultáneas del mismo borrador con la misma versión: una sola", async () => {
+    const s = await montar({ retencionMs: 0 });
+    try {
+        const alta = await s.motor.llamar("guardar_borrador", {
+            cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Borrador", texto: "Primera versión."
+        });
+        assert.equal(alta.version, 1, JSON.stringify(alta));
+        // Dos ediciones a la vez, las dos con la versión 1: la segunda tiene que dar 409.
+        const [una, otra] = await Promise.allSettled([
+            s.motor.llamar("guardar_borrador", { id: alta.id, cuenta: CUENTA.id, version: 1, para: ["luis@ejemplo.com"], asunto: "Una", texto: "Una." }),
+            s.motor.llamar("guardar_borrador", { id: alta.id, cuenta: CUENTA.id, version: 1, para: ["luis@ejemplo.com"], asunto: "Otra", texto: "Otra." })
+        ]);
+        const bien = [una, otra].filter(r => r.status === "fulfilled");
+        const mal = [una, otra].filter(r => r.status === "rejected");
+        assert.equal(bien.length, 1, `se aceptaron ${bien.length} de dos ediciones con la misma versión`);
+        assert.equal(mal.length, 1, "la que pierde tiene que contestar 409, no colarse");
+        assert.equal(mal[0].reason?.http, 409, `la que pierde contestó ${mal[0].reason?.http}: ${mal[0].reason?.message}`);
+        assert.equal(mal[0].reason?.codigoTexto, "conflicto_de_version");
+        // Y la copia del borrador es la de la que ganó, con la versión 2.
+        const guardado = s.almacen.mensaje(alta.id);
+        assert.equal(s.almacen.borrador(alta.id).version, 2, "la versión del borrador no es la que se guardó");
+        assert.ok(["Una", "Otra"].includes(guardado.asunto), JSON.stringify(guardado.asunto));
+    } finally {
+        await s.cerrar();
+    }
+});

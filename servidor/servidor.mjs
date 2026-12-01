@@ -194,8 +194,7 @@ export async function crearServicio({ config = configuracion(), log = config.log
             cuentas: sincronizador.salud(),
             cola: almacen.colaPendiente(),
             envios: {
-                retenidos: almacen.enviosDe({ estado: "retenido", limite: 200 }).length,
-                dudosos: almacen.enviosDe({ estado: "dudoso", limite: 200 }).length,
+                ...motor.saludEnvios(),
                 sin_confirmar: almacen.colaSinConfirmar()
             },
             eventos: almacen.eventos({ limite: 1 }).at(-1)?.id ?? 0

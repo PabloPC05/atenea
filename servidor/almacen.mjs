@@ -996,6 +996,15 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         ).all(...[...(estado ? [estado] : []), ...(cuenta ? [cuenta] : []), Math.min(Number(limite) || 50, 200)])
             .map(f => ({ ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) }));
 
+    /**
+     * Los envíos que se quedaron en `enviando` porque el proceso se murió entre apuntarlo y hablar con el proveedor (un reinicio, un
+     * OOM). Se pasan a `dudoso`, que es lo que sabe resolverlos: se comprueba con el proveedor por su `Message-ID` antes de
+     * reenviar nada (auditoría del PR #2, punto 2.2). Devuelve cuántos.
+     */
+    const reviveEnviosAtascados = ({ ahora = Date.now(), margenMs = 5 * 60_000 } = {}) =>
+        sql("UPDATE envios SET estado = 'dudoso', actualizado = ?, error = COALESCE(error, 'se quedó en «enviando»') WHERE estado = 'enviando' AND actualizado < ?")
+            .run(ahora, ahora - margenMs).changes;
+
     /** Los envíos que ya toca mandar (o comprobar): los retenidos a los que se les acabó la espera y los dudosos. */
     const enviosQueTocan = (ahora = Date.now(), limite = 20) =>
         sql("SELECT * FROM envios WHERE estado IN ('retenido', 'dudoso') AND retiene_hasta <= ? ORDER BY retiene_hasta LIMIT ?")
@@ -1038,6 +1047,43 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         const f = sql("SELECT * FROM borradores WHERE id_c = ?").get(String(idC ?? ""));
         return f ?? null;
     };
+
+    /**
+     * **Reserva** la versión siguiente de un borrador **antes** de hablar con el proveedor: en una sola transacción se mira la
+     * versión actual, se comprueba que es la que se pide y se apunta la nueva (la ficha y su fila de versión). Dos ediciones a la vez
+     * con la misma versión no pueden pasar las dos (auditoría del PR #2, punto 2.3).
+     *
+     * Devuelve `{ ok: true, version, anterior }` a quien se la queda, o `{ ok: false, motivo, version_actual, estado }`.
+     * `soltarVersionBorrador` la devuelve si el proveedor falla después.
+     */
+    const reservarVersionBorrador = ({ idC, versionEsperada = null, versionInicial = 0, cuenta, id = null, asunto = "", dato = {} }) =>
+        enTransaccion(() => {
+            const ficha = sql("SELECT * FROM borradores WHERE id_c = ?").get(String(idC));
+            const actual = ficha?.version ?? Number(versionInicial ?? 0) ?? 0;
+            if (ficha?.estado === "enviado") return { ok: false, motivo: "enviado", version_actual: actual };
+            if (ficha?.estado === "borrado") return { ok: false, motivo: "borrado", version_actual: actual };
+            if (versionEsperada === null || versionEsperada === undefined) return { ok: false, motivo: "falta_version", version_actual: actual };
+            if (Number(versionEsperada) !== Number(actual)) return { ok: false, motivo: "conflicto", version_actual: actual };
+            const version = actual + 1;
+            sql(
+                `INSERT INTO borradores (id_c, cuenta, version, estado, id, actualizado) VALUES (?, ?, ?, 'borrador', ?, ?)
+                 ON CONFLICT(id_c) DO UPDATE SET version = excluded.version, actualizado = excluded.actualizado`
+            ).run(String(idC), String(cuenta), version, id, Date.now());
+            sql(
+                `INSERT INTO borradores_versiones (id_c, version, creada, asunto, dato) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(id_c, version) DO UPDATE SET dato = excluded.dato`
+            ).run(String(idC), version, Date.now(), asunto ?? null, JSON.stringify(dato ?? {}));
+            return { ok: true, version, anterior: actual };
+        });
+
+    /** Devuelve una versión reservada que no llegó a guardarse (el proveedor falló): la ficha vuelve a la de antes. */
+    const soltarVersionBorrador = ({ idC, version, anterior = 0 }) =>
+        enTransaccion(() => {
+            sql("DELETE FROM borradores_versiones WHERE id_c = ? AND version = ?").run(String(idC), Number(version));
+            sql("UPDATE borradores SET version = ?, actualizado = ? WHERE id_c = ? AND version = ?")
+                .run(Number(anterior), Date.now(), String(idC), Number(version));
+            return true;
+        });
 
     /** Apunta una versión nueva de un borrador y deja las anteriores para saber qué pasó. */
     const guardarBorradorVersion = ({ idC, version, cuenta, id = null, estado = "borrador", asunto = "", dato = {} }) => {
@@ -1143,8 +1189,8 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         reglas, guardarRegla, borrarRegla,
         encolar, pendientes, cerrarCola, reintentarCola, colaPendiente, colaSinConfirmar, colaSinConfirmarFilas, descartarSinConfirmar,
         idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia,
-        guardarEnvio, envio, enviosDe, enviosQueTocan, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
-        borrador, guardarBorradorVersion, marcarBorrador,
+        guardarEnvio, envio, enviosDe, enviosQueTocan, reviveEnviosAtascados, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
+        borrador, guardarBorradorVersion, reservarVersionBorrador, soltarVersionBorrador, marcarBorrador,
         anotarEvento, escuchar, eventos, limpiarEventos,
         estado, ponerEstado, crearEstadoOAuth, usarEstadoOAuth,
         enTransaccion, cerrar, compactar
