@@ -12,8 +12,7 @@ import { exigirMismoSitio, resolverLlamante, type Llamante } from '../auth/llama
 import { leerJson } from '../http/cuerpo.js';
 import { ErrorHttp, metodoNoPermitido, noEncontrado, peticionInvalida, sinPermiso, sinSesion } from '../http/errores.js';
 import { responderJson, responderSinContenido } from '../http/respuesta.js';
-import { codificarQR } from '../qr/qr.js';
-import { qrASvg } from '../qr/svg.js';
+import { qrComoDataUrl } from '../qr/svg.js';
 import {
   buscarDispositivo,
   dispositivoPublico,
@@ -88,12 +87,6 @@ function permisosDelCuerpo(valor: unknown): string {
   return permisosCanonicos(valor as string[]);
 }
 
-/** El QR del enlace, como `data:` URL, para que la página lo enseñe sin pedir otra cosa. */
-function qrComoDataUrl(enlace: string): string {
-  const svg = qrASvg(codificarQR(enlace), { modulo: 6 });
-  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
-}
-
 export async function manejarDispositivos(
   ctx: Contexto,
   req: IncomingMessage,
@@ -128,7 +121,8 @@ export async function manejarDispositivos(
       tipo: creado.tipo,
       permisos: creado.permisos,
       enlace,
-      qr: qrComoDataUrl(enlace),
+      // El QR lleva el código y nada más (contrato §4.2, v0.4): la app ya sabe a qué puerta habla.
+      qr: qrComoDataUrl(creado.codigo),
     });
     return true;
   }

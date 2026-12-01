@@ -10,6 +10,13 @@ import { levantarJuguete } from '@atenea/contrato/servidor-juguete';
 
 import type { BaseDeDatos } from '../db.js';
 import {
+  ALFABETO,
+  crearEmparejamiento,
+  normalizarCodigoEmparejamiento,
+} from '../dispositivos/emparejamiento.js';
+import { qrComoDataUrl } from '../qr/svg.js';
+import { huella } from '../util/aleatorio.js';
+import {
   CLAVE_CORREO,
   appConfig,
   codigoDeError,
@@ -64,18 +71,76 @@ test('el código de emparejamiento es de ocho caracteres, cinco minutos y con su
     const { cookie } = await registrarDueno(url, base);
     const pareja = await crearPareja(url, cookie, { permisos: ['leer', 'enviar'] });
 
-    assert.match(pareja.codigo, /^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+    // Base32 de Crockford (contrato §4.2, v0.4): sin I, L, O ni U.
+    assert.match(pareja.codigo, /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
     const caduca = new Date(pareja.caduca).getTime();
     assert.ok(caduca > Date.now() + 4 * 60_000, 'cinco minutos, no menos');
     assert.ok(caduca <= Date.now() + 5 * 60_000 + 5_000);
 
     assert.match(pareja.enlace, /^atenea:\/\/emparejar\?/);
     assert.match(pareja.enlace, /servidor=https%3A%2F%2Fatenea\.ejemplo\.com/);
+    // El QR lleva el código y nada más (v0.4): ni la dirección del servidor ni el enlace propio.
+    assert.equal(pareja.qr, qrComoDataUrl(pareja.codigo), 'el QR tiene que ser el del código, no el del enlace');
+    assert.notEqual(pareja.qr, qrComoDataUrl(pareja.enlace));
     assert.match(pareja.qr, /^data:image\/svg\+xml;base64,/);
     const svg = Buffer.from((pareja.qr.split(',')[1] ?? ''), 'base64').toString('utf8');
     assert.match(svg, /^<svg /);
     assert.match(svg, /<path fill="#000000" d="M/);
     assert.equal(pareja.permisos, 'leer,enviar');
+  });
+});
+
+test('el alfabeto del código es el base32 de Crockford: 32 símbolos, sin I, L, O ni U', async () => {
+  // 32 es potencia de dos, así que un byte por carácter con `& 31` da los 32 por igual; con los 31 de
+  // antes, ocho símbolos salían de más y una app que implemente la v0.4 no entendía el código.
+  assert.equal(ALFABETO, '0123456789ABCDEFGHJKMNPQRSTVWXYZ');
+  assert.equal(ALFABETO.length, 32);
+  assert.equal(new Set(ALFABETO).size, 32);
+  for (const letra of ['I', 'L', 'O', 'U']) {
+    assert.equal(ALFABETO.includes(letra), false, `el alfabeto no puede llevar «${letra}»`);
+  }
+
+  const vistos = new Set<string>();
+  await conLaPuerta(async ({ base }) => {
+    for (let creados = 0; creados < 100; creados += 1) {
+      const pareja = crearEmparejamiento(base, {
+        tipo: 'dispositivo',
+        permisos: 'leer',
+        ahoraMs: Date.now(),
+        minutos: 5,
+      });
+      assert.match(pareja.codigoPlano, /^[0-9A-HJKMNP-TV-Z]{8}$/);
+      for (const simbolo of pareja.codigoPlano) vistos.add(simbolo);
+    }
+  });
+  assert.equal(vistos.size, 32, `en 800 símbolos solo han salido ${vistos.size} de los 32`);
+});
+
+test('el código se lee como base32 de Crockford: mayúsculas, sin guiones y con I, L y O por sus números', () => {
+  assert.equal(normalizarCodigoEmparejamiento('ab0l-i234'), 'AB011234');
+  assert.equal(normalizarCodigoEmparejamiento('  AB0I 2345 '), 'AB012345');
+  assert.equal(normalizarCodigoEmparejamiento('AB0O2345'), 'AB002345');
+});
+
+test('un código escrito con O, I o l en vez de 0 y 1 también vale para emparejar', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    // El código guardado es siempre Crockford; lo que cambia es cómo lo teclea quien lo lee.
+    const plano = 'AB012345';
+    base.ejecutar(
+      'INSERT INTO emparejamientos (id, hash, tipo, permisos, creado_en, caduca_en) VALUES (?, ?, ?, ?, ?, ?)',
+      'emparejamiento-de-prueba',
+      huella(plano),
+      'dispositivo',
+      'leer',
+      Date.now(),
+      Date.now() + 5 * 60_000,
+    );
+
+    const respuesta = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: 'ABOl-2345', nombre: 'iPhone de ejemplo' },
+    });
+    assert.equal(respuesta.estado, 201, `${respuesta.texto} (se ha leído como ${normalizarCodigoEmparejamiento('ABOl-2345')})`);
   });
 });
 

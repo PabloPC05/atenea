@@ -3,7 +3,7 @@
 //
 // Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
 
-import type { MatrizQR } from './qr.js';
+import { codificarQR, type MatrizQR } from './qr.js';
 
 /** Dibuja una matriz de QR como SVG, con su zona de silencio de cuatro módulos (la norma pide 4). */
 
@@ -42,6 +42,11 @@ export function qrASvg(matriz: MatrizQR, opciones: { modulo?: number; titulo?: s
     `<path fill="#000000" d="${partes.join('')}"/>`,
     '</svg>',
   ].join('');
+}
+
+/** El QR de un texto, como `data:` URL, para enseñarlo sin pedir otra cosa. */
+export function qrComoDataUrl(texto: string): string {
+  return `data:image/svg+xml;base64,${Buffer.from(qrASvg(codificarQR(texto), { modulo: 6 }), 'utf8').toString('base64')}`;
 }
 
 function escapar(texto: string): string {

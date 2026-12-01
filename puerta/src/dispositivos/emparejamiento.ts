@@ -14,8 +14,13 @@ import { ErrorHttp } from '../http/errores.js';
  * legibles y un QR con el mismo código dentro.
  */
 
-/** Sin letras ni números que se confundan al leerlos de una pantalla o dictarlos. */
-const ALFABETO = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+/**
+ * Base32 de Crockford (contrato §4.2, v0.4): 32 símbolos, sin `I`, `L`, `O` ni `U`, que son los que se
+ * confunden al leerlos de una pantalla o dictarlos. Son 32, potencia de dos, así que un byte por carácter
+ * y `& 31` no sesga nada; con los 31 de antes, ocho símbolos salían un poco más veces y no encajaban con
+ * las apps que ya implementaban la v0.4.
+ */
+export const ALFABETO = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const LONGITUD = 8;
 
 export type FilaEmparejamiento = {
@@ -40,18 +45,27 @@ export type EmparejamientoCreado = {
 };
 
 function codigoNuevo(): string {
-  // El alfabeto tiene 32 símbolos, potencia de dos, así que el módulo de un byte no sesga nada.
+  // 32 símbolos y `& 31`: los ocho bits del byte caen a plomo en el alfabeto, sin sesgo.
   const azar = bytes(LONGITUD);
   let salida = '';
   for (let i = 0; i < LONGITUD; i += 1) {
-    salida += ALFABETO[(azar[i] as number) % ALFABETO.length];
+    salida += ALFABETO[(azar[i] as number) & 31];
   }
   return salida;
 }
 
-/** Deja el código como se compara siempre: en mayúsculas y sin guiones ni espacios. */
+/**
+ * Deja el código como se compara siempre (contrato §4.2, v0.4): en mayúsculas, sin guiones ni espacios y
+ * con las letras que se confunden cambiadas por su número —`I` y `L` por `1`, `O` por `0`—, para que quien
+ * lo lea de una pantalla y lo dicte no se equivoque.
+ */
 export function normalizarCodigoEmparejamiento(valor: string): string {
-  return valor.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return valor
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .replace(/[IL]/g, '1')
+    .replace(/O/g, '0');
 }
 
 /** El código partido en dos mitades, como se enseña en la web. */
