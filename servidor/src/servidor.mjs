@@ -21,7 +21,7 @@ import { pipeline } from "node:stream/promises";
 import { Fallo, noEsta, sinFirma } from "./errores.mjs";
 import { absolutaDe, nombreDe } from "./rutas.mjs";
 import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, drenar, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
-import { comprobarFirma, crearGuardaDeFirmas, exigirCabecerasDeLaPuerta, sha256Hex } from "./puerta.mjs";
+import { comprobarFirma, crearGuardaDeFirmas, exigirCabecerasDeLaPuerta, exigirPermiso, sha256Hex } from "./puerta.mjs";
 import { crearWeb } from "./web.mjs";
 
 /** El prefijo con el que se llama a Archivos cuando no se pasa por la puerta (§3: la puerta lo quita). */
@@ -243,6 +243,22 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       // Y una firma vale una sola vez: si ya se aceptó dentro de la ventana, es una petición capturada que se repite.
       if (!firmasVistas.apuntar(peticion.firma)) {
         throw sinFirma("Esta firma ya se usó: una petición firmada no se repite (cada una lleva su hora).");
+      }
+
+      // La vista previa de un documento (`/ver/<id>`): la pinta la web, pero va firmada y con el permiso «leer» como
+      // cualquier lectura. Lo que decide quién ve un documento es la puerta, no una cabecera que no va firmada.
+      const vista = /^\/ver\/([^/]+)$/.exec(ruta);
+      if (vista !== null) {
+        exigirPermiso(peticion.permisos, "leer");
+        const id = vista[1];
+        let documento;
+        try {
+          documento = decodeURIComponent(id);
+        } catch {
+          throw noEsta("No existe ese documento.");
+        }
+        await web.vistaPrevia(res, metodo, documento);
+        return;
       }
 
       // El cuerpo es JSON solo si lo dice su tipo (o si empieza como un objeto). Los trozos de una subida son bytes

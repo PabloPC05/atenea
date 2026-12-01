@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
 import { CSP, crearWeb, fechaLegible, tamanoLegible } from "../src/web.mjs";
+import { conServidor, pdfConTexto } from "./apoyo.mjs";
 
 /** Una carpeta temporal propia de la prueba (se borra al terminar). */
 function temporal(prefijo = "atenea-web-") {
@@ -235,26 +236,63 @@ test("un enlace de subida lo dice, y no promete un formulario que no hay", async
   assert.match(html, /PUT/);
 });
 
-test("la vista previa sirve el PDF en línea y no deja ver lo que ejecuta", async () => {
-  const pdf = await pedir("/ver/f_7k2m9xqa");
-  assert.equal(pdf.status, 200);
-  assert.equal(pdf.headers.get("content-type"), "application/pdf");
-  assert.match(pdf.headers.get("content-disposition") ?? "", /^inline;/);
-  assert.equal(pdf.headers.get("x-atenea-id"), "f_7k2m9xqa");
-  assert.equal(await pdf.text(), "%PDF-1.4\nuna tasa\n");
+test("la vista previa no la contesta la web: va firmada como el resto de la API", async () => {
+  // La web solo pinta lo que el servidor le pide después de comprobar la firma. Aquí, con un índice de mentira, lo que
+  // se mira es que `atender` no contesta `/ver/<id>` ni con la cabecera que dice que la petición es de la web.
+  const vista = await pedir("/ver/f_7k2m9xqa");
+  assert.equal(vista.status, 404, "la web se aparta: la firma la mira el servidor");
+  assert.equal((await vista.json()).error.codigo, "ruta_desconocida");
+});
 
-  // Un HTML en línea, en el mismo origen, sería un script con la sesión del dueño: no se sirve.
-  const html = await pedir("/ver/f_tasa0pdf");
-  assert.equal(html.status, 415);
-  assert.ok(!(await html.text()).includes("<script>alert(1)</script>"));
+test("la vista previa, firmada: el PDF en línea, lo que ejecuta no, y sin permiso no hay documento", async () => {
+  // Antes se servía antes de la firma: `GET /ver/<id>` con `X-Atenea-Ruta-Original: /archivos/ver/<id>` devolvía los
+  // bytes de un documento sin sesión, sin firma y sin permisos. Ahora es una lectura más de la API.
+  await conServidor(async ({ pedir, base }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=tasa.pdf", cuerpo: pdfConTexto("la tasa de matrícula") });
+    assert.equal(subida.estado, 200, "200: la subida suelta de toda la vida");
+    const id = subida.datos.id;
 
-  // Uno de la papelera tampoco.
-  const papelera = await pedir("/ver/f_papelera");
-  assert.equal(papelera.status, 404, "lo que está en la papelera se recupera antes de verlo");
+    // Sin firma, ni con la cabecera de la web: 401 y ni un byte del documento.
+    const sinFirma = await fetch(`${base}/ver/${id}`, { headers: { accept: "text/html", "x-atenea-ruta-original": `/archivos/ver/${id}` } });
+    assert.equal(sinFirma.status, 401, "un documento no se enseña por una cabecera que no va firmada");
+    assert.equal((await sinFirma.json()).error.codigo, "sin_firma");
 
-  const noEsta = await pedir("/ver/f_noexiste");
-  assert.equal(noEsta.status, 404);
-  assert.equal((await noEsta.json()).error.codigo, "no_encontrado");
+    // Firmada, pero sin el permiso que hace falta: 403.
+    const sinLeer = await pedir({ ruta: `/ver/${id}`, permisos: "otro" });
+    assert.equal(sinLeer.estado, 403);
+    assert.equal(sinLeer.datos.error.codigo, "sin_permiso");
+
+    // Firmada y con «leer»: el PDF en línea, por las dos formas de la ruta (la puerta quita el prefijo o no).
+    for (const ruta of [`/ver/${id}`, `/api/v1/archivos/ver/${id}`]) {
+      const bien = await pedir({ ruta, permisos: "leer", cabeceras: { accept: "text/html" } });
+      assert.equal(bien.estado, 200, `«${ruta}» tiene que dar el PDF`);
+      assert.equal(bien.cabeceras.get("content-type"), "application/pdf");
+      assert.match(bien.cabeceras.get("content-disposition") ?? "", /^inline;/);
+      assert.equal(bien.cabeceras.get("x-atenea-id"), id);
+      assert.match(bien.texto, /^%PDF-/);
+    }
+
+    // Y una firma vale una sola vez aquí también: repetir la misma es una petición capturada.
+    const hora = Date.now();
+    const primera = await pedir({ ruta: `/ver/${id}`, permisos: "leer", hora });
+    assert.equal(primera.estado, 200);
+    const repetida = await pedir({ ruta: `/ver/${id}`, permisos: "leer", hora });
+    assert.equal(repetida.estado, 401);
+
+    // Lo que se ejecuta no se sirve en línea, y lo que no está (o está en la papelera), 404.
+    const html = await pedir({ metodo: "POST", ruta: "/subir?nombre=acta.html", cuerpo: Buffer.from("<script>alert(1)</script>") });
+    const noSeVe = await pedir({ ruta: `/ver/${html.datos.id}`, permisos: "leer" });
+    assert.equal(noSeVe.estado, 415);
+    assert.ok(!noSeVe.texto.includes("<script>alert(1)</script>"), "el HTML no se sirve en línea");
+
+    const noEsta = await pedir({ ruta: "/ver/f_00000000", permisos: "leer" });
+    assert.equal(noEsta.estado, 404);
+    assert.equal(noEsta.datos.error.codigo, "no_encontrado");
+
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id } });
+    const enPapelera = await pedir({ ruta: `/ver/${id}`, permisos: "leer" });
+    assert.equal(enPapelera.estado, 404, "lo que está en la papelera se recupera antes de verlo");
+  });
 });
 
 test("la hoja de la página pública se sirve sin sesión y es la de la suite", async () => {

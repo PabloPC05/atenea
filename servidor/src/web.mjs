@@ -396,9 +396,10 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     if (prefijo === null) return false;
     const relativa = ruta.startsWith(prefijo) ? ruta.slice(prefijo.length) || "/" : ruta;
 
-    // La vista previa de un documento (`/ver/<id>`).
-    const vista = /^\/ver\/([^/]+)$/.exec(relativa);
-    if (vista) return vistaPrevia(res, metodo, decodeURIComponent(vista[1]));
+    // La vista previa (`/ver/<id>`) sí es de la web (es una página), pero **no** se contesta aquí: va firmada como el
+    // resto de la API y pide el permiso «leer». La firma se comprueba en `servidor.mjs`, que es el único sitio donde se
+    // comprueban las firmas, y luego pide a esta web que la pinte con `vistaPrevia`.
+    if (/^\/ver\/[^/]+$/.test(relativa)) return false;
 
     // Un estático de los que deja la construcción (con su tipo y su caché).
     if (relativa !== "/" && estatico(req, res, relativa)) return true;
@@ -414,5 +415,5 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     return true;
   }
 
-  return { atender };
+  return { atender, vistaPrevia };
 }
