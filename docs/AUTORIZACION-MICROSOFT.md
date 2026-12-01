@@ -85,7 +85,12 @@ Environment=ATENEA_MICROSOFT_INQUILINO=00000000-0000-0000-0000-000000000000
 2. Abre la `url`, consiente con la cuenta del buzón.
 3. Vuelve a `…/api/v1/correo/oauth/volver?code=…&state=…&proveedor=microsoft`: se canjea el código, se guarda el `refresh_token` en
    `<id>.refresco` (0600) y la cuenta queda lista.
-4. `POST /api/v1/correo/cuentas/<id>/probar` abre IMAP y SMTP y cuenta lo que pasa (sin mandar nada).
+4. El `state` es de un solo uso, dura **10 minutos** y está atado a esa cuenta: un enlace de consentimiento de otra instalación,
+   repetido o viejo se rechaza. La vuelta es una **ruta pública** (contrato §3): la puerta la deja pasar sin sesión, porque la cookie
+   de sesión no viaja en una redirección desde Microsoft.
+5. El canje va con **PKCE** (`S256`): el `code_challenge` sale en la URL y el `code_verifier` se manda al canjear, así que un código
+   robado por el camino no sirve.
+6. `POST /api/v1/correo/cuentas/<id>/probar` abre IMAP y SMTP y cuenta lo que pasa (sin mandar nada).
 
 ## Lo que hay que saber
 

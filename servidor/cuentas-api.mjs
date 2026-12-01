@@ -18,7 +18,10 @@ import { join } from "node:path";
 
 import { FalloApi } from "./motor.mjs";
 import { guardarSecretoDeCuenta, idNuevo, normalizarCuenta } from "./cuentas.mjs";
-import { canjearCodigo, urlDeAutorizacion } from "./oauth.mjs";
+import { canjearCodigo, nuevoPkce, urlDeAutorizacion } from "./oauth.mjs";
+
+/** Lo que vive un `state` del consentimiento: corto, para que un enlace que se quedó abierto no sirva mañana. */
+const VIDA_ESTADO_MS = 10 * 60_000;
 
 /** Un fallo de cuentas con su estado HTTP y su código corto del contrato (§5). */
 const fallo = (mensaje, http = 400, codigoTexto = "cuenta_mal", detalle) =>
@@ -178,36 +181,53 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
     }
 
     /**
-     * La URL del consentimiento. El `estado` es un testigo de un solo uso que se guarda en el almacén y se comprueba al volver
-     * (para que un enlace de consentimiento de otra instalación no sirva aquí).
+     * La URL del consentimiento. El `state` es un testigo **de un solo uso**, de **vida corta** (`VIDA_ESTADO_MS`) y **atado a la
+     * cuenta** que empezó la autorización: se guarda en su tabla y se gasta al volver, así que un enlace de otra instalación, uno
+     * repetido o uno viejo no sirven. Y lleva **PKCE**: el código que vuelve no se canjea sin el verificador, que no sale de aquí.
      */
     function autorizar(id) {
         const cuenta = deId(id);
         const o = cuenta.config?.oauth;
         if (!o) throw fallo(`la cuenta ${cuenta.correo} no va por OAuth: no hay nada que autorizar`, 400, "sin_oauth");
         const estado = idNuevo() + idNuevo();
-        almacen.ponerEstado(`oauth:estado:${estado}`, { cuenta: cuenta.id, cuando: Date.now() });
-        const url = urlDeAutorizacion({
-            proveedor: o.proveedor, cliente: o.cliente, publica, estado, inquilino: o.inquilino ?? null, urls
+        const { verificador, reto } = nuevoPkce();
+        almacen.crearEstadoOAuth({
+            estado, cuenta: cuenta.id, proveedor: o.proveedor, verificador, creado: Date.now(), vidaMs: VIDA_ESTADO_MS
         });
-        return { cuenta: cuenta.id, proveedor: o.proveedor, estado, url };
+        const url = urlDeAutorizacion({
+            proveedor: o.proveedor, cliente: o.cliente, publica, estado, reto, inquilino: o.inquilino ?? null, urls
+        });
+        return { cuenta: cuenta.id, proveedor: o.proveedor, estado, url, caduca_en_ms: VIDA_ESTADO_MS };
     }
 
     /**
      * La vuelta del consentimiento: `GET /api/v1/correo/oauth/volver?code=…&state=…[&proveedor=…]`. Canjea el código, guarda el
      * `refresh_token` en su fichero y deja la cuenta lista. Un `state` que no está (o que ya se usó) se rechaza.
      */
-    async function volver({ code, state, proveedor = null }) {
-        const ficha = almacen.estado(`oauth:estado:${state}`);
-        if (!ficha?.cuenta) throw fallo("el consentimiento vuelve sin un testigo válido: vuelve a empezar la autorización", 400, "estado_mal");
-        almacen.ponerEstado(`oauth:estado:${state}`, null);
-        if (Date.now() - Number(ficha.cuando ?? 0) > 30 * 60_000) {
-            throw fallo("el consentimiento ha tardado más de 30 minutos: vuelve a empezar la autorización", 400, "estado_caducado");
+    async function volver({ code, state, proveedor = null, error = null }) {
+        // El proveedor puede volver con un `error` en vez de un código (el dueño dijo que no, o el cliente está mal): se dice lo
+        // que dijo, sin gastar el testigo como si fuera un canje.
+        if (!code && error) {
+            // El testigo se gasta igualmente: un consentimiento rechazado no se puede reintentar con el mismo enlace.
+            almacen.usarEstadoOAuth({ estado: state, ahora: Date.now(), vidaMs: VIDA_ESTADO_MS });
+            throw fallo(`el consentimiento no se dio (${String(error)}): vuelve a empezar la autorización`, 400, "consentimiento_rechazado");
         }
-        const cuenta = deId(ficha.cuenta);
+        const gastado = almacen.usarEstadoOAuth({ estado: state, ahora: Date.now(), vidaMs: VIDA_ESTADO_MS });
+        if (!gastado) {
+            throw fallo("el consentimiento vuelve sin un testigo válido (o ya se usó): vuelve a empezar la autorización", 400, "estado_mal");
+        }
+        if (gastado.caducado) {
+            throw fallo(`el consentimiento ha tardado más de ${Math.round(VIDA_ESTADO_MS / 60_000)} minutos: vuelve a empezar la autorización`, 400, "estado_caducado");
+        }
+        const cuenta = deId(gastado.cuenta);
         const o = cuenta.config?.oauth ?? {};
         const cual = proveedor ?? o.proveedor;
         if (cual !== o.proveedor) throw fallo(`el consentimiento es de ${cual} y la cuenta va por ${o.proveedor}`, 400, "proveedor_mal");
+        // El testigo es de la cuenta que empezó la autorización **y de su proveedor**: si la cuenta cambió de proveedor entre el
+        // `autorizar` y la vuelta, este consentimiento no es suyo.
+        if (gastado.proveedor && gastado.proveedor !== o.proveedor) {
+            throw fallo(`el consentimiento se empezó para ${gastado.proveedor} y la cuenta va por ${o.proveedor}: vuelve a empezar la autorización`, 400, "proveedor_mal");
+        }
         let secreto = null;
         if (o.secreto) {
             try {
@@ -219,7 +239,7 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
         }
         const r = await canjearCodigo({
             proveedor: o.proveedor, cliente: o.cliente, secreto, inquilino: o.inquilino ?? null,
-            codigo: code, publica, urls
+            codigo: code, publica, verificador: gastado.verificador ?? null, urls
         });
         if (!r.refresco) {
             throw fallo(`${o.proveedor} no devolvió una autorización nueva (¿ya estaba autorizada esta cuenta?): quita el permiso en el proveedor y vuelve a empezar`, 400, "sin_refresco");

@@ -14,6 +14,8 @@
 //
 // Sin dependencias.
 
+import { createHash, randomBytes } from "node:crypto";
+
 import { AMBITO_GOOGLE, AMBITO_MICROSOFT } from "./credenciales.mjs";
 
 const AUTORIZACION_GOOGLE = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -44,10 +46,20 @@ export function redireccionDe({ publica, proveedor }) {
 }
 
 /**
- * La URL a la que se manda al dueño para que consienta. `estado` es el testigo de un solo uso que se comprueba al volver (lo
- * genera quien llama y lo guarda en el almacén).
+ * Un verificador de PKCE (RFC 7636) y su reto `S256`. Los dos proveedores lo admiten, y con él un código robado no se puede
+ * canjear sin el verificador, que no sale de aquí.
  */
-export function urlDeAutorizacion({ proveedor, cliente, publica, estado, inquilino = null, urls = {} }) {
+export function nuevoPkce() {
+    const verificador = randomBytes(32).toString("base64url");
+    return { verificador, reto: createHash("sha256").update(verificador).digest("base64url") };
+}
+
+/**
+ * La URL a la que se manda al dueño para que consienta. `estado` es el testigo de un solo uso que se comprueba al volver (lo
+ * genera quien llama y lo guarda en el almacén), y `reto` es el `code_challenge` de PKCE (se manda siempre: los dos proveedores
+ * lo admiten y sin él un código robado vale).
+ */
+export function urlDeAutorizacion({ proveedor, cliente, publica, estado, reto = null, inquilino = null, urls = {} }) {
     if (!PROVEEDORES.includes(proveedor)) throw new FalloOAuth("proveedor_mal", `no sé autorizar «${proveedor}»: aquí solo hay ${PROVEEDORES.join(" y ")}`);
     if (!cliente) throw new FalloOAuth("sin_cliente", `falta el cliente OAuth de esta instalación en la cuenta (config.oauth.cliente) para ${proveedor}`);
     const redireccion = redireccionDe({ publica, proveedor });
@@ -63,6 +75,10 @@ export function urlDeAutorizacion({ proveedor, cliente, publica, estado, inquili
         u.searchParams.set("prompt", "consent");
         u.searchParams.set("include_granted_scopes", "true");
         if (estado) u.searchParams.set("state", estado);
+        if (reto) {
+            u.searchParams.set("code_challenge", reto);
+            u.searchParams.set("code_challenge_method", "S256");
+        }
         return u.toString();
     }
     const inquilinoDe = inquilino || INQUILINO_POR_DEFECTO;
@@ -74,6 +90,10 @@ export function urlDeAutorizacion({ proveedor, cliente, publica, estado, inquili
     u.searchParams.set("response_mode", "query");
     u.searchParams.set("scope", ambito);
     if (estado) u.searchParams.set("state", estado);
+    if (reto) {
+        u.searchParams.set("code_challenge", reto);
+        u.searchParams.set("code_challenge_method", "S256");
+    }
     return u.toString();
 }
 
@@ -90,7 +110,9 @@ export function urlDeToken({ proveedor, inquilino, urls = {} }) {
  * Canjea el código del consentimiento por un `refresh_token`. Devuelve `{ refresco, token, caduca }`; el `refresco` puede no venir
  * (Google solo lo da con `access_type=offline` y consentimiento explícito, y Microsoft puede no rotarlo).
  */
-export async function canjearCodigo({ proveedor, cliente, secreto = null, inquilino = null, codigo, publica, urls = {}, buscar = fetch }) {
+export async function canjearCodigo({
+    proveedor, cliente, secreto = null, inquilino = null, codigo, publica, verificador = null, urls = {}, buscar = fetch
+}) {
     if (!codigo) throw new FalloOAuth("sin_codigo", "el proveedor no devolvió ningún código");
     const cuerpo = new URLSearchParams({
         code: String(codigo),
@@ -99,6 +121,8 @@ export async function canjearCodigo({ proveedor, cliente, secreto = null, inquil
         grant_type: "authorization_code"
     });
     if (secreto) cuerpo.set("client_secret", String(secreto));
+    // El verificador de PKCE: sin él, el código no se canjea (es lo que lo ata a esta instalación).
+    if (verificador) cuerpo.set("code_verifier", String(verificador));
     // Microsoft exige el ámbito también aquí (si no, el token sale sin ámbitos y no vale para IMAP/SMTP).
     if (proveedor === "microsoft") cuerpo.set("scope", ambitoDe(proveedor));
     let r;

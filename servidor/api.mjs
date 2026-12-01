@@ -144,6 +144,11 @@ export function crearApi({
             if (/^\/resolver\/[^/]+$/.test(resto)) return "resolver";
             if (/^\/usos\/[^/]+$/.test(resto)) return "usos";
             if (resto === "/envios") return "envios";
+            // La vuelta del consentimiento OAuth: una **ruta pública** (contrato §3). Llega del navegador, tras una redirección
+            // desde Google o Microsoft, así que no trae la cookie de sesión de la puerta (que es `SameSite=Strict`) y la puerta la
+            // pasa con el sujeto `anonimo` y sin permisos. Lo que la protege es el `state` de un solo uso, corto y atado a la
+            // cuenta que empezó la autorización, más PKCE (auditoría del PR #2, punto 1.3).
+            if (resto === "/oauth/volver") return "publica";
             if (resto === "/carpetas") return "carpetas";
             if (resto === "/borradores") return "borradores";
             if (resto === "/reglas") return "reglas";
@@ -151,7 +156,6 @@ export function crearApi({
             if (resto === "/acciones" || resto.startsWith("/acciones/")) return null;
         }
         if (metodo === "POST" || metodo === "DELETE" || metodo === "PATCH" || metodo === "PUT") {
-            if (resto === "/oauth/volver") return "leer";
             if (resto === "/cuentas") return "crear_cuenta";
             if (/^\/cuentas\/[^/]+\/probar$/.test(resto)) return "probar_cuenta";
             if (/^\/cuentas\/[^/]+\/autorizar$/.test(resto)) return "crear_cuenta";
@@ -407,10 +411,12 @@ export function crearApi({
                 const r = await idempotente(async () => ({ codigo: 200, cuerpo: cuentas.baja(decodeURIComponent(m[1])) }));
                 return json(res, r.codigo, r.cuerpo);
             }
+            // La vuelta del consentimiento es pública: si el servidor no gestiona cuentas, se dice (no se finge que vale).
             if (metodo === "GET" && resto === "/oauth/volver") {
+                if (!cuentas) return json(res, 501, errorJson("sin_cuentas", "este servidor no gestiona cuentas por la API"));
                 const r = await cuentas.volver({
                     code: url.searchParams.get("code"), state: url.searchParams.get("state"),
-                    proveedor: url.searchParams.get("proveedor")
+                    proveedor: url.searchParams.get("proveedor"), error: url.searchParams.get("error")
                 });
                 return json(res, 200, r);
             }

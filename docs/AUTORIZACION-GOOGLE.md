@@ -78,7 +78,11 @@ manda sobre lo de la instalación.
 2. Abre la `url` en el navegador, elige la cuenta y consiente.
 3. Google vuelve a `…/api/v1/correo/oauth/volver?code=…&state=…&proveedor=google`. Ahí se canjea el código, se guarda el
    `refresh_token` en `<id>.refresco` (0600) y la cuenta queda lista.
-4. El `state` es de un solo uso y caduca: un enlace de consentimiento de otra instalación, o repetido, se rechaza.
+4. El `state` es de un solo uso, dura **10 minutos** y está atado a esa cuenta: un enlace de consentimiento de
+   otra instalación, repetido o viejo se rechaza. La vuelta es una **ruta pública** (contrato §3): la puerta la deja pasar sin
+   sesión, porque la cookie de sesión no viaja en una redirección desde Google.
+5. El canje va con **PKCE** (`S256`): el `code_challenge` sale en la URL y el `code_verifier` se manda al canjear, así que un código
+   robado por el camino no sirve.
 
 Comprueba con `POST /api/v1/correo/cuentas/<id>/probar`: abre IMAP y SMTP y cuenta lo que pasa (no manda nada).
 

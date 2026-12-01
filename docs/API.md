@@ -65,7 +65,7 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 | `POST` | `/cuentas` | `crear_cuenta` | **alta** de una cuenta: `{ correo, tipo, preset, servidores, usuario, contrasena, oauth, nombre }` |
 | `POST` | `/cuentas/<id>/probar` | `probar_cuenta` | abre IMAP y SMTP de verdad y cuenta lo que pasa (no manda nada) |
 | `POST` | `/cuentas/<id>/autorizar` | `crear_cuenta` | devuelve `{ url }` del consentimiento OAuth |
-| `GET` | `/oauth/volver?code=&state=` | `leer` | la vuelta del consentimiento: canjea el código y guarda el refresco |
+| `GET` | `/oauth/volver?code=&state=` | **pública** (§3: sin sesión, sin permisos, sujeto `anonimo`) | la vuelta del consentimiento: canjea el código con PKCE y guarda el refresco |
 | `DELETE` | `/cuentas/<id>` | `borrar_cuenta` | **baja** de la cuenta aquí (el buzón del proveedor no se toca) |
 
 Las acciones del prototipo se llaman igual y se pueden pedir de dos formas: `POST /api/v1/correo/<accion>` (la de siempre) o
@@ -165,7 +165,25 @@ El alta (`POST /cuentas`) acepta:
 - Los **presets** (`icloud`, `gmail`, `google`, `microsoft`, `outlook`) traen los servidores.
 - Con `contrasena` se guarda en un archivo de secretos (`<id>.clave`, `0600`).
 - Con `oauth` la cuenta queda pendiente: se llama a `/cuentas/<id>/autorizar`, se abre la `url`, y la vuelta a
-  `/oauth/volver?code=&state=` guarda el refresco. El `state` es de un solo uso.
+  `/oauth/volver?code=&state=` guarda el refresco.
+
+### La vuelta del consentimiento (`/oauth/volver`)
+
+Es una **ruta pública** (contrato §3): la redirección llega del navegador, después de Google o de Microsoft, y no trae la cookie de
+sesión de la puerta (que es `SameSite=Strict` y no viaja en una navegación desde otro sitio). La puerta la pasa con
+`X-Atenea-Sujeto: anonimo` y **sin permisos**, y esta app la deja pasar sin mirar permisos. Lo que la protege es suyo:
+
+- **`state` de un solo uso**: lo da `/cuentas/<id>/autorizar`, se guarda en la tabla `oauth_estados` y se **gasta** al volver (se
+  borra antes de canjear nada, así que un enlace repetido contesta `400 estado_mal`).
+- **Vida corta**: 10 minutos (`caduca_en_ms` en la respuesta de `autorizar`). Pasados, `400 estado_caducado`.
+- **Atado a la cuenta** que empezó la autorización (y a su proveedor): el testigo guarda la cuenta, el proveedor y el verificador
+  de PKCE; si la cuenta no existe o cambió de proveedor, no vale.
+- **PKCE** (RFC 7636, `S256`): la `url` de `autorizar` lleva `code_challenge` y el canje manda el `code_verifier`. Un código que se
+  robe por el camino no sirve sin el verificador, que no sale del servidor. Lo admiten Google y Microsoft.
+- Si el proveedor vuelve con un `error` (el dueño dijo que no), se contesta `400 consentimiento_rechazado` y el testigo se gasta
+  igual.
+
+Esta ruta **viene sin `Idempotency-Key`**: la protege el `state`, no la clave.
 - Errores: `400 falta_correo`, `400 cuenta_mal`, `409 cuenta_repetida`, `400 falta_servidor`, `400 falta_permiso`,
   `400 falta_cliente_oauth`, `400 falta_oauth`.
 

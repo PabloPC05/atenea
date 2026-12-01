@@ -204,7 +204,14 @@ const ESQUEMA = `
     CREATE TABLE IF NOT EXISTS borradores_versiones (
         id_c TEXT NOT NULL, version INTEGER NOT NULL, creada INTEGER NOT NULL, asunto TEXT, dato TEXT NOT NULL DEFAULT '{}',
         PRIMARY KEY (id_c, version)
-    );`;
+    );
+    -- Los testigos (state) del consentimiento OAuth: de un solo uso, de vida corta y atados a la cuenta que empezó la
+    -- autorización. La vuelta del consentimiento es una ruta pública (contrato §3) y llega del navegador sin sesión: esto es lo que
+    -- impide que sirva un enlace de otra instalación, uno repetido o uno viejo.
+    CREATE TABLE IF NOT EXISTS oauth_estados (
+        estado TEXT PRIMARY KEY, cuenta TEXT NOT NULL, proveedor TEXT, verificador TEXT, creado INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS oauth_estados_creado ON oauth_estados(creado);`;
 
 /**
  * Las migraciones del esquema, una por versión: la que está en el índice n pasa la base de la versión n a la n + 1, y cada una
@@ -253,6 +260,16 @@ const MIGRACIONES = [
         db.exec("DROP TABLE idempotencia");
         db.exec("ALTER TABLE idempotencia_nueva RENAME TO idempotencia");
         db.exec("CREATE INDEX IF NOT EXISTS idempotencia_creada ON idempotencia(creada)");
+    },
+    // 3 → 4: los testigos del consentimiento OAuth en su tabla, de un solo uso y con su `verificador` de PKCE. Antes iban en
+    // `estado` como `oauth:estado:<state>` y no se podaban nunca (auditoría del PR #2, puntos 1.3 y 3.8), así que se tiran: un
+    // consentimiento a medias se empieza otra vez.
+    db => {
+        db.exec(`CREATE TABLE IF NOT EXISTS oauth_estados (
+            estado TEXT PRIMARY KEY, cuenta TEXT NOT NULL, proveedor TEXT, verificador TEXT, creado INTEGER NOT NULL
+        )`);
+        db.exec("CREATE INDEX IF NOT EXISTS oauth_estados_creado ON oauth_estados(creado)");
+        db.exec("DELETE FROM estado WHERE clave LIKE 'oauth:estado:%'");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -1018,6 +1035,32 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     };
     const ponerEstado = (clave, valor) => sql("INSERT INTO estado (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor").run(clave, JSON.stringify(valor ?? null));
 
+    // --- el testigo del consentimiento OAuth ---------------------------------------------------------------------------
+
+    /**
+     * Apunta un `state` del consentimiento OAuth: la cuenta que empezó la autorización, su proveedor, el verificador de PKCE y
+     * cuándo. Se borra de paso lo que ya caducó (nada de crecer sin fin).
+     */
+    const crearEstadoOAuth = ({ estado, cuenta, proveedor = null, verificador = null, creado = Date.now(), vidaMs = 10 * 60_000 }) => {
+        sql("DELETE FROM oauth_estados WHERE creado < ?").run(creado - vidaMs);
+        sql("INSERT INTO oauth_estados (estado, cuenta, proveedor, verificador, creado) VALUES (?, ?, ?, ?, ?)")
+            .run(String(estado), String(cuenta), proveedor ?? null, verificador ?? null, creado);
+        return { estado: String(estado), cuenta: String(cuenta), proveedor: proveedor ?? null, verificador: verificador ?? null, creado };
+    };
+
+    /**
+     * Gasta un `state`: devuelve su ficha **una sola vez** (si no está, `null`; si es más vieja que `vidaMs`,
+     * `{ caducado: true }`). Se borra al usarlo, pase lo que pase después: un consentimiento repetido no vale dos veces.
+     */
+    const usarEstadoOAuth = ({ estado, ahora = Date.now(), vidaMs = 10 * 60_000 }) =>
+        enTransaccion(() => {
+            const f = sql("SELECT * FROM oauth_estados WHERE estado = ?").get(String(estado ?? ""));
+            if (!f) return null;
+            sql("DELETE FROM oauth_estados WHERE estado = ?").run(String(estado));
+            if (ahora - Number(f.creado) > vidaMs) return { caducado: true, cuenta: f.cuenta, proveedor: f.proveedor };
+            return { caducado: false, cuenta: f.cuenta, proveedor: f.proveedor, verificador: f.verificador, creado: f.creado };
+        });
+
     // --- lo de arriba, tal cual --------------------------------------------------------------------------------------
 
     const leerMensaje = f => ({
@@ -1072,7 +1115,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         guardarEnvio, envio, enviosDe, enviosQueTocan, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
         borrador, guardarBorradorVersion, marcarBorrador,
         anotarEvento, escuchar, eventos, limpiarEventos,
-        estado, ponerEstado,
+        estado, ponerEstado, crearEstadoOAuth, usarEstadoOAuth,
         enTransaccion, cerrar, compactar
     };
 }

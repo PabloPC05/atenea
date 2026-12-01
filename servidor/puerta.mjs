@@ -102,6 +102,8 @@ export function claveDePuerta(ruta, log = () => {}) {
  * la firma no cuadra o si la hora se va más de `DERIVA_MAXIMA_MS`; lanza 403 si el sujeto no tiene la forma del contrato (una
  * petición firmada con un sujeto inventado es un error de la puerta, no de quien llama).
  *
+ * `anonimo` es un sujeto válido: es el que la puerta pone a una ruta pública (contrato §3), y llega sin permisos.
+ *
  * `clave` es la clave compartida (o `null`, y entonces no entra nada). `ahora` se inyecta en las pruebas.
  */
 export function verificarPeticion({ cabeceras, metodo, ruta, cuerpo = Buffer.alloc(0), clave, ahora = () => Date.now() }) {
@@ -122,7 +124,9 @@ export function verificarPeticion({ cabeceras, metodo, ruta, cuerpo = Buffer.all
     const a = Buffer.from(esperada, "hex");
     const b = Buffer.from(firma, "hex");
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw new FalloPuerta("firma_mal", "la firma de la puerta no cuadra");
-    if (!/^(sesion|dispositivo|agente):[^\s:]+$/.test(sujeto)) {
+    // `anonimo` también vale: es el sujeto de una ruta pública (contrato §3). Una petición así trae la firma de la puerta y ningún
+    // permiso; lo que la proteja tiene que ser suyo (un enlace con token, un `state` de un solo uso…).
+    if (sujeto !== "anonimo" && !/^(sesion|dispositivo|agente):[^\s:]+$/.test(sujeto)) {
         throw new FalloPuerta("sujeto_mal", `el sujeto «${sujeto}» no tiene la forma del contrato (§4.4)`, 403);
     }
     return { sujeto, permisos: leerPermisos(permisosCabecera) };
