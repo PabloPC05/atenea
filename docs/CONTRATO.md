@@ -46,6 +46,9 @@ utilidades del contrato para Node que publica este repo.
 - **La puerta** (este repo) es lo único expuesto. Rutas propias: `/auth/*` (passkeys), `/api/v1/dispositivos/*` (emparejar y revocar),
   `/api/v1/buscar` (búsqueda en todas las apps), `/api/v1/eventos` (eventos de todas), `/salud`. El resto lo reparte por prefijo:
   `/api/v1/<app>/…` → el servidor de esa app, quitando el prefijo. La web de cada app se sirve en `/<app>/`.
+- **Rutas públicas**: lo que una app declara público (por ejemplo, un enlace compartido de Archivos: `/compartido/<token>`) pasa por la
+  puerta **sin sesión**, con `X-Atenea-Sujeto: anonimo` y sin permisos; la app comprueba el token y sus límites (caducidad, un solo
+  uso). Cada app declara sus rutas públicas en su documentación y la puerta las lee de su configuración.
 - **Los servidores de las apps** escuchan solo en `127.0.0.1` (o un socket Unix) y **solo aceptan peticiones firmadas por la puerta**
   (sección 4.4). Nunca se exponen directamente.
 - **Puertos por defecto**: puerta 8790, correo 8791, archivos 8792, memoria 8781. Todos configurables.
@@ -72,7 +75,7 @@ Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permis
 ### 4.4 Permisos y la firma hacia las apps
 - Permisos: **`leer`**, **`enviar`** (correo: enviar, responder, reenviar; archivos: compartir) y **`gestionar`** (todo lo que cambia:
   marcar, mover, borrar, subir, carpetas, reglas…). `gestionar` incluye los otros dos; `enviar` incluye `leer`.
-- La puerta pasa a la app quién llama en cabeceras: `X-Atenea-Sujeto` (`sesion:<id>` | `dispositivo:<id>` | `agente:<id>`),
+- La puerta pasa a la app quién llama en cabeceras: `X-Atenea-Sujeto` (`sesion:<id>` | `dispositivo:<id>` | `agente:<id>` | `anonimo`),
   `X-Atenea-Permisos` (`leer,enviar,gestionar`), `X-Atenea-Hora` (epoch ms) y `X-Atenea-Firma` = HMAC-SHA256 en hex, con la clave
   compartida puerta↔app, de `<método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>`. La app rechaza (401)
   cualquier petición sin firma válida o con más de 30 s de diferencia, y decide con `X-Atenea-Permisos` qué deja hacer (403 si no le
