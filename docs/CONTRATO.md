@@ -1,4 +1,4 @@
-# El contrato común de Atenea (v0.4)
+# El contrato común de Atenea (v0.5)
 
 Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
 versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
@@ -112,10 +112,13 @@ Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permis
 | Nota | su ruta en la memoria | `[[nombre-de-la-nota]]` |
 
 Cada app sabe resolver sus IDs (`GET /api/v1/<app>/resolver/<id>`) y decir qué notas los citan (`…/usos/<id>`, a partir de la memoria).
+El `id` de una nota (en `buscar`, `resolver` y `usos`) es su ruta en la memoria (`proyectos/atenea.md`), sin prefijo: quien
+compruebe IDs acepta `f_…`, `c_…` y rutas de notas.
 
 ## 7. Búsqueda
 Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuelve
-`{ "total": n, "resultados": [ { "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ] }`. La puerta junta las de todas en
+`{ "total": n, "resultados": [ { "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ] }`, donde `ruta_web` es la ruta en la
+web de la app (`/<app>/…`) o `null` si la app no tiene web (la memoria). La puerta junta las de todas en
 `/api/v1/buscar`, por partes, con un plazo por app (una app lenta no frena a las demás), y añade `"app"` a cada resultado y
 `"caidas": ["<app>", …]` con las que no contestaron a tiempo.
 
@@ -151,6 +154,8 @@ Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuel
 - Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
 
 ## Cambios
+- **v0.5** (2026-12-01): el `id` de una nota es su ruta (§6) y `ruta_web` es `null` en una app sin web, como la memoria (§7). La
+  batería de conformidad tiene que aceptar los dos.
 - **v0.4** (2026-12-01): el código de emparejamiento, en base32 de Crockford y sin sesgo, y el QR con el mismo código (§4.2); el
   cursor, siempre una cadena (§5); la búsqueda juntada con `app` y `caidas` (§7); y los ids de eventos de la puerta, `<app>:<id>`
   (§8).
