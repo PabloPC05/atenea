@@ -10,7 +10,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { respuestaInvalida, type Manejador, type Mensaje } from "./manejador.ts";
+import { respuestaInterna, respuestaInvalida, type Manejador, type Mensaje, type Respuesta } from "./manejador.ts";
 
 export type OpcionesHttp = {
 	host?: string;
@@ -144,7 +144,14 @@ export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}):
 		const sesion = peticion.headers["mcp-session-id"];
 		const cabeceras: Record<string, string> = typeof sesion === "string" && sesion !== "" ? { "Mcp-Session-Id": sesion } : {};
 
-		const contestacion = await manejador.manejar(mensaje);
+		// Un rechazo sin recoger termina el proceso entero (y con él a los demás clientes): se contesta 500 y se sigue.
+		let contestacion: Respuesta | undefined;
+		try {
+			contestacion = await manejador.manejar(mensaje);
+		} catch (error) {
+			responderJson(respuesta, 500, respuestaInterna((error as Error).message ?? "fallo del servidor", mensaje.id ?? null), cabeceras);
+			return;
+		}
 		if (!contestacion) {
 			// Una notificación no se contesta con cuerpo (202, como dice el transporte).
 			respuesta.writeHead(202, cabeceras);

@@ -79,7 +79,10 @@ Cada herramienta tiene su esquema JSON (los mismos parámetros que las opciones 
 herramientas que puede usar: a una clave de solo lectura no se le ofrece `atenea_correo_borrar`, ni siquiera aparece. **Vuelve
 a preguntarlo en cada `tools/list`**, así que si el dueño cambia los permisos o revoca la clave, la lista cambia sin reiniciar
 (el servidor no guarda una idea vieja de lo que puedes). Si la puerta no dice los permisos (404, un 500, un 429) o no
-contesta, se ofrecen todas y decide ella con su 403. Un 403 llega como `isError: true` con el permiso que faltaba.
+contesta, se ofrecen todas y decide ella con su 403. Un 403 llega como `isError: true` con el permiso que faltaba. Si la
+clave ya no vale (401: revocada o caducada), `tools/list` contesta un error de JSON-RPC `-32603` con el mensaje de la puerta y
+`data["atenea/codigo"]` a `4`, y el servidor sigue atendiendo a los demás clientes: revocar una clave no puede tumbar el
+proceso.
 
 El `limite` de las herramientas es de 1 a 200 (contrato §5): el esquema JSON lo dice y el servidor lo comprueba también, por
 si el cliente se salta el esquema.

@@ -139,8 +139,18 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 			case "ping":
 				return esNotificacion ? undefined : responder({});
 			case "tools/list": {
-				// Los permisos de la clave pueden haber cambiado: se preguntan otra vez antes de ofrecer nada.
-				const actuales = await refrescar();
+				// Los permisos de la clave pueden haber cambiado: se preguntan otra vez antes de ofrecer nada. Si la puerta
+				// contesta que la clave no vale (401) o que no puede (403), se dice con un error de JSON-RPC y el servidor
+				// sigue: dejar que la promesa se rechace aquí mataría el proceso, que atiende a más clientes.
+				let actuales: Herramienta[];
+				try {
+					actuales = await refrescar();
+				} catch (error) {
+					const fallo = error instanceof Fallo ? error : new Fallo((error as Error).message ?? "fallo", CODIGOS.fallo);
+					return fallar(CODIGOS_JSONRPC.errorInterno, `no pude preguntar los permisos de la clave: ${fallo.message}`, {
+						"atenea/codigo": fallo.codigo
+					});
+				}
 				return responder({
 					tools: actuales.map((herramienta) => ({
 						name: herramienta.nombre,
@@ -184,4 +194,9 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 /** Un mensaje de JSON-RPC que llegó mal (JSON roto, o cualquier cosa que no sea un objeto). */
 export function respuestaInvalida(motivo: string, id: string | number | null = null): Respuesta {
 	return { jsonrpc: "2.0", id, error: { code: CODIGOS_JSONRPC.jsonInvalido, message: motivo } };
+}
+
+/** Un fallo que no es culpa del mensaje (un rechazo que nadie recogió, por ejemplo): se contesta y no se cae. */
+export function respuestaInterna(motivo: string, id: string | number | null = null): Respuesta {
+	return { jsonrpc: "2.0", id, error: { code: CODIGOS_JSONRPC.errorInterno, message: motivo } };
 }

@@ -4,7 +4,8 @@
 // los permisos de la clave se respetan sin que la puerta tenga que decir 403.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer, type AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Cliente } from "../../comando/src/cliente.ts";
 import type { Configuracion } from "../../comando/src/configuracion.ts";
@@ -43,6 +44,67 @@ function configuracion(clave = CLAVE_GESTIONAR): Configuracion {
 async function manejadorCon(clave = CLAVE_GESTIONAR): Promise<Manejador> {
 	return crearManejador(new Cliente(configuracion(clave)));
 }
+
+const TOKEN_HTTP = "token-de-prueba-0123456789";
+
+/** Un puerto libre de verdad: el MCP no acepta el 0 desde el entorno, así que se le pide uno al sistema. */
+async function puertoLibre(): Promise<number> {
+	const servidor = createServer();
+	await new Promise<void>((resolver) => servidor.listen(0, "127.0.0.1", () => resolver()));
+	const puerto = (servidor.address() as AddressInfo).port;
+	await new Promise<void>((resolver) => servidor.close(() => resolver()));
+	return puerto;
+}
+
+/** El binario de verdad por HTTP, esperando a que diga por stderr dónde escucha. */
+async function mcpPorHttp(): Promise<{ url: string; hijo: ChildProcess; error: () => string }> {
+	const hijo = spawn(process.execPath, [RUTA_MCP, "--http"], {
+		env: {
+			PATH: process.env.PATH ?? "/usr/bin:/bin",
+			HOME: temporal.raiz,
+			ATENEA_URL: puerta.url,
+			ATENEA_CLAVE: CLAVE_GESTIONAR,
+			ATENEA_MCP_TOKEN: TOKEN_HTTP,
+			ATENEA_MCP_PUERTO: String(await puertoLibre())
+		},
+		stdio: ["pipe", "pipe", "pipe"]
+	});
+	let errores = "";
+	hijo.stderr.on("data", (trozo: Buffer) => {
+		errores += trozo.toString("utf8");
+	});
+	hijo.stdout.resume();
+	hijo.stdin.end();
+	const url = await new Promise<string>((resolver, rechazar) => {
+		const plazo = setTimeout(() => rechazar(new Error(`el MCP no dijo dónde escucha: ${errores}`)), 10_000);
+		const mirar = () => {
+			const encontrado = /http:\/\/127\.0\.0\.1:\d+\/mcp/.exec(errores);
+			if (encontrado) {
+				clearTimeout(plazo);
+				resolver(encontrado[0].replace(/\/mcp$/, ""));
+				return;
+			}
+			if (hijo.exitCode !== null) {
+				clearTimeout(plazo);
+				rechazar(new Error(`el MCP se cerró (${hijo.exitCode}): ${errores}`));
+				return;
+			}
+			setTimeout(mirar, 20);
+		};
+		mirar();
+	});
+	return { url, hijo, error: () => errores };
+}
+
+/** Un manejador que revienta en `tools/list`: ningún transporte puede llevarse el proceso por delante. */
+const manejadorRoto: Manejador = {
+	herramientas: [],
+	permisos: undefined,
+	manejar: async (mensaje) =>
+		mensaje.method === "tools/list"
+			? Promise.reject(new Error("la puerta se cayó"))
+			: { jsonrpc: "2.0", id: mensaje.id ?? null, result: {} }
+};
 
 let siguienteId = 1;
 function pedir(metodo: string, params?: unknown): { jsonrpc: "2.0"; id: number; method: string; params?: unknown } {
@@ -467,6 +529,80 @@ describe("el límite del contrato (§5)", () => {
 
 		const bien = contenido(await manejador.manejar(llamar("atenea_correo_listar", { limite: 2 })));
 		assert.equal(bien.isError, false);
+	});
+});
+
+describe("una clave revocada no mata el servidor", () => {
+	it("tools/list, con el binario y por HTTP, contesta el error de la puerta y sigue sirviendo", async () => {
+		const { url, hijo, error } = await mcpPorHttp();
+		const enviar = (cuerpo: unknown) =>
+			fetch(`${url}/mcp`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN_HTTP}` },
+				body: JSON.stringify(cuerpo)
+			});
+		try {
+			const antes = await enviar(pedir("tools/list"));
+			assert.equal(antes.status, 200);
+			assert.ok(herramientasDe((await antes.json()) as Respuesta).length > 0);
+
+			// Se revoca la clave: la puerta contesta 401 en /agentes/yo (contrato §4.2.4: vale en la petición siguiente).
+			const indice = puerta.agentes.findIndex((agente) => agente.clave === CLAVE_GESTIONAR);
+			assert.ok(indice >= 0);
+			puerta.agentes.splice(indice, 1);
+
+			const despues = await enviar(pedir("tools/list"));
+			assert.equal(despues.status, 200, "tiene que contestar, no cerrarse");
+			const respuesta = (await despues.json()) as Respuesta;
+			assert.equal(respuesta.error?.code as number, -32603);
+			assert.match(respuesta.error?.message ?? "", /no vale/, "el mensaje de la puerta tiene que llegar");
+			assert.equal((respuesta.error?.data as Record<string, number> | undefined)?.["atenea/codigo"], 4, "401 es el código 4");
+
+			const luego = await enviar(pedir("ping"));
+			assert.equal(luego.status, 200, "el servidor sigue atendiendo");
+			const ping = (await luego.json()) as Respuesta;
+			assert.deepEqual(ping.result, {});
+			assert.equal(ping.error, undefined);
+			assert.equal(hijo.exitCode, null, `el proceso no puede haberse cerrado: ${error()}`);
+		} finally {
+			hijo.kill("SIGKILL");
+		}
+	});
+
+	it("por HTTP, un manejador que revienta contesta 500 y no se lleva el proceso", async () => {
+		const servidor = await levantarHttp(manejadorRoto);
+		try {
+			const respuesta = await fetch(`${servidor.url}/mcp`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", Authorization: `Bearer ${servidor.token}` },
+				body: JSON.stringify(pedir("tools/list"))
+			});
+			assert.equal(respuesta.status, 500);
+			assert.equal(((await respuesta.json()) as Respuesta).error?.code as number, -32603);
+		} finally {
+			await servidor.cerrar();
+		}
+	});
+
+	it("por stdio, un manejador que revienta contesta el error y sigue leyendo", async () => {
+		const salida: string[] = [];
+		const entrada = Readable.from([`${JSON.stringify(pedir("tools/list"))}\n${JSON.stringify(pedir("ping"))}\n`]);
+		const colector = new Writable({
+			write(trozo: Buffer, _codificacion, siguiente) {
+				salida.push(trozo.toString("utf8"));
+				siguiente();
+			}
+		});
+		await servirStdio(manejadorRoto, { entrada, salida: colector });
+		const respuestas = salida
+			.join("")
+			.split("\n")
+			.filter(Boolean)
+			.map((linea) => JSON.parse(linea) as Respuesta);
+		assert.deepEqual(
+			respuestas.map((respuesta) => respuesta.error?.code ?? "bien"),
+			[-32603, "bien"]
+		);
 	});
 });
 

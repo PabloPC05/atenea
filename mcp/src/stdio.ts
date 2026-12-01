@@ -5,7 +5,7 @@
 
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { respuestaInvalida, type Manejador, type Mensaje } from "./manejador.ts";
+import { respuestaInterna, respuestaInvalida, type Manejador, type Mensaje, type Respuesta } from "./manejador.ts";
 
 /** Sirve el manejador por una entrada y una salida (por defecto, la entrada y la salida estándar). */
 export async function servirStdio(
@@ -41,7 +41,15 @@ export async function servirStdio(
 			escribir(respuestaInvalida("un mensaje de JSON-RPC es un objeto"));
 			continue;
 		}
-		const respuesta = await manejador.manejar(mensaje);
+		// Un rechazo sin recoger cerraría el proceso (y el cliente se quedaría sin las demás respuestas): se contesta y
+		// se sigue leyendo.
+		let respuesta: Respuesta | undefined;
+		try {
+			respuesta = await manejador.manejar(mensaje);
+		} catch (error) {
+			escribir(respuestaInterna((error as Error).message ?? "fallo del servidor", mensaje.id ?? null));
+			continue;
+		}
 		if (respuesta) escribir(respuesta);
 	}
 }
