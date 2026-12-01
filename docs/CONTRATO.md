@@ -1,4 +1,4 @@
-# El contrato común de Atenea (v0.2)
+# El contrato común de Atenea (v0.3)
 
 Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
 versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
@@ -41,8 +41,12 @@ utilidades del contrato para Node que publica este repo.
                 └────────┘  └───────────┘  └──────────────┘   solo acepta peticiones firmadas por la puerta
 ```
 
-- **Una sola dirección pública** (por ejemplo, `atenea.ejemplo.com`), con HTTPS que pone el proxy de delante (Caddy
-  o el que use cada uno). Sin Tailscale ni VPN.
+- **Una sola dirección pública, con el dominio de cada instalación** (por ejemplo, `atenea.ejemplo.com`), con HTTPS que pone el
+  proxy de delante (Caddy, nginx o el que use cada uno), como en Nextcloud o Immich. El dominio es **configuración** (el `origen` de
+  la puerta), nunca código: ninguna pieza lo escribe ni lo supone, y las webs van con rutas relativas. Quien no tenga dominio tiene
+  alternativas en [`DOMINIO.md`](DOMINIO.md). Quien se conecta nunca necesita una VPN.
+- **Detrás del proxy**: la puerta solo cree `X-Forwarded-For` (el último salto) si la petición le llega desde la propia máquina o la
+  red privada, y **nunca da por buena una petición por venir de `127.0.0.1`**: con un proxy o un túnel delante, todo llega de ahí.
 - **La puerta** (este repo) es lo único expuesto. Rutas propias: `/auth/*` (passkeys), `/api/v1/dispositivos/*` (emparejar y revocar),
   `/api/v1/buscar` (búsqueda en todas las apps), `/api/v1/eventos` (eventos de todas), `/salud`. El resto lo reparte por prefijo:
   `/api/v1/<app>/…` → el servidor de esa app, quitando el prefijo. La web de cada app se sirve en `/<app>/`.
@@ -59,10 +63,11 @@ utilidades del contrato para Node que publica este repo.
 ## 4. Quién llama: sesiones, dispositivos y agentes
 
 ### 4.1 El dueño, en la web: passkeys
-WebAuthn (passkeys) con el dominio de la instalación. La primera passkey se registra con un código de un solo uso que da la
-instalación al arrancar por primera vez (en el registro del servicio). Sesión en una cookie `HttpOnly`, `Secure`, `SameSite=Strict`,
-con caducidad; las peticiones que escriben con cookie exigen además `Sec-Fetch-Site: same-origin`. Recuperación: una orden de la
-instalación que da un enlace de un solo uso (nunca por la web).
+WebAuthn (passkeys) con el dominio de la instalación (el RP ID es ese dominio: si la instalación cambia de dominio, las passkeys se
+registran otra vez con el enlace de recuperación y las apps se vuelven a emparejar). La primera passkey se registra con un código de
+un solo uso que da la instalación al arrancar por primera vez (en el registro del servicio). Sesión en una cookie `HttpOnly`,
+`Secure`, `SameSite=Strict`, con caducidad; las peticiones que escriben con cookie exigen además `Sec-Fetch-Site: same-origin`.
+Recuperación: una orden de la instalación que da un enlace de un solo uso (nunca por la web).
 
 ### 4.2 Las apps: dispositivos emparejados
 1. Con la sesión abierta en la web, el dueño pide «añadir dispositivo»: la puerta da un **código de un solo uso** (5 minutos) como QR y
@@ -140,6 +145,9 @@ Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuel
 - Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
 
 ## Cambios
+- **v0.3** (2026-12-01): cada instalación pone su propio dominio detrás de su proxy, y `DOMINIO.md` da las alternativas a quien no
+  lo tenga (§3); la puerta no da por buena una petición por venir de `127.0.0.1` (§3); cambiar de dominio obliga a registrar otra vez
+  las passkeys (§4.1).
 - **v0.2** (2026-12-01): la puerta rechaza rutas con separadores codificados, `%00`, `//` o `..` y quita las `X-Atenea-*` del
   cliente (§3); las apps rechazan una firma repetida dentro de la ventana (§4.4).
 - **v0.1** (2026-12-01): primera versión.
