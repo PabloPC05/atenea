@@ -27,6 +27,20 @@ export const DESFASE_MAXIMO_MS = 30_000;
 /** El sha256 de un cuerpo, en hex (lo que entra en el mensaje firmado). */
 export const sha256Hex = (cuerpo) => createHash("sha256").update(cuerpo ?? Buffer.alloc(0)).digest("hex");
 
+/** Lo que se dice cuando una petición no trae la firma de la puerta. */
+const SIN_FIRMA = "Falta la firma de la puerta: esta petición no viene de ella.";
+
+/**
+ * Que vengan las cuatro cabeceras, sin comprobar el HMAC (que necesita el sha256 del cuerpo). Es lo barato y se hace
+ * **antes de leer el cuerpo**: así una subida sin firma se rechaza con 401 en el acto, en vez de escribir en disco todo
+ * lo que alguien quiera mandar para recibir el 401 al final.
+ */
+export function exigirCabecerasDeLaPuerta(cabeceras) {
+  if (!cabeceras["x-atenea-sujeto"] || !cabeceras["x-atenea-permisos"] || !cabeceras["x-atenea-hora"] || !cabeceras["x-atenea-firma"]) {
+    throw sinFirma(SIN_FIRMA);
+  }
+}
+
 /**
  * La firma que corresponde a una petición. `ruta` es «ruta con consulta», tal cual: `/buscar?q=tasa`.
  */
@@ -58,9 +72,7 @@ export function comprobarFirma({ clave, cabeceras, metodo, rutas, sha256Cuerpo, 
   const hora = cabeceras["x-atenea-hora"];
   const firma = cabeceras["x-atenea-firma"];
 
-  if (!sujeto || !permisos || !hora || !firma) {
-    throw sinFirma("Falta la firma de la puerta: esta petición no viene de ella.");
-  }
+  exigirCabecerasDeLaPuerta(cabeceras);
   if (!/^(sesion|dispositivo|agente):.+$/.test(sujeto)) throw sinFirma("El sujeto de la petición no tiene la forma del contrato.");
   if (!/^\d+$/.test(String(hora))) throw sinFirma("La hora de la petición no es un número de milisegundos.");
   const desfase = Math.abs(ahora - Number(hora));

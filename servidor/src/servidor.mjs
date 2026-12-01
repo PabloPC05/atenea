@@ -13,9 +13,9 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Fallo, noEsta } from "./errores.mjs";
-import { absolutaDe } from "./rutas.mjs";
-import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
-import { comprobarFirma, sha256Hex } from "./puerta.mjs";
+import { absolutaDe, nombreDe } from "./rutas.mjs";
+import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, drenar, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
+import { comprobarFirma, exigirCabecerasDeLaPuerta, sha256Hex } from "./puerta.mjs";
 
 /** El prefijo con el que se llama a Archivos cuando no se pasa por la puerta (§3: la puerta lo quita). */
 const PREFIJO = "/api/v1/archivos";
@@ -76,6 +76,17 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
     }
   }
 
+  /**
+   * El documento de un enlace de descarga, **por su ID** y no por la ruta que se guardó al crearlo: así el enlace sigue
+   * valiendo si el archivo se renombra o se mueve (el ID no cambia, que es la gracia del ID) y no sirve al archivo que
+   * ocupe esa ruta ahora. Y el borrado se mira de verdad, no «porque ya no está en su sitio».
+   */
+  function documentoDelEnlace(fila) {
+    const documento = fila.archivo_id ? indice.porId(fila.archivo_id) : null;
+    if (!documento || documento.borrado !== null) throw noEsta("El documento de este enlace ya no está.");
+    return documento;
+  }
+
   /** Sirve un enlace público: descarga, subida o un HEAD que no gasta el uso. */
   async function atenderPublica({ req, res, metodo, token, url }) {
     const fila = enlaces.porToken(token);
@@ -91,10 +102,16 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
         res.end();
       };
       if (fila.tipo === "descarga") {
-        const absoluta = absolutaDeLoPublico(fila.ruta);
+        const documento = documentoDelEnlace(fila);
+        const absoluta = absolutaDeLoPublico(documento.ruta);
         if (!existsSync(absoluta)) throw noEsta("El documento de este enlace ya no está.");
         const datos = statSync(absoluta);
-        contestar({ "content-type": tipoDe(fila.ruta), "content-length": datos.size, "content-disposition": disposicion(fila.ruta.split("/").pop()) });
+        contestar({
+          "content-type": tipoDe(documento.ruta),
+          "content-length": datos.size,
+          "content-disposition": disposicion(nombreDe(documento.ruta)),
+          "x-atenea-id": documento.id,
+        });
       } else {
         contestar({ "x-atenea-enlace": "subida" });
       }
@@ -102,14 +119,15 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
     }
 
     if (metodo === "GET" && fila.tipo === "descarga") {
-      const absoluta = absolutaDeLoPublico(fila.ruta);
+      const documento = documentoDelEnlace(fila);
+      const absoluta = absolutaDeLoPublico(documento.ruta);
       if (!existsSync(absoluta)) throw noEsta("El documento de este enlace ya no está.");
       const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
       const datos = statSync(absoluta);
       res.writeHead(200, {
-        "content-type": tipoDe(fila.ruta),
+        "content-type": tipoDe(documento.ruta),
         "content-length": datos.size,
-        "content-disposition": disposicion(fila.ruta.split("/").pop()),
+        "content-disposition": disposicion(nombreDe(documento.ruta)),
         "cache-control": "private, no-store",
         "x-content-type-options": "nosniff",
       });
@@ -167,6 +185,10 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
         await atenderPublica({ req, res, metodo, token: decodeURIComponent(publico[1]), url });
         return;
       }
+
+      // Lo barato primero: sin las cabeceras de la puerta, esto ya es un 401, y así no se lee el cuerpo entero (ni se
+      // escribe una subida en disco) para luego decir lo mismo. El HMAC se comprueba después, que necesita el sha256.
+      exigirCabecerasDeLaPuerta(req.headers);
 
       const opciones = api.opcionesDe(metodo, ruta);
       const esFlujo = opciones?.flujo === true;
@@ -245,6 +267,10 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
         if (esEscritura && claveIdempotencia) idempotencia.apuntar(claveIdempotencia, huella, estado, contexto.respuestaJson);
       }
     } catch (error) {
+      // Si se contesta antes de haber leído todo el cuerpo (el 401 temprano, el 413 de una subida que se pasa), el
+      // cliente sigue enviando: se sigue leyendo y tirando lo que llegue para que le llegue la respuesta en vez de un
+      // corte de conexión. Con su tope: drenar no es regalar el socket a quien insista.
+      drenar(req);
       responderFallo(res, error);
     } finally {
       // El temporal de una subida se va siempre: si salió bien, el handler ya lo habrá movido a su sitio.

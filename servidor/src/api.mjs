@@ -19,6 +19,11 @@ const MAX_ENTRADAS_CARPETA = 20000;
 const MAX_DOCUMENTOS_CONTENIDO = 200;
 /** Lo más grande que se abre para buscar dentro (un vídeo de 2 GB no se lee para buscar una palabra). */
 const MAX_BYTES_CONTENIDO = 5 * 1024 * 1024;
+/** Lo más que se lee en total en una búsqueda: 200 documentos de 5 MB son 1 GB, y eso no es una búsqueda. */
+const MAX_BYTES_BUSQUEDA = 32 * 1024 * 1024;
+
+/** Dejar que el proceso haga otras cosas (contestar `/salud`, servir una descarga) entre documento y documento. */
+const cederBucle = () => new Promise((listo) => setImmediate(listo));
 
 /** La ruta web de un documento (la usará la web de Archivos; está aquí para que la búsqueda del §7 la pueda dar). */
 const rutaWeb = (rel) => `/archivos/${rel.split("/").map(encodeURIComponent).join("/")}`;
@@ -164,12 +169,17 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     // Buscar dentro del texto: lo caro, así que con tope y solo en documentos de los que se puede sacar texto.
     if (conContenido) {
       let abiertos = 0;
+      let bytes = 0;
       const candidatos = filas
         .filter((f) => !encontrados.has(f.id) && podeLeerTexto(f.ruta) && (f.tamano ?? 0) <= MAX_BYTES_CONTENIDO)
         .sort((a, b) => (BigInt(b.mtimeNs ?? 0) > BigInt(a.mtimeNs ?? 0) ? 1 : -1));
       for (const fila of candidatos) {
         if (abiertos >= MAX_DOCUMENTOS_CONTENIDO) break;
+        if (bytes + (fila.tamano ?? 0) > MAX_BYTES_BUSQUEDA) break;
         abiertos++;
+        bytes += fila.tamano ?? 0;
+        // `extraerTexto` es síncrono: se cede el bucle para que una búsqueda no pare el servidor entero.
+        await cederBucle();
         let absoluta;
         try {
           // Por `absolutaDe`, no por un `join`: un enlace simbólico no puede sacar la búsqueda de la raíz.
@@ -281,18 +291,31 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     return { ruta: nueva };
   }
 
-  /** POST /mover: mover o renombrar. El ID no cambia. */
+  /**
+   * La ruta de lo que se mueve o se copia. No vale `documentoDe`, que exige que sea un archivo: mover y copiar también
+   * van con carpetas enteras (la papelera ya las aceptaba, y el encargo pide «mover, copiar»).
+   */
+  function rutaDeCuerpo(cuerpo) {
+    if (cuerpo.id) {
+      const fila = indice.porId(cuerpo.id);
+      if (!fila) throw noEsta(`No existe el documento ${cuerpo.id}.`);
+      if (fila.borrado !== null) throw conflicto(`El documento ${cuerpo.id} está en la papelera: recupéralo antes.`);
+      return fila.ruta;
+    }
+    if (cuerpo.ruta) return limpiarRuta(cuerpo.ruta);
+    throw malPeticion("Dime qué mover o copiar: el `id` de un documento o la `ruta` de un archivo o de una carpeta.");
+  }
+
+  /** POST /mover: mover o renombrar, un archivo o una carpeta. El ID no cambia. */
   function mover({ cuerpo }) {
-    const { fila } = documentoDe(urlCon(cuerpo));
-    const resultado = operaciones.mover(fila.ruta, { carpeta: cuerpo.carpeta ?? null, nombre: cuerpo.nombre ?? null });
+    const resultado = operaciones.mover(rutaDeCuerpo(cuerpo), { carpeta: cuerpo.carpeta ?? null, nombre: cuerpo.nombre ?? null });
     const id = indice.porRuta(resultado.ruta)?.id ?? null;
     return { ...resultado, id };
   }
 
-  /** POST /copiar: una copia nueva (con su ID nuevo). */
+  /** POST /copiar: una copia nueva (con su ID nuevo), de un archivo o de una carpeta entera. */
   function copiar({ cuerpo }) {
-    const { fila } = documentoDe(urlCon(cuerpo));
-    return operaciones.copiar(fila.ruta, { carpeta: cuerpo.carpeta ?? null, nombre: cuerpo.nombre ?? null });
+    return operaciones.copiar(rutaDeCuerpo(cuerpo), { carpeta: cuerpo.carpeta ?? null, nombre: cuerpo.nombre ?? null });
   }
 
   /** POST /papelera: tirar a la papelera (30 días, recuperable). */
@@ -318,14 +341,6 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       elementos: lista.elementos.map((e) => ({ ...e, ruta_web: rutaWeb(e.ruta) })),
       siguiente: lista.siguiente === null ? null : codificarCursor({ r: lista.siguiente }),
     };
-  }
-
-  /** Una URL falsa para reutilizar `documentoDe` cuando el documento viene en el cuerpo de la petición. */
-  function urlCon(cuerpo) {
-    const url = new URL("http://local/");
-    if (cuerpo.id) url.searchParams.set("id", cuerpo.id);
-    else if (cuerpo.ruta) url.searchParams.set("ruta", cuerpo.ruta);
-    return url;
   }
 
   /** POST /subir: el archivo llega en flujo y el servidor ya lo ha dejado en un temporal; aquí se pone en su sitio. */

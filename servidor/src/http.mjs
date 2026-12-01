@@ -8,6 +8,9 @@ import { Fallo, demasiadoGrande, malPeticion } from "./errores.mjs";
 /** Lo más que se acepta de un cuerpo JSON (los cuerpos grandes van por la subida en flujo). */
 export const MAX_JSON = 1024 * 1024;
 
+/** Lo más que se sigue leyendo y tirando de un cuerpo que ya se ha rechazado, para contestar antes de cerrar. */
+export const MAX_DRENAJE = 64 * 1024 * 1024;
+
 export const CABECERAS_BASE = {
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
@@ -38,17 +41,17 @@ export function responderFallo(res, fallo) {
 }
 
 /**
- * Consume el cuerpo de una petición con un tope. Si se pasa, **sigue leyendo y tirando lo que llegue** hasta un tope
- * razonable y solo entonces responde 413: si se cortara la lectura al pasarse, el cliente vería la conexión cortada en
- * vez del error. Pasado ese tope de cortesía, sí se corta (no se le regala memoria a quien insista).
+ * Consume el cuerpo de una petición con un tope. Si se pasa, deja de acumular y se corta en el acto con 413: quien llama
+ * responde el error y sigue drenando lo que llegue (`drenar`), para que al cliente le llegue el 413 en vez de una
+ * conexión cortada. El tope es el tope: un «margen de cortesía» de varias veces el límite era, con los 10 GB de una
+ * subida, dejar que cualquiera metiera ~28 GB por el socket antes de que se le dijera que no.
  *
  * `alTrozo` se llama con cada trozo mientras no se haya pasado del tope.
  */
 export function consumirCuerpo(req, { alTrozo = null, maximo = MAX_JSON, que = "el cuerpo" } = {}) {
   return new Promise((bien, mal) => {
     let total = 0;
-    let pasado = false;
-    const cortesia = maximo * 2 + 8 * 1024 * 1024;
+    let acabado = false;
     const quitar = () => {
       req.off("data", datos);
       req.off("end", fin);
@@ -56,43 +59,59 @@ export function consumirCuerpo(req, { alTrozo = null, maximo = MAX_JSON, que = "
       req.off("aborted", abortado);
     };
     const demasiado = () => demasiadoGrande(`${que[0].toUpperCase()}${que.slice(1)} pasa del límite de ${Math.round(maximo / 1024 / 1024)} MB.`);
+    const cortar = (error) => {
+      acabado = true;
+      quitar();
+      mal(error);
+    };
     const datos = (trozo) => {
+      if (acabado) return;
       total += trozo.length;
-      if (total > maximo) pasado = true;
-      if (pasado) {
-        if (total > cortesia) {
-          quitar();
-          req.destroy();
-          mal(demasiado());
-        }
+      if (total > maximo) {
+        cortar(demasiado());
         return;
       }
       try {
         alTrozo?.(trozo);
       } catch (error) {
-        quitar();
-        req.destroy();
-        mal(error);
+        cortar(error);
       }
     };
     const fin = () => {
+      if (acabado) return;
+      acabado = true;
       quitar();
-      if (pasado) mal(demasiado());
-      else bien(total);
+      bien(total);
     };
     const alError = (error) => {
-      quitar();
-      mal(error);
+      if (acabado) return;
+      cortar(error);
     };
     const abortado = () => {
-      quitar();
-      mal(new Fallo(400, "peticion_invalida", "La petición se cortó a medias."));
+      if (acabado) return;
+      cortar(new Fallo(400, "peticion_invalida", "La petición se cortó a medias."));
     };
     req.on("data", datos);
     req.on("end", fin);
     req.on("error", alError);
     req.on("aborted", abortado);
   });
+}
+
+/**
+ * Sigue leyendo y tirando el cuerpo que ya no interesa: cuando se contesta antes de terminar de leerlo (el 401 de una
+ * petición sin firma, el 413 de una subida que se pasa), el cliente sigue enviando y, si se cierra el socket de golpe,
+ * se queda sin leer la respuesta. Con un tope, que drenar tampoco es regalar el socket a quien insista.
+ */
+export function drenar(req, { maximo = MAX_DRENAJE } = {}) {
+  if (req.readableEnded || req.destroyed) return;
+  let total = 0;
+  req.on("data", (trozo) => {
+    total += trozo.length;
+    if (total > maximo) req.destroy();
+  });
+  req.on("error", () => {});
+  req.resume();
 }
 
 /** Lee el cuerpo entero con un tope; si se pasa, 413. */
