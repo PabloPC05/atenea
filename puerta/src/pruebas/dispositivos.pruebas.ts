@@ -239,6 +239,36 @@ test('un código mal escrito no vale, y se admite sin guiones ni mayúsculas', a
   });
 });
 
+test('«/api/v1/dispositivos/yo» dice quién llama con su id a secas, para el comando atenea', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const agente = crearAgente(base, { nombre: 'El comando atenea', permisos: ['leer', 'enviar'] });
+    const respuesta = await pedir(`${url}/api/v1/dispositivos/yo`, {
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    assert.equal(respuesta.estado, 200, respuesta.texto);
+    assert.deepEqual(respuesta.json(), {
+      id: agente.id,
+      tipo: 'agente',
+      nombre: 'El comando atenea',
+      permisos: 'leer,enviar',
+    });
+
+    // Con la sesión del dueño también dice quién es.
+    const { cookie } = await registrarDueno(url, base);
+    const sesion = await pedir(`${url}/api/v1/dispositivos/yo`, { cabeceras: { cookie } });
+    assert.equal(sesion.estado, 200);
+    const datos = sesion.json() as { id: string; tipo: string; nombre: string };
+    assert.equal(datos.tipo, 'sesion');
+    assert.ok(datos.id.length > 0);
+    assert.match(datos.nombre, /Dueño/);
+
+    // Y sin credencial no se entra.
+    const sinNada = await pedir(`${url}/api/v1/dispositivos/yo`);
+    assert.equal(sinNada.estado, 401);
+    assert.equal(codigoDeError(sinNada.json()), 'sin_sesion');
+  });
+});
+
 test('la clave vale para llamar a las apps con su sujeto y sus permisos', async () => {
   await conLaPuerta(async ({ url, base }) => {
     const { cookie } = await registrarDueno(url, base);

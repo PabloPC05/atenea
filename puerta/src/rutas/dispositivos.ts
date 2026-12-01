@@ -87,6 +87,13 @@ function permisosDelCuerpo(valor: unknown): string {
   return permisosCanonicos(valor as string[]);
 }
 
+/** Cómo se llama quien llama: el dueño de la web, o el nombre con el que se emparejó su aparato o agente. */
+function nombreDeLlamante(base: Contexto['base'], llamante: Llamante): string {
+  return llamante.tipo === 'sesion'
+    ? 'Dueño (sesión de la web)'
+    : (buscarDispositivo(base, llamante.id)?.nombre ?? '');
+}
+
 export async function manejarDispositivos(
   ctx: Contexto,
   req: IncomingMessage,
@@ -170,14 +177,25 @@ export async function manejarDispositivos(
     if (metodo !== 'GET') throw metodoNoPermitido('Esta ruta se lee con un GET.');
     const llamante = resolverLlamante(ctx.base, req, ahoraMs);
     if (!llamante) throw sinSesion();
-    const nombre =
-      llamante.tipo === 'sesion'
-        ? 'Dueño (sesión de la web)'
-        : (buscarDispositivo(ctx.base, llamante.id)?.nombre ?? '');
     responderJson(res, 200, {
       sujeto: llamante.sujeto,
       tipo: llamante.tipo,
-      nombre,
+      nombre: nombreDeLlamante(ctx.base, llamante),
+      permisos: llamante.permisos,
+    });
+    return true;
+  }
+
+  // Lo mismo que `/quien` con el id a secas: es lo que pide el comando `atenea` para decir quién es y qué
+  // puede hacer contra la puerta de verdad. `/quien` es el nombre del contrato (§4.3, v0.6).
+  if (ruta === '/api/v1/dispositivos/yo') {
+    if (metodo !== 'GET') throw metodoNoPermitido('Esta ruta se lee con un GET.');
+    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    if (!llamante || llamante.tipo === 'anonimo') throw sinSesion();
+    responderJson(res, 200, {
+      id: llamante.id,
+      tipo: llamante.tipo,
+      nombre: nombreDeLlamante(ctx.base, llamante),
       permisos: llamante.permisos,
     });
     return true;
