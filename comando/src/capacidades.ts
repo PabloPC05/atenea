@@ -90,6 +90,11 @@ function ruta(base: string, ...segmentos: string[]): string {
 			if (segmento === "." || segmento === "..") {
 				throw new Fallo(`«${segmento}» no vale en una ruta: no me voy a salir de ${base}`, CODIGOS.uso);
 			}
+			// La puerta rechaza las rutas con separadores codificados (contrato §3, v0.2): un `%5C` que llegue allí es un
+			// 400, así que se dice aquí y no se manda nada.
+			if (segmento.includes("\\")) {
+				throw new Fallo(`«${segmento}» no vale en una ruta: la puerta no admite barras invertidas (contrato §3)`, CODIGOS.uso);
+			}
 			return encodeURIComponent(segmento);
 		});
 	return [base.replace(/\/+$/, ""), ...limpios].join("/");

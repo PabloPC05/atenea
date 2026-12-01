@@ -507,6 +507,22 @@ describe("seguridad: las rutas se quedan en su prefijo", () => {
 		const { codigo } = await atenea(["memoria", "escribir", "../fuera.md", "--texto", "x", "--simular"]);
 		assert.equal(codigo, 2);
 	});
+
+	it("una barra invertida en el nombre es error de uso y no llega a la puerta", async () => {
+		// Con el contrato v0.2 la puerta contesta 400 a `%5c` (§3): mejor decirlo aquí, con el 2, que mandarlo.
+		const leer = await atenea(["memoria", "leer", "a\\b.md"]);
+		assert.equal(leer.codigo, 2);
+		assert.match(leer.error, /barras invertidas/);
+
+		const simulado = await atenea(["memoria", "escribir", "notas\\otra.md", "--texto", "x", "--simular"]);
+		assert.equal(simulado.codigo, 2);
+		assert.equal(simulado.salida, "", "no puede enseñar una ruta que la puerta rechazaría");
+
+		assert.ok(
+			!puerta.peticiones.some((peticion) => peticion.ruta.includes("%5C") || peticion.ruta.includes("%5c")),
+			"no puede haber salido ninguna ruta con la barra invertida codificada"
+		);
+	});
 });
 
 describe("seguridad: subir por la entrada estándar", () => {
