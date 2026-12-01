@@ -1,0 +1,4 @@
+# Lo que es de esta instalación y no se publica.
+.env
+secretos/clave-compartida
+secretos/apns-clave.p8

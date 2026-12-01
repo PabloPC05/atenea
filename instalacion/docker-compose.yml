@@ -1,0 +1,130 @@
+# Atenea entera en Docker Compose: la puerta, el correo, los archivos y la memoria (contrato §3 y §9).
+#
+# Cada imagen se construye desde su repo: este (la puerta) y los de cada app, que se ponen al lado o se indican en el .env.
+# La puerta es lo único con puerto publicado, y solo en 127.0.0.1: delante va el proxy que pone el TLS (Caddy y compañía).
+# Las apps no tienen puerto publicado: solo las alcanza la puerta por la red interna, y además exigen la firma del §4.4.
+#
+# Uso: cp .env.ejemplo .env && ./generar-secretos.sh && docker compose up -d --build   (ver README.md)
+
+name: atenea
+
+x-comun: &comun
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  puerta:
+    <<: *comun
+    image: atenea-puerta:${ATENEA_VERSION:-local}
+    build:
+      context: ${ATENEA_REPO_PUERTA:-..}
+      dockerfile: Dockerfile
+    environment:
+      ATENEA_PUERTO: "8790"
+      ATENEA_DATOS: /var/lib/atenea-puerta
+      ATENEA_DOMINIO: ${ATENEA_DOMINIO:?pon el dominio en .env}
+      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO}
+      # La puerta reparte por prefijo: estas son sus apps, por su nombre en la red interna (contrato §3).
+      ATENEA_CORREO_URL: http://correo:8791
+      ATENEA_ARCHIVOS_URL: http://archivos:8792
+      ATENEA_MEMORIA_URL: http://memoria:8781
+      # Secretos en archivos, nunca en variables que salgan en los registros (contrato §9).
+      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+      # La clave .p8 de APNs, si la hay: va en la carpeta de secretos, montada de solo lectura (contrato §8).
+      ATENEA_APNS_CLAVE_ARCHIVO: /run/secretos/apns-clave.p8
+      # El TLS lo pone el proxy de delante: la puerta escucha HTTP en la red de Docker y confía en las cabeceras del proxy.
+      ATENEA_CONFIA_EN_PROXY: "1"
+    secrets:
+      - clave_compartida
+    volumes:
+      - datos-puerta:/var/lib/atenea-puerta
+      - ${ATENEA_SECRETOS:-./secretos}:/run/secretos:ro
+    ports:
+      - "${ATENEA_ESCUCHA:-127.0.0.1}:${ATENEA_PUERTO:-8790}:8790"
+    networks:
+      interna: {}
+      salida: {}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8790/salud').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  correo:
+    <<: *comun
+    image: atenea-correo:${ATENEA_VERSION:-local}
+    build:
+      context: ${ATENEA_REPO_CORREO:-../atenea-correo}
+      dockerfile: Dockerfile
+    environment:
+      ATENEA_PUERTO: "8791"
+      ATENEA_DATOS: /var/lib/atenea-correo
+      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO}
+      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+    secrets:
+      - clave_compartida
+    volumes:
+      - datos-correo:/var/lib/atenea-correo
+    networks:
+      # Necesita salir para hablar con los servidores de correo (IMAP y SMTP).
+      interna: {}
+      salida: {}
+
+  archivos:
+    <<: *comun
+    image: atenea-archivos:${ATENEA_VERSION:-local}
+    build:
+      context: ${ATENEA_REPO_ARCHIVOS:-../atenea-archivos}
+      dockerfile: Dockerfile
+    environment:
+      ATENEA_PUERTO: "8792"
+      ATENEA_DATOS: /var/lib/atenea-archivos
+      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO}
+      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+    secrets:
+      - clave_compartida
+    volumes:
+      - datos-archivos:/var/lib/atenea-archivos
+    networks:
+      interna: {}
+
+  memoria:
+    <<: *comun
+    image: atenea-memoria:${ATENEA_VERSION:-local}
+    build:
+      context: ${ATENEA_REPO_MEMORIA:-../atenea-memoria}
+      dockerfile: Dockerfile
+    environment:
+      ATENEA_PUERTO: "8781"
+      ATENEA_DATOS: /var/lib/atenea-memoria
+      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO}
+      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+    secrets:
+      - clave_compartida
+    volumes:
+      - datos-memoria:/var/lib/atenea-memoria
+    networks:
+      interna: {}
+
+secrets:
+  # La clave con la que la puerta firma lo que manda a las apps (contrato §4.4). La genera `generar-secretos.sh`.
+  clave_compartida:
+    file: ${ATENEA_SECRETOS:-./secretos}/clave-compartida
+
+volumes:
+  datos-puerta:
+  datos-correo:
+  datos-archivos:
+  datos-memoria:
+
+networks:
+  # Solo por aquí se hablan la puerta y las apps. Nadie de fuera entra (ni ellas salen) por esta red.
+  interna:
+    internal: true
+  # La red de salida: la puerta la necesita para los avisos de APNs y el correo para IMAP y SMTP.
+  salida: {}
