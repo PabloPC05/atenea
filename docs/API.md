@@ -1,0 +1,481 @@
+# La API de Archivos de Atenea
+
+El servidor de archivos de [Atenea](https://github.com/PabloPC05/atenea): una carpeta raíz, un índice con IDs fijos
+(`f_…`, §6 del [contrato](https://github.com/PabloPC05/atenea/blob/main/docs/CONTRATO.md)), enlaces para compartir y la
+API que pide el contrato. Se instala en tu servidor y lo usas desde la web, el iPhone y los agentes.
+
+Todo lo de aquí es lo que hace el código de `servidor/`. Si algo no cuadra con el contrato, es un fallo: se dice y se
+arregla.
+
+---
+
+## 1. Cómo se ejecuta
+
+El servidor escucha en `127.0.0.1:8792` y **solo acepta peticiones firmadas por la puerta** (§3 y §4.4). Delante va la
+puerta del repo `atenea`, que es lo único expuesto; aquí no hay TLS ni sesiones: eso es de la puerta.
+
+```
+la puerta  ──/api/v1/archivos/… (firmado)──►  archivos :8792  ──►  /var/lib/atenea-archivos
+```
+
+### Con Docker
+
+```bash
+docker build -t atenea-archivos servidor/
+docker run -d --name atenea-archivos \
+  -p 127.0.0.1:8792:8792 \
+  -v atenea-archivos-datos:/var/lib/atenea-archivos \
+  -v /ruta/a/la-clave-de-la-puerta:/run/credenciales/archivos-clave:ro \
+  atenea-archivos
+```
+
+Dentro del contenedor escucha en `0.0.0.0`, porque la puerta va en otro contenedor de la misma red de Docker; fuera solo
+se publica en `127.0.0.1` (o no se publica, si la puerta lo alcanza por la red interna). La imagen trae `pdftotext`
+(poppler-utils) y `unzip`, que es lo que hace falta para leer los documentos.
+
+### Con NixOS
+
+```nix
+{
+  imports = [ (builtins.getFlake "github:PabloPC05/atenea-archivos").nixosModules.default ];
+
+  services.atenea-archivos = {
+    enable = true;
+    claveFirma = config.sops.secrets."atenea/archivos-clave".path;
+    urlPublica = "https://atenea.ejemplo.com";
+  };
+}
+```
+
+Crea el usuario `atenea-archivos`, los datos en `/var/lib/atenea-archivos` (§9) con setgid y grupo propio, y pasa la
+clave como **credencial de systemd** (`LoadCredential`), no como variable de entorno.
+
+### A mano
+
+```bash
+cd servidor
+ATENEA_ARCHIVOS_RAIZ=/srv/archivos \
+ATENEA_ARCHIVOS_INDICE=/srv/indice/index.sqlite \
+ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO=/run/credenciales/archivos-clave \
+npm start
+```
+
+Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro) y, para leer documentos,
+`pdftotext` (poppler) y `unzip`. Si faltan, el servidor arranca igual y avisa cuando se le pide leer un PDF
+(`422` con el motivo), en vez de devolver nada.
+
+---
+
+## 2. Configuración
+
+Todo por variables `ATENEA_ARCHIVOS_*`. **Los secretos no van aquí: van en un archivo** (§9).
+
+| Variable | Por defecto | Qué es |
+|---|---|---|
+| `ATENEA_ARCHIVOS_RAIZ` | `/var/lib/atenea-archivos/archivos` | La carpeta raíz que se indexa y se sirve. |
+| `ATENEA_ARCHIVOS_INDICE` | `/var/lib/atenea-archivos/indice/index.sqlite` | El índice (SQLite, en modo WAL; sus `-wal` y `-shm` viven al lado). |
+| `ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO` | *(vacío)* | **Obligatorio.** El archivo con la clave compartida con la puerta. Si falta, el servidor no arranca. |
+| `ATENEA_ARCHIVOS_ESCUCHA` | `127.0.0.1` | Dónde escucha. |
+| `ATENEA_ARCHIVOS_PUERTO` | `8792` | El puerto (§3). |
+| `ATENEA_ARCHIVOS_URL_PUBLICA` | `https://atenea.ejemplo.com` | La dirección pública de la suite, para armar las URLs de los enlaces. |
+| `ATENEA_ARCHIVOS_MAX_SUBIDA_MB` | `10240` | Límite de una subida (10 GB). |
+| `ATENEA_ARCHIVOS_MAX_TROZO_MB` | `64` | Límite de un trozo de una subida por trozos. |
+| `ATENEA_ARCHIVOS_MAX_ENLACE_MB` | `100` | Límite de lo que se sube por un enlace público. |
+| `ATENEA_ARCHIVOS_PAPELERA_DIAS` | `30` | Los días que se guarda lo borrado antes de purgarlo. |
+| `ATENEA_ARCHIVOS_ESCANEO_SEGUNDOS` | `300` | Cada cuánto se escanea la carpeta. `0` lo apaga. |
+| `ATENEA_ARCHIVOS_IDEMPOTENCIA_HORAS` | `24` | Cuánto vale una `Idempotency-Key`. |
+| `ATENEA_ARCHIVOS_MAX_TEXTO` | `100000` | Lo más que devuelve `leer` de una vez (y lo que se mira al buscar dentro). |
+| `ATENEA_ARCHIVOS_ESPERA_HASH_SEGUNDOS` | `60` | Cuánto se espera antes de calcular el sha256 (puede estar a medio escribir). |
+| `ATENEA_ARCHIVOS_EXCLUSIONES` | *(vacío)* | Un JSON con más carpetas y patrones que no se indexan. |
+
+### Los límites de tamaño (§5)
+
+Una subida suelta o un trozo se cortan con **413**. En una subida por trozos, el total también se comprueba al
+prepararla (`422` si ya se anuncia más grande de lo que cabe). Los límites son los de la tabla.
+
+---
+
+## 3. La puerta: firma y permisos (§4.4)
+
+Cada petición llega con cuatro cabeceras de la puerta y se comprueba **antes de hacer nada**:
+
+```
+X-Atenea-Sujeto    sesion:<id> | dispositivo:<id> | agente:<id>
+X-Atenea-Permisos  leer,enviar,gestionar
+X-Atenea-Hora      epoch en milisegundos
+X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
+                   <método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>
+```
+
+- Sin firma, con una firma que no cuadra o con más de **30 s** de diferencia con el reloj del servidor: **401**
+  `sin_firma`. La comparación es en tiempo constante.
+- **La ruta firmada** es la que ve el servidor. Como la puerta quita el prefijo (§3), una petición puede llegar como
+  `/api/v1/archivos/buscar?q=tasa` o como `/buscar?q=tasa`; se acepta la firma con cualquiera de las dos formas, porque
+  las dos salen de la misma petición.
+- **Los permisos** los decide la puerta y aquí solo se comprueban: `gestionar` incluye `enviar` y `leer`, y `enviar`
+  incluye `leer`. Un permiso que no existe no da nada. Si falta el que hace falta: **403** `sin_permiso`.
+
+### Qué permiso pide cada acción
+
+| Acción | Permiso |
+|---|---|
+| Listar, buscar, leer, descargar, `id`, `ruta`, `resolver`, `usos`, `eventos`, ver la papelera | `leer` |
+| Crear carpetas, subir (suelto o por trozos), mover, copiar, tirar a la papelera, recuperar | `gestionar` |
+| Crear enlaces para compartir, verlos y revocarlos (compartir es «enviar» en Archivos) | `enviar` |
+
+### Lo que está exento de firma
+
+- `GET /salud`: para el sistema que vigila el servicio. No dice nada de nadie (ni una ruta, ni un nombre).
+- `/publico/<token>`: los enlaces para compartir. **El token es la credencial** y no hay firma. La puerta tiene que dejar
+  pasar ese prefijo sin firmar (ver §9, *lo que el contrato no dice todavía*).
+
+---
+
+## 4. Convenciones (§5)
+
+- JSON en UTF-8, rutas en español y en minúsculas.
+- **Errores**:
+  ```json
+  { "error": { "codigo": "no_encontrado", "mensaje": "No existe ese archivo o esa carpeta." } }
+  ```
+  El `codigo` es corto y estable; el `mensaje`, una frase en español para enseñar.
+- **Paginación**: `?limite=` (por defecto 50, **máximo 200**; fuera de ahí, 400) y `?despues=<cursor opaco>`. La
+  respuesta lleva `siguiente` cuando hay más, y ese valor es lo que se pasa en `despues`.
+- **Fechas**: ISO 8601 en UTC, `2026-12-01T14:05:00Z`.
+- **Idempotencia**: toda escritura acepta `Idempotency-Key`. Repetirla en 24 h devuelve la misma respuesta (con
+  `Idempotent-Replayed: true`) sin repetir el efecto. La misma clave con **otra** petición es un **409**: no se devuelve
+  la respuesta de otra cosa. Vale también para las subidas: un reintento no sube el archivo dos veces.
+- **IDs** (§6): `f_` y 8 caracteres de base32 de Crockford en minúscula (`0123456789abcdefghjkmnpqrstvwxyz`: sin `i`,
+  `l`, `o` ni `u`), al azar. **No cambian nunca** al mover o renombrar.
+- Las **carpetas no tienen ID**. El contrato se lo da a los documentos; `GET /id?ruta=<carpeta>` devuelve 422 con esa
+  explicación.
+
+---
+
+## 5. Las rutas
+
+Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo (`/api/v1/archivos/buscar` llega como
+`/buscar`); el servidor acepta las dos formas.
+
+### 5.1 Leer
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `GET` | `/archivos?carpeta=&limite=&despues=` | Lo que hay en una carpeta: carpetas primero, luego por nombre. |
+| `GET` | `/buscar?q=&limite=&despues=&en=&contenido=` | Busca por nombre y **dentro del texto** de los documentos (§7). |
+| `GET` | `/leer?id=…` o `?ruta=…` `&desde=&max=&paginas=` | El texto de un documento, por trozos si es largo. |
+| `GET` | `/descargar?id=…` o `?ruta=…` | Los bytes, con su tipo y su nombre. |
+| `GET` | `/id?ruta=…` | El ID de una ruta (lo registra si no estaba). |
+| `GET` | `/ruta?id=…` | Dónde está ahora un documento y sus datos. |
+| `GET` | `/resolver/<id>` | De un ID a su documento, con la cita de la memoria (§6). |
+| `GET` | `/usos/<id>` | Qué notas lo citan (§6). **De momento vacío**: lo dará la memoria. |
+| `GET` | `/papelera?limite=&despues=` | Lo que hay en la papelera y cuándo se purga. |
+| `GET` | `/compartir?limite=&despues=&todos=1` | Los enlaces creados (sin el token). |
+| `GET` | `/eventos` | Los eventos en flujo (SSE, §8). |
+| `GET` | `/salud` | Si está vivo. Sin firma. |
+
+**`/archivos`** devuelve:
+
+```json
+{
+  "carpeta": "Universidad",
+  "total": 2,
+  "elementos": [
+    { "id": null, "tipo": "carpeta", "titulo": "Matricula", "ruta": "Universidad/Matricula", "tamano": null, "fecha": "2026-11-20T09:12:00Z", "ruta_web": "/archivos/Universidad/Matricula" },
+    { "id": "f_7k2m9xqa", "tipo": "archivo", "titulo": "tasa.pdf", "ruta": "Universidad/tasa.pdf", "tamano": 18233, "fecha": "2026-11-19T18:00:00Z", "ruta_web": "/archivos/Universidad/tasa.pdf" }
+  ],
+  "siguiente": null
+}
+```
+
+No se listan los archivos ocultos (los que empiezan por `.`) ni la carpeta de los metadatos del servidor.
+
+**`/leer`** devuelve `{ id, ruta, texto, total, desde, siguiente }`; si `siguiente` no es `null`, se sigue con
+`?desde=<ese número>`. Formatos: PDF (con `pdftotext`), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
+OpenDocument (`.odt`, `.ods`, `.odp`), `.zip` (su listado) y cualquier archivo de texto. `?paginas=3` o `2-5` solo vale
+para PDF. Si no hay texto que sacar (un escaneo, un binario, falta `pdftotext`): **422** con el motivo.
+
+**`/resolver/<id>`** (la forma de una cita, §6):
+
+```json
+{
+  "id": "f_7k2m9xqa",
+  "tipo": "archivo",
+  "titulo": "tasa.pdf",
+  "ruta": "Universidad/tasa.pdf",
+  "tamano": 18233,
+  "fecha": "2026-11-19T18:00:00Z",
+  "sha256": "…",
+  "en_papelera": false,
+  "ruta_web": "/archivos/Universidad/tasa.pdf",
+  "cita": "[doc: f_7k2m9xqa · Universidad/tasa.pdf]"
+}
+```
+
+Un documento **en la papelera sigue resolviendo por su ID** (con `en_papelera: true`): una cita vieja de la memoria no
+se puede romper porque alguien tire el archivo.
+
+### 5.2 Escribir (permiso `gestionar`)
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `POST` | `/carpetas` `{carpeta, nombre}` | Una carpeta nueva. |
+| `POST` | `/subir?carpeta=&nombre=` | Sube un archivo **en flujo** (el cuerpo son los bytes). |
+| `POST` | `/subidas` `{carpeta, nombre, bytes}` | Prepara una subida **por trozos**. |
+| `PUT` | `/subidas/<id>/trozos?desde=N` | Añade un trozo (el cuerpo son los bytes). |
+| `POST` | `/subidas/<id>/cerrar` | Ya está entera: se pone en su sitio y se le da su ID. |
+| `DELETE` | `/subidas/<id>` | La deja estar. |
+| `POST` | `/mover` `{id\|ruta, carpeta?, nombre?}` | Mueve o renombra. **El ID no cambia.** |
+| `POST` | `/copiar` `{id\|ruta, carpeta?, nombre?}` | Copia (con un ID nuevo). |
+| `POST` | `/papelera` `{id\|ruta}` | A la papelera, 30 días, recuperable. |
+| `POST` | `/recuperar` `{id}` | La saca y la devuelve a su sitio, con el mismo ID. |
+
+- **Subir en flujo**: `POST /subir?carpeta=Universidad&nombre=tasa.pdf` con los bytes en el cuerpo. El límite es
+  `ATENEA_ARCHIVOS_MAX_SUBIDA_MB` (413 si se pasa). Devuelve `{ id, ruta, tamano }`.
+- **Subir por trozos**, para lo que se puede cortar:
+
+  ```http
+  POST /subidas   {"carpeta":"Universidad","nombre":"video.mp4","bytes":1048576000}
+  → {"id":"s_…","carpeta":"Universidad","nombre":"video.mp4","bytes":1048576000,"recibidos":0,"caduca":"…"}
+
+  PUT /subidas/s_…/trozos?desde=0            <10 MB de bytes>
+  PUT /subidas/s_…/trozos?desde=10485760     <10 MB de bytes>
+  …
+
+  POST /subidas/s_…/cerrar
+  → {"id":"f_…","ruta":"Universidad/video.mp4","tamano":1048576000}
+  ```
+
+  Un trozo tiene que empezar donde va la subida (`desde=<recibidos>`), salvo que se reenvíe uno que **ya estaba**: si
+  los bytes coinciden, no pasa nada (un reintento después de un corte de red no rompe nada) y si no coinciden, 409. Si
+  el trozo empieza más allá de lo recibido, 409 y el mensaje dice por dónde va. Una subida a la que le faltan bytes no
+  se puede cerrar (409).
+- **No se pisa nada**: subir o copiar con un nombre que ya está en la carpeta pone `nombre (1).ext`, no sobrescribe.
+  Mover sí es estricto: si el destino existe, 409.
+- Si la carpeta de destino no existe: 404. No se crean carpetas por sorpresa.
+
+### 5.3 Compartir (permiso `enviar`)
+
+Los enlaces son lo que se manda a quien no tiene cuenta: una URL con **caducidad** y **de un solo uso**, revocable.
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `POST` | `/compartir` `{id\|ruta, caduca?, usos?}` | Un enlace para descargar un documento. |
+| `POST` | `/compartir` `{tipo:"subida", carpeta, nombre, caduca?, usos?}` | Un enlace para que te suban algo. |
+| `GET` | `/compartir` | Los enlaces que hay, con su estado. |
+| `DELETE` | `/compartir/<id>` | Lo revoca: la siguiente petición ya no vale. |
+
+```json
+{
+  "id": "e_7k2m9xqa",
+  "tipo": "descarga",
+  "documento": "f_7k2m9xqa",
+  "ruta": "Universidad/tasa.pdf",
+  "caduca": "2026-12-08T14:05:00Z",
+  "usos": 1,
+  "usos_hechos": 0,
+  "vivo": true,
+  "url": "https://atenea.ejemplo.com/api/v1/archivos/publico/YmFzZTY0dXJsLWRlLTMyLWJ5dGVz…"
+}
+```
+
+- `caduca` son **segundos** desde ahora. Por defecto 7 días; mínimo un minuto, máximo 30 días.
+- `usos` por defecto **1** (lo que pide el encargo); se pueden pedir más (hasta 1000).
+- El token (32 bytes al azar en base64url) **solo se enseña al crearlo**: en la base solo está su sha256, así que un
+  volcado no da enlaces vivos. `GET /compartir` no lo devuelve.
+- La `url` sale de `ATENEA_ARCHIVOS_URL_PUBLICA`.
+
+---
+
+## 6. La ruta pública de los enlaces
+
+```
+GET  /publico/<token>     →  los bytes del documento (200), o 404 si no existe, caducó, se revocó o ya se gastó
+HEAD /publico/<token>     →  lo mismo, sin cuerpo y **sin gastar el uso** (un previsualizador no lo rompe)
+PUT  /publico/<token>     →  subir un archivo por un enlace de subida (201 con { id, ruta, tamano })
+PUT  /publico/<token>?nombre=otro.txt   →  con otro nombre
+```
+
+Todas las fallas son el mismo **404** (no se distingue «no existe» de «caducó»: no se le cuenta nada a quien prueba
+tokens). Los errores llevan la forma del contrato.
+
+- Un enlace de **un solo uso** se reclama en una sola escritura: dos peticiones a la vez con el mismo token no pueden
+  pasar las dos.
+- Si la descarga se corta a medias, **el uso se devuelve** y el enlace sigue valiendo: un corte de red no gasta un
+  enlace.
+- Un enlace de subida **solo** acepta `PUT` (o `POST`). Si es de descarga, `GET`; con otro método, 405.
+
+---
+
+## 7. Búsqueda (§7)
+
+```http
+GET /buscar?q=tasa&limite=20
+```
+
+```json
+{
+  "total": 1,
+  "resultados": [
+    {
+      "id": "f_7k2m9xqa",
+      "tipo": "archivo",
+      "titulo": "tasa.pdf",
+      "resumen": "…la tasa de matrícula del curso…",
+      "fecha": "2026-11-19T18:00:00Z",
+      "ruta": "Universidad/tasa.pdf",
+      "ruta_web": "/archivos/Universidad/tasa.pdf",
+      "en": "texto",
+      "cita": "[doc: f_7k2m9xqa · Universidad/tasa.pdf]"
+    }
+  ],
+  "siguiente": null
+}
+```
+
+- Mira **el nombre** siempre y, además, **el texto** de los documentos (salvo `?contenido=0`). `en` dice en qué acertó.
+- Ni mayúsculas ni acentos: «matrícula» se encuentra con `matricula`.
+- Con varias palabras, tienen que estar todas.
+- `?en=<carpeta>` limita a lo que hay dentro.
+- Para buscar dentro se abren como mucho 200 documentos de hasta 5 MB (lo caro son los PDF): es una búsqueda para
+  encontrar, no para leerlo todo.
+- Antes de buscar, si el índice lleva un rato sin escanear, se escanea.
+
+`ruta_web` es la ruta de la web de Archivos (`/archivos/<carpeta>/<archivo>`); la usará la web cuando esté.
+
+---
+
+## 8. Eventos (§8)
+
+```http
+GET /eventos
+Last-Event-ID: 42
+```
+
+`text/event-stream`; cada evento es un `data:` con la forma del contrato y su `id:` para reconectar:
+
+```
+id: 43
+data: {"tipo":"archivo_nuevo","id":"f_7k2m9xqa","fecha":"2026-12-01T14:05:00Z","datos":{"ruta":"Universidad/tasa.pdf"}}
+
+```
+
+| `tipo` | Cuándo |
+|---|---|
+| `archivo_nuevo` | Aparece un documento (subido, copiado o visto por el escaneo). |
+| `archivo_cambiado` | Cambia su contenido. |
+| `archivo_movido` | Se mueve o se renombra. `datos.de` y `datos.a`. |
+| `archivo_borrado` | Desaparece o se tira a la papelera. |
+| `archivo_recuperado` | Vuelve de la papelera. |
+| `archivo_subido` | Se termina una subida (con su tamaño y quién). |
+| `carpeta_nueva`, `carpeta_copiada`, `carpeta_recuperada` | Carpetas. |
+| `enlace_creado`, `enlace_revocado` | Enlaces para compartir. |
+| `indice_adoptado` | Se ha adoptado un índice del sistema anterior. |
+
+Los eventos se guardan en el índice: con `Last-Event-ID` se recibe lo que pasó mientras no estabas, y luego lo que vaya
+llegando. Cada 25 s se manda un latido (`: latido`) para que no se caiga la conexión.
+
+---
+
+## 9. El índice y los IDs
+
+Un archivo tiene **un ID que no cambia**. Para conseguirlo, cada 5 minutos (o cuando se pide un listado) se recorre la
+carpeta y se reconoce lo que ya estaba, de más fiable a menos:
+
+1. **La misma ruta con los mismos datos** (inodo, tamaño y fecha de modificación): no ha cambiado.
+2. **La ruta es nueva, pero acaba de desaparecer un archivo con el mismo inodo, tamaño y fecha**: es un `mv` o un
+   renombrado. El inodo solo no basta (el sistema los reutiliza: un archivo nuevo se quedaría con el ID de un muerto),
+   por eso se piden los tres.
+3. **La ruta es nueva y el contenido es el de un archivo que ya no está**: es como renombra un editor que guarda en un
+   temporal y lo pone en su sitio. Se compara el sha256, y solo si el tamaño coincide.
+4. Si nada encaja: **ID nuevo**.
+
+Lo que hay que saber:
+
+- **Editar un archivo en su sitio conserva su ID** (es lo que importa para las citas).
+- **Editar y renombrar a la vez da un archivo nuevo**: ni el inodo con su fecha ni el contenido son los del anterior.
+  Es la consecuencia de la regla y está así a propósito.
+- **Un archivo que ya no está no se borra del índice**: se marca como borrado (30 días), una cita vieja lo sigue
+  resolviendo, y se puede recuperar. Pasados los días se purga la fila y la copia.
+- Los archivos que crea el servidor (subidos, copiados, carpetas) **heredan el grupo de su carpeta** y se quedan con
+  `0660` (o `2770` con setgid, si es carpeta). En el sistema anterior un `copyFileSync` se dejaba el grupo del proceso y
+  dejaba archivos a los que no llegaba todo el mundo: aquí no pasa, y hay una prueba que lo comprueba de verdad.
+- No se indexan: la carpeta de metadatos del servidor (`.atenea`), los archivos ocultos, `node_modules`, `.git`,
+  `__pycache__`, `target`, `.venv`… ni los conflictos de los sincronizadores (`*.sync-conflict-*`), que se cuentan
+  aparte porque no son documentos. Se puede ampliar con `ATENEA_ARCHIVOS_EXCLUSIONES`.
+
+### La papelera
+
+Tirar algo a la papelera lo mueve a `.atenea/papelera/` y lo marca como borrado. `GET /papelera` dice dónde estaba y
+cuándo se purga. Recuperar lo devuelve **a su sitio y con su ID**; si su sitio está ocupado, se pone al lado con «(1)»
+sin pisar lo que hay; si su carpeta ya no existe, se vuelve a crear. Las carpetas también se tiran y se recuperan
+enteras, con los IDs de lo que llevan dentro.
+
+### La adopción del índice del sistema anterior
+
+```bash
+node bin/adoptar-indice.mjs --desde /var/lib/instalacion-anterior/indice/index.sqlite \
+                            --indice /var/lib/atenea-archivos/indice/index.sqlite \
+                            --raiz   /var/lib/atenea-archivos/archivos \
+                            --simular
+```
+
+Pasa `files` y `doc_refs` del índice viejo a `archivos` y `citas` de este **sin cambiar ningún ID**. Trabaja sobre una
+copia del origen (no lo toca), admite `--simular`, se puede repetir sin duplicar nada y deja un informe: qué adoptó, qué
+ya estaba y qué no pudo (con el motivo). Un ID que no tenga la forma del contrato se rechaza en vez de meterse: la API
+no podría resolverlo nunca.
+
+Las **citas** (`doc_refs`) se conservan en la tabla `citas` aunque `usos` todavía devuelva vacío: cuando la memoria
+llegue, no se habrá perdido nada.
+
+---
+
+## 10. Lo que el contrato todavía no dice (y cómo se ha resuelto)
+
+Son huecos de verdad, no cosas raras de este servidor. Están dichos aquí y en el PR, como pide el contrato.
+
+1. **Cómo se llega a una ruta pública.** El §3 dice que la puerta reparte `/api/v1/<app>/…` y que solo acepta peticiones
+   firmadas, pero los enlaces para compartir tienen que abrirse **sin** sesión y **sin** firma. Aquí se sirven en
+   `/publico/<token>` (el token es la credencial) y **la puerta tiene que dejar pasar `archivos/publico/` sin firmar**.
+   Si en la suite se decide otro sitio, se cambia la ruta y `ATENEA_ARCHIVOS_URL_PUBLICA`.
+2. **La ruta que se firma** cuando la puerta quita el prefijo: no dice si se firma la de fuera o la de dentro. Se
+   aceptan las dos.
+3. **Cómo se llama la cabecera del token de idempotencia**: se usa `Idempotency-Key`, que es lo que dice el contrato.
+4. **`usos`**: el contrato dice que lo da la memoria; aquí devuelve vacío con una nota, y las citas adoptadas quedan
+   guardadas esperándola.
+5. **La batería de conformidad** de la puerta (`atenea/paquetes/contrato`) todavía no existe. Mientras tanto:
+   - `pruebas/contrato.test.mjs` comprueba el contrato por secciones (89 pruebas en total con las demás).
+   - `pruebas/conformidad.mjs` está preparado para pasarla cuando esté: monta el servidor, le pasa
+     `ATENEA_ARCHIVOS_URL`, `ATENEA_ARCHIVOS_CLAVE` y `ATENEA_ARCHIVOS_RAIZ`, la lanza y devuelve su resultado.
+
+---
+
+## 11. Pruebas
+
+```bash
+cd servidor
+npm run pruebas            # node --test (89 pruebas)
+npm run pruebas -- --watch # mientras se trabaja
+```
+
+Necesitan Node 22.5+ y, para las de PDF, `pdftotext`. Si no está, esa prueba se salta y lo dice (no se da por buena).
+
+Lo que se prueba, por si hay que mirarlo:
+
+| Archivo | Qué |
+|---|---|
+| `pruebas/indice.test.mjs` | IDs fijos: renombrar, mover, editar, editar y renombrar a la vez, borrar, recuperar, purgar, reconocer por el contenido, exclusiones. |
+| `pruebas/adopcion.test.mjs` | Adoptar un índice de juguete con el esquema del anterior: ningún ID cambia, las citas llegan, el origen no se toca, simular no escribe, un ID mal formado se rechaza. |
+| `pruebas/operaciones.test.mjs` | El grupo heredado (con un grupo de verdad distinto del del proceso), mover, copiar, no pisar, la papelera y la recuperación de archivos y carpetas. |
+| `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
+| `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle, el desfase, los permisos y su jerarquía. |
+| `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad. |
+| `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
+| `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8). |
+
+---
+
+## 12. Licencia
+
+AGPL-3.0. Ver [`LICENSE`](../LICENSE).

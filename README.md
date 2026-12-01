@@ -1,7 +1,90 @@
 # Atenea · Archivos
 
-La aplicación de archivos de [Atenea](https://github.com/PabloPC05/atenea): tus archivos en tu servidor, como un Drive propio, con IDs fijos, búsqueda y enlaces para compartir; app para iPhone, app para Mac tipo Drive (más adelante) y web.
+La aplicación de archivos de [Atenea](https://github.com/PabloPC05/atenea): tus archivos en tu servidor, como un Drive
+propio, con IDs fijos, búsqueda por el texto de los documentos, papelera y enlaces para compartir; app para iPhone, app
+para Mac tipo Drive (más adelante) y web.
 
 Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/main/docs/CONTRATO.md). Licencia: AGPL-3.0.
 
-> En desarrollo.
+## Qué hay hoy (fase 1)
+
+**El servidor** (esto es lo que está hecho, en `servidor/`):
+
+- Una **carpeta raíz** configurable y un **índice** con IDs `f_…` del contrato: renombrar o mover un archivo **no le
+  cambia el ID**, y lo borrado se queda 30 días en la papelera, recuperable.
+- **Adopción** del índice del sistema anterior (su `index.sqlite`, con sus tablas `files` y `doc_refs`) sin cambiar
+  ni un ID, con un informe de lo que se adoptó y lo que no.
+- La **API** del contrato: listar, buscar (por nombre y **dentro del texto** de los documentos), leer (PDF, Word,
+  PowerPoint, Excel, OpenDocument y texto), descargar, subir en flujo y **por trozos** con reanudación, carpetas, mover,
+  copiar, papelera, recuperar, `id`, `ruta`, `resolver`, `usos` y compartir con **enlaces de un solo uso, con caducidad
+  y revocables**, servidos por una ruta pública.
+- La **firma de la puerta** (§4.4) y los permisos `leer` / `enviar` / `gestionar`.
+- **Eventos** en flujo (SSE) con `Last-Event-ID`, **búsqueda** del §7, idempotencia, paginación y errores con la forma
+  del contrato.
+- Los archivos que crea **heredan el grupo de su carpeta** (el fallo del sistema anterior, arreglado y con prueba).
+- **Dockerfile** y **módulo de NixOS** (`nixosModules.default`), con los datos en `/var/lib/atenea-archivos` y los
+  secretos en archivos.
+
+Todo está contado en [`docs/API.md`](docs/API.md).
+
+Lo que **no** hay todavía: la web, la app de iPhone y la de Mac. Este repositorio tiene de momento el servidor.
+
+## Probarlo
+
+```bash
+cd servidor
+npm run pruebas
+```
+
+Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro: el servidor no tiene dependencias de
+npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 89 pruebas.
+
+## Usarlo
+
+Con Docker:
+
+```bash
+docker build -t atenea-archivos servidor/
+docker run -d --name atenea-archivos \
+  -p 127.0.0.1:8792:8792 \
+  -v atenea-archivos-datos:/var/lib/atenea-archivos \
+  -v /ruta/a/la-clave-de-la-puerta:/run/credenciales/archivos-clave:ro \
+  atenea-archivos
+```
+
+Con NixOS:
+
+```nix
+{
+  imports = [ (builtins.getFlake "github:PabloPC05/atenea-archivos").nixosModules.default ];
+  services.atenea-archivos = {
+    enable = true;
+    claveFirma = config.sops.secrets."atenea/archivos-clave".path;
+    urlPublica = "https://atenea.ejemplo.com";
+  };
+}
+```
+
+O a mano (`npm start`), con las variables de [`docs/API.md`](docs/API.md#2-configuración).
+
+El servidor escucha en `127.0.0.1:8792` y **solo atiende peticiones firmadas por la puerta**: delante va la puerta del
+repo `atenea`, que es lo único expuesto.
+
+## Para pasar el índice del sistema anterior
+
+```bash
+node servidor/bin/adoptar-indice.mjs --desde /ruta/al/index.sqlite --simular
+```
+
+Sin `--simular`, lo adopta de verdad: los IDs no cambian, las citas no se pierden y el índice de origen no se toca.
+
+## Cómo está hecho
+
+- `servidor/src/indice/` — el índice y la adopción del anterior. El reconocimiento de renombrados y movimientos está
+  explicado en el propio código y en [`docs/API.md`](docs/API.md#9-el-índice-y-los-ids).
+- `servidor/src/api.mjs` — las rutas.
+- `servidor/src/puerta.mjs` — la firma y los permisos.
+- `servidor/src/enlaces.mjs`, `operaciones.mjs`, `texto.mjs` — compartir, lo que se hace con los archivos y leerlos.
+- `servidor/pruebas/` — las pruebas, y `pruebas/conformidad.mjs` para pasar la batería de la puerta cuando exista.
+
+En español todo lo propio (código, comentarios, documentación y mensajes), como pide el contrato.
