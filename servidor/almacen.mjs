@@ -1,0 +1,1061 @@
+// El almacén del correo: una base SQLite con la copia local y sincronizada de todas las cuentas de la instalación.
+//
+//   proveedores ──(sincronizador.mjs)──► almacén ──(api.mjs)──► la puerta, las apps y los agentes
+//
+// - Una sola tabla de mensajes (`mensajes`) con lo que hace falta para buscar, leer y ordenar sin volver a la red: cabeceras,
+//   el cuerpo de texto y el html, los adjuntos (su ficha; los bytes se bajan al pedirlos y se guardan en copia), las carpetas o
+//   etiquetas en las que está, y las banderas que se filtran siempre (`en_bandeja`, `en_papelera`…) ya calculadas al escribir,
+//   para que filtrar «Recibidos» sea un índice y no un LIKE sobre JSON.
+// - `mensajes_fts` es FTS5 con `trigram`: busca subcadenas como el LIKE de antes («café» encuentra «cafetería» y «desayuno con
+//   café»), insensible a mayúsculas y a acentos porque las dos partes van normalizadas. Si SQLite viniera sin FTS5 (no es el caso
+//   de Node), la búsqueda cae a LIKE: el resultado es el mismo, más lenta.
+// - **Los ids de cara al público son los del contrato (§6)**: `c_` + 12 base32 en minúscula, derivados del `Message-ID` y fijos
+//   aunque el correo se mueva (columna `id_c`, con índice único). Dentro se sigue usando el id de siempre, que es el que sabe
+//   volver al proveedor: `<cuenta>.g.<id de Gmail>` y `<cuenta>.<sha1 de la carpeta, 10><.uid>`. Así lo que ya estaba escrito
+//   contra el prototipo sigue funcionando y lo nuevo habla en `c_`.
+// - `cola` es la lista de escrituras pendientes (leído, archivar, enviar…) cuando el proveedor no responde: se reintentan con
+//   espera creciente y no se pierden si el servicio se cae. `eventos` es el flujo de correo nuevo que leerán las ventanas (y, más
+//   adelante, el avisador, los webhooks y el análisis con la memoria).
+//
+// Sin dependencias.
+
+import { createHash, randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { idDeCorreo } from "./ids.mjs";
+
+/** Los usos de carpeta que entiende la API (los mismos nombres que hoy en la CLI). */
+export const USOS = {
+    entrada: "Recibidos",
+    destacados: "Destacados",
+    enviados: "Enviados",
+    borradores: "Borradores",
+    archivo: "Archivo",
+    spam: "Spam",
+    papelera: "Papelera"
+};
+/** Los usos que se pueden pedir como destino en `mover`. */
+export const USOS_MOVER = {
+    archivo: "archivar", archive: "archivar", papelera: "papelera", trash: "papelera",
+    spam: "spam", entrada: "entrada", inbox: "entrada"
+};
+/** La carpeta de cada uso en la copia local, para los proveedores que no las nombran igual (Gmail usa etiquetas). */
+const IN_GMAIL = {
+    inbox: "entrada", entrada: "entrada", recibidos: "entrada", sent: "enviados", enviados: "enviados",
+    drafts: "borradores", draft: "borradores", borradores: "borradores", trash: "papelera", bin: "papelera",
+    papelera: "papelera", spam: "spam", starred: "destacados", destacados: "destacados", archive: "archivo",
+    archivo: "archivo", anywhere: "todos", all: "todos", todos: "todos"
+};
+
+const DIA_MS = 86_400_000;
+
+/** Sin acentos y en minúsculas: lo mismo para lo que se guarda en el índice y para lo que se busca. */
+export const normalizar = texto =>
+    String(texto ?? "")
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        // Los caracteres de control (un `\u0000` que llegue por la consulta, un tabulador de un pegado) rompen FTS5 y no
+        // significan nada en una búsqueda: se quedan en un espacio (auditoría del 2026-11-30, menores).
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .toLowerCase();
+
+/** El patrón de un `LIKE` con lo que el usuario escribió: `%` y `_` literales, no comodines (y `ESCAPE '\\'`). */
+const patronLike = texto => `%${String(texto ?? "").replace(/\\/g, "\\\\").replace(/[%_]/g, m => `\\${m}`)}%`;
+
+/** El id de una carpeta en el id de un mensaje: los 10 primeros del sha1 (el id interno que no sale de la API). */
+export const corto = ruta => createHash("sha1").update(String(ruta)).digest("hex").slice(0, 10);
+/** El id de un mensaje de IMAP: `<cuenta>.<corto de la carpeta>.<uid>`. */
+export const idImap = (cuenta, ruta, uid) => `${cuenta}.${corto(ruta)}.${uid}`;
+/** El id de un mensaje de Gmail: `<cuenta>.g.<id de Gmail>`. */
+export const idGmail = (cuenta, gid) => `${cuenta}.g.${gid}`;
+/** Una cabecera de direcciones («Ana <ana@x>, Luis <luis@y>») como lista de `{ name, address }`. */
+export function direccionesDeTexto(texto) {
+    return String(texto ?? "")
+        .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+        .map(trozo => {
+            const v = trozo.trim();
+            if (!v) return null;
+            const m = /^"?([^"<]*)"?\s*<([^>]+)>$/.exec(v);
+            return m ? { name: m[1].trim(), address: m[2].trim() } : { name: "", address: v };
+        })
+        .filter(Boolean);
+}
+
+/** De qué cuenta es un id (o `null` si no tiene la forma de un id nuestro). */
+export const cuentaDeId = id => {
+    const m = /^([0-9a-f]{4,16})\.[^.\s]+(?:\.\d+)?$/.exec(String(id ?? ""));
+    return m ? m[1] : null;
+};
+
+/**
+ * Una búsqueda con la sintaxis de Gmail además del texto: `from:` `to:` `subject:` `has:attachment` `is:unread|read|starred`
+ * `before:`/`after:` (AAAA-MM-DD o AAAA/MM/DD) `older_than:`/`newer_than:` (7d, 2m, 1y) `in:`/`label:` (una carpeta); también
+ * `de:` `para:` `asunto:`. Lo que no es un operador conocido se busca como texto. Igual para todas las cuentas.
+ */
+export function interpretarConsulta(q, ahora = Date.now()) {
+    const o = { texto: [], de: [], para: [], asunto: [] };
+    const fecha = v => {
+        const t = Date.parse(String(v).replace(/\//g, "-"));
+        return Number.isFinite(t) ? t : undefined;
+    };
+    const relativo = v => {
+        const m = String(v).match(/^(\d+)([dmy])$/i);
+        return m ? ahora - Number(m[1]) * { d: DIA_MS, m: 30 * DIA_MS, y: 365 * DIA_MS }[m[2].toLowerCase()] : undefined;
+    };
+    for (const [, clave, valor, comillas, suelto] of String(q || "").matchAll(/(\w+):("[^"]*"|\S+)|"([^"]*)"|(\S+)/g)) {
+        const v = valor?.replace(/^"|"$/g, "") ?? "";
+        const k = clave?.toLowerCase();
+        if (k === "from" || k === "de") o.de.push(v);
+        else if (k === "to" || k === "para" || k === "cc") o.para.push(v);
+        else if (k === "subject" || k === "asunto") o.asunto.push(v);
+        else if (k === "has" && /^(attachment|adjuntos?)$/i.test(v)) o.adjuntos = true;
+        else if (k === "is" && /^(unread|noleido|no-leido)$/i.test(v)) o.leido = false;
+        else if (k === "is" && /^(read|leido)$/i.test(v)) o.leido = true;
+        else if (k === "is" && /^(starred|destacado)$/i.test(v)) o.destacado = true;
+        else if (k === "before" || k === "antes") o.hasta = fecha(v);
+        else if (k === "after" || k === "despues") o.desde = fecha(v);
+        else if (k === "older_than") o.hasta = relativo(v);
+        else if (k === "newer_than") o.desde = relativo(v);
+        else if (k === "in" || k === "label" || k === "en") o.carpeta = IN_GMAIL[v.toLowerCase()] || v;
+        else o.texto.push(clave ? `${clave}:${v}` : (comillas ?? suelto));
+    }
+    return { ...o, texto: o.texto.filter(Boolean).join(" ") };
+}
+
+/** Un id de cuenta que se puede escribir en el catálogo y en un nombre de socket. */
+const CUENTA_VALIDA = /^[0-9a-f]{4,16}$/;
+
+/** Los campos de un mensaje, en el orden en que los escriben las sentencias de abajo. */
+const CAMPOS = [
+    "id", "cuenta", "hilo", "message_id", "referencias", "en_respuesta", "asunto", "de_nombre", "de_correo", "para", "cc", "cco",
+    "fecha", "extracto", "leido", "destacado", "con_adjuntos", "tamano", "cuerpo_texto", "cuerpo_html", "adjuntos", "carpetas",
+    "ruta", "uid", "gid", "en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam", "cuerpo_ok", "actualizado",
+    "id_c", "version"
+];
+
+/** Los de la lista y la ficha corta (lo que se enseña en una búsqueda): nada de cuerpos. */
+const CAMPOS_LISTA = [
+    "id", "id_c", "cuenta", "hilo", "asunto", "de_nombre", "de_correo", "para", "fecha", "extracto", "leido", "destacado",
+    "con_adjuntos", "adjuntos", "carpetas", "en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam", "version"
+];
+
+const ESQUEMA = `
+    CREATE TABLE IF NOT EXISTS cuentas (
+        id TEXT PRIMARY KEY, correo TEXT NOT NULL, tipo TEXT NOT NULL, nombre TEXT, remitentes TEXT NOT NULL DEFAULT '[]',
+        config TEXT NOT NULL DEFAULT '{}', orden INTEGER NOT NULL DEFAULT 0, creada INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS carpetas (
+        cuenta TEXT NOT NULL, ruta TEXT NOT NULL, nombre TEXT NOT NULL, uso TEXT, separador TEXT,
+        uid_validez INTEGER, uid_next INTEGER, mod_seq INTEGER, no_leidos INTEGER,
+        PRIMARY KEY (cuenta, ruta)
+    );
+    CREATE TABLE IF NOT EXISTS mensajes (
+        id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, hilo TEXT NOT NULL, message_id TEXT, referencias TEXT, en_respuesta TEXT,
+        asunto TEXT NOT NULL DEFAULT '', de_nombre TEXT, de_correo TEXT, para TEXT, cc TEXT, cco TEXT, fecha INTEGER NOT NULL,
+        extracto TEXT NOT NULL DEFAULT '', leido INTEGER NOT NULL DEFAULT 1, destacado INTEGER NOT NULL DEFAULT 0,
+        con_adjuntos INTEGER NOT NULL DEFAULT 0, tamano INTEGER, cuerpo_texto TEXT, cuerpo_html TEXT,
+        adjuntos TEXT NOT NULL DEFAULT '[]', carpetas TEXT NOT NULL DEFAULT '[]', ruta TEXT, uid INTEGER, gid TEXT,
+        en_bandeja INTEGER NOT NULL DEFAULT 0, en_enviados INTEGER NOT NULL DEFAULT 0, en_borradores INTEGER NOT NULL DEFAULT 0,
+        en_papelera INTEGER NOT NULL DEFAULT 0, en_spam INTEGER NOT NULL DEFAULT 0,
+        cuerpo_ok INTEGER NOT NULL DEFAULT 0, actualizado INTEGER NOT NULL,
+        id_c TEXT, version INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS mensajes_fecha ON mensajes(cuenta, fecha DESC);
+    CREATE INDEX IF NOT EXISTS mensajes_hilo ON mensajes(hilo, fecha);
+    CREATE INDEX IF NOT EXISTS mensajes_ruta ON mensajes(cuenta, ruta, uid);
+    CREATE INDEX IF NOT EXISTS mensajes_gid ON mensajes(cuenta, gid);
+    CREATE INDEX IF NOT EXISTS mensajes_bandeja ON mensajes(en_bandeja, fecha DESC);
+    CREATE TABLE IF NOT EXISTS reglas (
+        id TEXT PRIMARY KEY, nombre TEXT NOT NULL, activa INTEGER NOT NULL DEFAULT 1, cuenta TEXT,
+        si TEXT NOT NULL DEFAULT '{}', hacer TEXT NOT NULL DEFAULT '{}', orden INTEGER NOT NULL DEFAULT 0, creada INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS cola (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, cuenta TEXT NOT NULL, accion TEXT NOT NULL, argumentos TEXT NOT NULL DEFAULT '{}',
+        creada INTEGER NOT NULL, intentos INTEGER NOT NULL DEFAULT 0, cuando INTEGER NOT NULL, ultimo_error TEXT, hecha INTEGER,
+        tomada INTEGER, sin_confirmar INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS cola_pendiente ON cola(hecha, cuando);
+    CREATE TABLE IF NOT EXISTS eventos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, hora INTEGER NOT NULL, tipo TEXT NOT NULL, cuenta TEXT, datos TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT);
+    -- La idempotencia del contrato (§5): repetir la misma clave en 24 h devuelve la misma respuesta sin repetir el efecto.
+    CREATE TABLE IF NOT EXISTS idempotencia (
+        clave TEXT NOT NULL, sujeto TEXT NOT NULL, creada INTEGER NOT NULL, respuesta TEXT NOT NULL, codigo INTEGER NOT NULL,
+        PRIMARY KEY (clave, sujeto)
+    );
+    CREATE INDEX IF NOT EXISTS idempotencia_creada ON idempotencia(creada);
+    -- Los envíos con su retención (para poder deshacerlos) y su comprobación con el proveedor cuando el resultado es dudoso.
+    CREATE TABLE IF NOT EXISTS envios (
+        id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, id_c TEXT, version INTEGER, message_id TEXT, estado TEXT NOT NULL,
+        retiene_hasta INTEGER NOT NULL DEFAULT 0, creado INTEGER NOT NULL, actualizado INTEGER NOT NULL,
+        intentos INTEGER NOT NULL DEFAULT 0, error TEXT, comprobado INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS envios_estado ON envios(estado, retiene_hasta);
+    -- Las versiones de un borrador: una edición vieja no pisa una nueva, y se sabe qué pasó con las demás.
+    CREATE TABLE IF NOT EXISTS borradores (
+        id_c TEXT PRIMARY KEY, cuenta TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, estado TEXT NOT NULL DEFAULT 'borrador',
+        id TEXT, actualizado INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS borradores_versiones (
+        id_c TEXT NOT NULL, version INTEGER NOT NULL, creada INTEGER NOT NULL, asunto TEXT, dato TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (id_c, version)
+    );`;
+
+/**
+ * Las migraciones del esquema, una por versión: la que está en el índice n pasa la base de la versión n a la n + 1, y cada una
+ * se ejecuta en su transacción (con `PRAGMA user_version` apuntando ya la nueva al acabar). Antes no había ninguna: el esquema se
+ * creaba con `CREATE TABLE IF NOT EXISTS` y una base vieja no se enteraba de una columna nueva, así que los datos reales se
+ * habrían acumulado sin manera de cambiarlos (auditoría del 2026-11-30).
+ *
+ * Una base nueva nace en la última versión (`ESQUEMA` ya trae todo lo de la 1); una que ya existe va pasando por los pasos que
+ * le faltan, una sola vez.
+ */
+const MIGRACIONES = [
+    // 0 → 1: el esquema de la primera prueba, tal cual (lo crea `ESQUEMA`). Solo pone la versión, para que la siguiente sepa de
+    // dónde parte.
+    () => { },
+    // 1 → 2: los ids del contrato (§6) y las versiones de los borradores. Una base del prototipo ya tenía `user_version` 1, así que
+    // esta es la que le pone `id_c` y lo rellena; una base nueva nace con las columnas y no tiene filas que rellenar.
+    db => {
+        const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        if (!columnas.has("id_c")) db.exec("ALTER TABLE mensajes ADD COLUMN id_c TEXT");
+        if (!columnas.has("version")) db.exec("ALTER TABLE mensajes ADD COLUMN version INTEGER NOT NULL DEFAULT 0");
+        db.exec("CREATE UNIQUE INDEX IF NOT EXISTS mensajes_id_c ON mensajes(id_c)");
+        // Relleno: los mensajes que ya estaban se quedan con el id que les toca por su `Message-ID` (o por el sustituto del
+        // contrato), y no cambia nunca más. Una base vieja que no tenga ya estas columnas no tiene filas que rellenar.
+        const conId = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        if (!["id", "cuenta", "message_id", "fecha", "de_correo", "asunto"].every(c => conId.has(c))) return;
+        const filas = db.prepare("SELECT id, cuenta, message_id, fecha, de_correo, asunto FROM mensajes WHERE id_c IS NULL").all();
+        const poner = db.prepare("UPDATE mensajes SET id_c = ? WHERE id = ?");
+        for (const f of filas) {
+            poner.run(
+                idDeCorreo({ messageId: f.message_id, cuenta: f.cuenta, fecha: f.fecha, de: f.de_correo, asunto: f.asunto }),
+                f.id
+            );
+        }
+    }
+];
+/** La versión del esquema que escribe esta compilación. */
+export const VERSION_ESQUEMA = MIGRACIONES.length;
+
+/**
+ * Abre (y crea si hace falta) el almacén. `ruta` es el fichero `.db`; los adjuntos se guardan al lado, en `adjuntos/`.
+ *
+ * Todo lo que escribe lo hace en una transacción; `DatabaseSync` es síncrono, así que no hay dos escrituras a la vez dentro del
+ * proceso y el fichero no se queda a medias.
+ */
+export function abrirAlmacen({ ruta, log = () => {} }) {
+    if (typeof ruta !== "string" || !ruta) throw new Error("abrirAlmacen: falta la ruta de la base");
+    mkdirSync(dirname(ruta), { recursive: true });
+    const db = new DatabaseSync(ruta);
+    // `auto_vacuum = INCREMENTAL` se pide ANTES de crear ninguna tabla: en una base nueva queda escrito en su cabecera desde el
+    // primer arranque, así que el fichero devuelve el sitio de lo borrado (la poda de eventos y de correo viejo) sin crecer para
+    // siempre. En una que ya existe y nació con `auto_vacuum = NONE` el `PRAGMA` solo vale después de un `VACUUM`, así que se
+    // avisa: con datos reales dentro, lo limpio es estrenar base (el documento del prototipo dice cómo).
+    const vacia = Number(db.prepare("SELECT count(*) AS n FROM sqlite_master").get()?.n ?? 0) === 0;
+    db.exec("PRAGMA auto_vacuum = INCREMENTAL");
+    if (!vacia && Number(db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum ?? 0) !== 2) {
+        log("la base ya existía sin auto_vacuum: se aplicará tras un VACUUM (o se borra y se vuelve a sincronizar)", { ruta });
+    }
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    db.exec(ESQUEMA);
+    migrar();
+
+    let fts = true;
+    try {
+        db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS mensajes_fts USING fts5(texto, tokenize='trigram')");
+    } catch (e) {
+        fts = false;
+        log("SQLite sin FTS5: la búsqueda va por LIKE", { error: e.message });
+    }
+
+    const preparado = new Map();
+    /** Una sentencia preparada (se guardan: el sincronizador repite mucho). */
+    const sql = consulta => {
+        let s = preparado.get(consulta);
+        if (!s) {
+            s = db.prepare(consulta);
+            preparado.set(consulta, s);
+        }
+        return s;
+    };
+    /**
+     * Pone el esquema al día con `PRAGMA user_version`: una base nueva (versión 0 y `ESQUEMA` recién creado) nace en la última,
+     * y una que ya existe pasa por las migraciones que le faltan, una transacción por paso. Si la versión es más nueva que esta
+     * compilación (se volvió a una versión anterior del servicio), no se toca nada: se avisa, porque bajar el esquema solo se
+     * hace a mano y con copia.
+     */
+    function migrar() {
+        const actual = Number(db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+        if (actual > VERSION_ESQUEMA) {
+            log("la base es de un esquema más nuevo que este código: no se migra (¿volviste a una versión anterior?)", {
+                version: actual, esperada: VERSION_ESQUEMA
+            });
+            return;
+        }
+        for (let version = actual; version < VERSION_ESQUEMA; version++) {
+            db.exec("BEGIN");
+            try {
+                MIGRACIONES[version](db);
+                db.exec(`PRAGMA user_version = ${version + 1}`);
+                db.exec("COMMIT");
+            } catch (e) {
+                try {
+                    db.exec("ROLLBACK");
+                } catch {
+                    /* ya estaba deshecha */
+                }
+                log("no pude migrar el esquema de la base", { de: version, a: version + 1, error: e.message });
+                throw e;
+            }
+            log("esquema de la base migrado", { de: version, a: version + 1 });
+        }
+    }
+
+    /** Una escritura en su transacción; si algo falla, no queda nada a medias. */
+    const enTransaccion = fn => {
+        db.exec("BEGIN");
+        try {
+            const r = fn();
+            db.exec("COMMIT");
+            return r;
+        } catch (e) {
+            try {
+                db.exec("ROLLBACK");
+            } catch {
+                /* ya estaba deshecha */
+            }
+            throw e;
+        }
+    };
+
+    // --- cuentas -----------------------------------------------------------------------------------------------------
+
+    /** Las cuentas, en el orden en que se añadieron. `config` y `remitentes` vuelven ya como objetos. */
+    const cuentas = () =>
+        sql("SELECT * FROM cuentas ORDER BY orden, creada").all().map(fila => ({
+            ...fila,
+            remitentes: leerJson(fila.remitentes, []),
+            config: leerJson(fila.config, {})
+        }));
+
+    /** Crea o actualiza una cuenta (el id manda). Devuelve la cuenta guardada. */
+    const guardarCuenta = cuenta => {
+        if (!CUENTA_VALIDA.test(cuenta?.id ?? "")) throw new Error(`cuenta sin id válido: ${JSON.stringify(cuenta?.id)}`);
+        const ahora = Date.now();
+        const previa = sql("SELECT orden, creada FROM cuentas WHERE id = ?").get(cuenta.id);
+        sql(
+            `INSERT INTO cuentas (id, correo, tipo, nombre, remitentes, config, orden, creada) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET correo = excluded.correo, tipo = excluded.tipo, nombre = excluded.nombre,
+                 remitentes = excluded.remitentes, config = excluded.config, orden = excluded.orden`
+        ).run(
+            cuenta.id, String(cuenta.correo ?? ""), String(cuenta.tipo ?? ""), cuenta.nombre ?? null,
+            JSON.stringify(cuenta.remitentes ?? []), JSON.stringify(cuenta.config ?? {}),
+            Number.isFinite(cuenta.orden) ? cuenta.orden : (previa?.orden ?? 0), previa?.creada ?? ahora
+        );
+        return cuentas().find(c => c.id === cuenta.id);
+    };
+
+    /** Quita una cuenta y todo lo suyo (mensajes, carpetas, eventos). No toca el correo del proveedor. */
+    const borrarCuenta = id =>
+        enTransaccion(() => {
+            for (const m of sql("SELECT rowid AS fila FROM mensajes WHERE cuenta = ?").all(id)) borrarIndice(m.fila);
+            sql("DELETE FROM mensajes WHERE cuenta = ?").run(id);
+            sql("DELETE FROM carpetas WHERE cuenta = ?").run(id);
+            sql("DELETE FROM cuentas WHERE id = ?").run(id);
+        });
+
+    // --- carpetas ----------------------------------------------------------------------------------------------------
+
+    /** Las carpetas de una cuenta (o de todas), con su uso y sus contadores del proveedor. */
+    const carpetas = cuenta =>
+        (cuenta
+            ? sql("SELECT * FROM carpetas WHERE cuenta = ? ORDER BY ruta").all(cuenta)
+            : sql("SELECT * FROM carpetas ORDER BY cuenta, ruta").all()
+        ).map(f => ({ ...f, uso: f.uso ?? null }));
+
+    /** Guarda la ficha de una carpeta sin pisar lo que no se le da (uidValidez, uidNext, modSeq, noLeidos). */
+    const guardarCarpeta = (cuenta, ficha) => {
+        const previa = sql("SELECT * FROM carpetas WHERE cuenta = ? AND ruta = ?").get(cuenta, ficha.ruta) ?? {};
+        const valor = (clave, porDefecto = null) => {
+            const v = clave in ficha ? ficha[clave] : (previa[clave] ?? porDefecto);
+            return v === undefined ? null : v;
+        };
+        sql(
+            `INSERT INTO carpetas (cuenta, ruta, nombre, uso, separador, uid_validez, uid_next, mod_seq, no_leidos)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(cuenta, ruta) DO UPDATE SET nombre = excluded.nombre, uso = excluded.uso, separador = excluded.separador,
+                 uid_validez = excluded.uid_validez, uid_next = excluded.uid_next, mod_seq = excluded.mod_seq, no_leidos = excluded.no_leidos`
+        ).run(
+            cuenta, ficha.ruta, ficha.nombre ?? ficha.ruta, valor("uso"), valor("separador"), valor("uid_validez"),
+            valor("uid_next"), valor("mod_seq"), valor("no_leidos")
+        );
+    };
+
+    const borrarCarpeta = (cuenta, ruta) => sql("DELETE FROM carpetas WHERE cuenta = ? AND ruta = ?").run(cuenta, ruta);
+
+    /** La ruta de la carpeta que hace de `uso` en una cuenta (Recibidos, Enviados…), o `null`. */
+    const rutaDeUso = (cuenta, uso) => sql("SELECT ruta FROM carpetas WHERE cuenta = ? AND uso = ? ORDER BY ruta LIMIT 1").get(cuenta, uso)?.ruta ?? null;
+
+    // --- mensajes ----------------------------------------------------------------------------------------------------
+
+    /** Del mensaje a la fila de SQLite: los booleanos se calculan aquí y los adjuntos y las carpetas van en JSON. */
+    function valoresDe(m) {
+        // `carpetas`, `adjuntos`, `para`… pueden venir como lista (lo normal) o ya en JSON (al cambiar un campo suelto).
+        const listaDe = v => (Array.isArray(v) ? v : typeof v === "string" ? leerJson(v, []) : null);
+        const carpetas = listaDe(m.carpetas)?.filter(Boolean) ?? null;
+        const adjuntos = listaDe(m.adjuntos);
+        const usos = new Set(m.usos ?? []);
+        const enBandeja = usos.has("entrada") || (carpetas ?? []).includes("INBOX");
+        const json = (valor, porDefecto) => (valor === undefined ? porDefecto : (typeof valor === "string" ? valor : JSON.stringify(valor)));
+        // Una cabecera cruda («Ana <ana@x>, Luis <luis@y>») no es JSON: si llega como texto, se parte aquí.
+        const jsonDeLista = (valor, convertir) => {
+            if (valor === undefined || valor === null) return null;
+            if (Array.isArray(valor)) return JSON.stringify(valor);
+            const texto = String(valor);
+            return Array.isArray(leerJson(texto, undefined)) ? texto : JSON.stringify(convertir(texto));
+        };
+        return {
+            ...m,
+            referencias: jsonDeLista(m.referencias, texto => String(texto).split(/\s+/).filter(Boolean)),
+            para: jsonDeLista(m.para, direccionesDeTexto),
+            cc: jsonDeLista(m.cc, direccionesDeTexto),
+            cco: jsonDeLista(m.cco, direccionesDeTexto),
+            adjuntos: json(adjuntos, "[]"),
+            carpetas: json(carpetas, "[]"),
+            en_bandeja: enBandeja ? 1 : 0,
+            en_enviados: usos.has("enviados") ? 1 : 0,
+            en_borradores: usos.has("borradores") ? 1 : 0,
+            en_papelera: usos.has("papelera") ? 1 : 0,
+            en_spam: usos.has("spam") ? 1 : 0,
+            destacado: m.destacado ? 1 : 0,
+            leido: m.leido === false ? 0 : 1,
+            con_adjuntos: adjuntos ? (adjuntos.some(a => !a.incrustado) ? 1 : 0) : (m.con_adjuntos ?? 0),
+            actualizado: m.actualizado ?? Date.now()
+        };
+    }
+
+    /** Borra el asiento del índice de un mensaje (por `rowid`). */
+    function borrarIndice(rowid) {
+        if (!fts || rowid === undefined) return;
+        sql("DELETE FROM mensajes_fts WHERE rowid = ?").run(rowid);
+    }
+
+    /** Escribe el asiento del índice con todo lo que se busca de un mensaje, normalizado. */
+    function indexar(rowid, m) {
+        if (!fts || rowid === undefined || rowid === null) return;
+        // El asiento es uno por mensaje: al actualizar hay que quitar el de antes (SQLite no reemplaza en FTS5).
+        sql("DELETE FROM mensajes_fts WHERE rowid = ?").run(rowid);
+        sql("INSERT INTO mensajes_fts (rowid, texto) VALUES (?, ?)").run(
+            rowid,
+            normalizar([m.asunto, m.de_nombre, m.de_correo, m.para, m.cc, m.extracto, m.cuerpo_texto].filter(Boolean).join("\n"))
+        );
+    }
+
+    /**
+     * El `c_` de un mensaje: del `Message-ID` si lo tiene, y si no del sustituto del contrato. Se calcula **una vez**, al entrar
+     * en la copia, y no se vuelve a tocar (si el `Message-ID` aparece después, el id sigue siendo el primero: fijo, como manda el
+     * contrato §6).
+     */
+    const idCDe = m => m.id_c || idDeCorreo({
+        messageId: m.message_id, cuenta: m.cuenta, fecha: Number(m.fecha ?? 0), de: m.de_correo, asunto: m.asunto
+    });
+
+    /**
+     * Guarda un mensaje (nuevo o actualizado: el id manda). Devuelve `{ nuevo, cambiado }` para que el sincronizador sepa si hay
+     * que avisar de correo nuevo y el motor si tiene que escribir en el proveedor.
+     */
+    const guardarMensaje = m => {
+        if (!m?.id || !m.cuenta) throw new Error("guardarMensaje: falta id o cuenta");
+        const fila = DB_VALORES(valoresDe(m));
+        return enTransaccion(() => {
+            const previa = sql("SELECT rowid AS fila, * FROM mensajes WHERE id = ?").get(m.id);
+            if (previa) {
+                // Lo que no viene se queda como estaba, también lo que se calcula (banderas, adjuntos): el sincronizador manda
+                // solo lo que cambia y no tiene por qué repetir la ficha entera.
+                for (const c of CAMPOS) if (!(c in m)) fila[c] = previa[c] ?? null;
+                if (!("usos" in m) && !("carpetas" in m)) for (const c of ["en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam"]) fila[c] = previa[c];
+                if (!("adjuntos" in m)) fila.con_adjuntos = previa.con_adjuntos;
+                if (!("leido" in m)) fila.leido = previa.leido;
+                if (!("destacado" in m)) fila.destacado = previa.destacado;
+                fila.hilo = previa.hilo;
+                // El `c_` de un mensaje que ya estaba no cambia nunca (si nació sin `Message-ID`, se queda con el sustituto).
+                fila.id_c = previa.id_c ?? fila.id_c;
+                fila.actualizado = Date.now();
+                sql(
+                    `UPDATE mensajes SET ${CAMPOS.filter(c => c !== "id").map(c => `${c} = ?`).join(", ")} WHERE id = ?`
+                ).run(...CAMPOS.filter(c => c !== "id").map(c => fila[c]), m.id);
+                indexar(previa.fila, fila);
+                return { nuevo: false, cambiado: true, rowid: previa.fila };
+            }
+            const faltan = CAMPOS.filter(c => !(c in fila));
+            for (const c of faltan) fila[c] = DEFAULTS[c] ?? null;
+            if (!fila.id_c) fila.id_c = idCDe(m);
+            // El mismo correo es **una sola fila**, aunque lo haya escrito el motor (un enviado, un borrador) y vuelva luego
+            // desde el proveedor con otro id de dentro: se adopta el asiento nuevo y se va el viejo, con el `c_` intacto.
+            const igual = sql("SELECT id, rowid AS fila FROM mensajes WHERE id_c = ? AND id <> ?").get(fila.id_c, m.id);
+            if (igual) {
+                borrarIndice(igual.fila);
+                sql("DELETE FROM mensajes WHERE id = ?").run(igual.id);
+            }
+            const r = sql(`INSERT INTO mensajes (${CAMPOS.join(", ")}) VALUES (${CAMPOS.map(() => "?").join(", ")})`).run(...CAMPOS.map(c => fila[c]));
+            indexar(r.lastInsertRowid, fila);
+            return { nuevo: true, cambiado: true, rowid: r.lastInsertRowid };
+        });
+    };
+
+    /**
+     * El id de dentro (`<cuenta>.g.<gid>` o `<cuenta>.<corto>.<uid>`) a partir de cualquiera de los dos: el de siempre o el `c_`
+     * del contrato. Así la API y las acciones del prototipo aceptan los dos sin duplicar código.
+     */
+    const internoDe = id => {
+        const texto = String(id ?? "");
+        if (!texto) return null;
+        if (sql("SELECT 1 AS hay FROM mensajes WHERE id = ?").get(texto)) return texto;
+        return sql("SELECT id FROM mensajes WHERE id_c = ?").get(texto)?.id ?? null;
+    };
+
+    /** La fila entera de un mensaje, con lo que va en JSON ya leído. `null` si no está. Acepta el id de siempre o el `c_`. */
+    const mensaje = id => {
+        const interno = internoDe(id);
+        if (!interno) return null;
+        const f = sql("SELECT * FROM mensajes WHERE id = ?").get(interno);
+        return f ? leerMensaje(f) : null;
+    };
+
+    /** La fila por su `c_` (el id del contrato). */
+    const mensajePorC = idC => {
+        const f = sql("SELECT * FROM mensajes WHERE id_c = ?").get(String(idC ?? ""));
+        return f ? leerMensaje(f) : null;
+    };
+
+    /** Cambia campos sueltos de un mensaje (leído, destacado, carpetas, adjuntos, cuerpo…). Acepta el id de siempre o el `c_`. */
+    const actualizarMensaje = (idPedido, cambios) => {
+        const id = internoDe(idPedido);
+        if (!id) return;
+        const claves = Object.keys(cambios).filter(k => CAMPOS.includes(k) && k !== "id" && k !== "id_c");
+        // Si cambian las carpetas, cambian las banderas que se sacan de ellas (Recibidos, papelera…).
+        if (cambios.carpetas !== undefined) {
+            for (const d of ["en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam"]) if (!claves.includes(d)) claves.push(d);
+        }
+        if (!claves.length) return;
+        enTransaccion(() => {
+            const previa = sql("SELECT rowid AS fila, * FROM mensajes WHERE id = ?").get(id);
+            if (!previa) return;
+            const fila = { ...previa, ...valoresDe({ ...leerMensaje(previa), ...cambios }), actualizado: Date.now() };
+            sql(`UPDATE mensajes SET ${claves.map(c => `${c} = ?`).join(", ")}, actualizado = ? WHERE id = ?`).run(
+                ...claves.map(c => fila[c]), fila.actualizado, id
+            );
+            indexar(previa.fila, { ...leerMensaje(previa), ...cambios });
+        });
+    };
+
+    /** Quita un mensaje de la copia local (y de su índice). Acepta el id de siempre o el `c_`. */
+    const borrarMensaje = idPedido =>
+        enTransaccion(() => {
+            const id = internoDe(idPedido);
+            if (!id) return false;
+            const f = sql("SELECT rowid AS fila FROM mensajes WHERE id = ?").get(id);
+            if (!f) return false;
+            borrarIndice(f.fila);
+            sql("DELETE FROM mensajes WHERE id = ?").run(id);
+            return true;
+        });
+
+    /**
+     * Los mensajes de una conversación (`hilo`), del más viejo al más nuevo. Van las filas **enteras**: para bajar el cuerpo de un
+     * mensaje hacen falta `gid` (Gmail), `ruta` y `uid` (IMAP) y `cuerpo_ok`, que no están en las de lista; con las de lista, un
+     * hilo de Gmail pedía `/messages/undefined` y uno de IMAP volvía a abrir el buzón para nada (revisión del PR #82, punto 4).
+     */
+    const hilo = hilo =>
+        sql("SELECT * FROM mensajes WHERE hilo = ? ORDER BY fecha").all(hilo).map(leerMensaje);
+
+    /** Cuántos mensajes hay en una conversación. */
+    const enHilo = hilo => sql("SELECT COUNT(*) AS n FROM mensajes WHERE hilo = ?").get(hilo).n;
+
+    /** WHERE y parámetros de una lista. */
+    function condicion({ cuenta, carpeta = "", q, noLeidos, extra = {} }) {
+        if (typeof carpeta === "string" && carpeta.startsWith("r:")) carpeta = carpeta.slice(2);
+        const p = interpretarConsulta(q);
+        if (p.carpeta) carpeta = p.carpeta;
+        const conds = [];
+        const params = [];
+        if (cuenta) {
+            conds.push("cuenta = ?");
+            params.push(cuenta);
+        }
+        // La carpeta, por uso (los índices de en_bandeja…) o por su ruta o etiqueta.
+        if (carpeta && carpeta !== "todos") {
+            if (carpeta === "entrada") conds.push("en_bandeja = 1 AND en_papelera = 0 AND en_spam = 0");
+            else if (carpeta === "enviados") conds.push("en_enviados = 1 AND en_papelera = 0");
+            else if (carpeta === "borradores") conds.push("en_borradores = 1");
+            else if (carpeta === "papelera") conds.push("en_papelera = 1");
+            else if (carpeta === "spam") conds.push("en_spam = 1");
+            else if (carpeta === "destacados") conds.push("destacado = 1 AND en_papelera = 0");
+            else if (carpeta === "archivo") conds.push("en_bandeja = 0 AND en_papelera = 0 AND en_spam = 0 AND en_enviados = 0 AND en_borradores = 0");
+            else {
+                conds.push("carpetas LIKE ? ESCAPE '\\'");
+                params.push(patronLike(JSON.stringify(String(carpeta)).slice(1, -1)));
+            }
+        } else if (carpeta === "") {
+            // Sin carpeta: todo menos la papelera y el spam, como la búsqueda de siempre (los borradores y lo enviado sí salen).
+            conds.push("en_papelera = 0 AND en_spam = 0");
+        }
+        // El texto: FTS5 (subcadenas, sin acentos) si el término llega a tres letras; si no, LIKE como siempre.
+        const termino = normalizar(p.texto);
+        if (termino && fts && termino.length >= 3) {
+            conds.push("rowid IN (SELECT rowid FROM mensajes_fts WHERE mensajes_fts MATCH ?)");
+            params.push(`"${termino.replace(/"/g, '""')}"`);
+        } else if (termino) {
+            const t = patronLike(p.texto);
+            conds.push("(asunto LIKE ? ESCAPE '\\' OR de_nombre LIKE ? ESCAPE '\\' OR de_correo LIKE ? ESCAPE '\\' OR para LIKE ? ESCAPE '\\' OR extracto LIKE ? ESCAPE '\\' OR cuerpo_texto LIKE ? ESCAPE '\\')");
+            params.push(t, t, t, t, t, t);
+        }
+        const y = (consulta, ...valores) => {
+            conds.push(consulta);
+            params.push(...valores);
+        };
+        for (const d of [...p.de, ...lista(extra.de)]) y("(de_nombre LIKE ? ESCAPE '\\' OR de_correo LIKE ? ESCAPE '\\')", patronLike(d), patronLike(d));
+        for (const d of [...p.para, ...lista(extra.para)]) y("(para LIKE ? ESCAPE '\\' OR cc LIKE ? ESCAPE '\\')", patronLike(d), patronLike(d));
+        for (const a of [...p.asunto, ...lista(extra.asunto)]) y("asunto LIKE ? ESCAPE '\\'", patronLike(a));
+        if (p.adjuntos || extra.adjuntos) y("con_adjuntos = 1");
+        const leido = extra.leido ?? p.leido;
+        if (noLeidos || leido === false) y("leido = 0");
+        else if (leido === true) y("leido = 1");
+        if (p.destacado || extra.destacado) y("destacado = 1");
+        const desde = extra.desde ?? p.desde;
+        const hasta = extra.hasta ?? p.hasta;
+        if (Number.isFinite(desde)) y("fecha >= ?", desde);
+        if (Number.isFinite(hasta)) y("fecha < ?", hasta);
+        return { where: conds.length ? conds.join(" AND ") : "1", params };
+    }
+
+    /** Los mensajes de una lista (sin cuerpos), de lo más nuevo a lo más viejo. */
+    const listar = ({ n = 20, desde = 0, ...o } = {}) => {
+        const { where, params } = condicion(o);
+        const limite = Math.min(Number(n) || 20, 500);
+        const salto = Math.max(0, Number(desde) || 0);
+        return sql(`SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE ${where} ORDER BY fecha DESC, id DESC LIMIT ? OFFSET ?`)
+            .all(...params, limite, salto).map(leerMensaje);
+    };
+
+    /** Cuántos mensajes cumplen una lista (no cuántos se enseñan). */
+    const contar = o => {
+        const { where, params } = condicion(o);
+        return sql(`SELECT COUNT(*) AS n FROM mensajes WHERE ${where}`).get(...params).n;
+    };
+
+    /**
+     * Los mensajes con el cuerpo bajado pendiente (los del sincronizador), los más nuevos primero. `tope` en bytes: se saltan los
+     * que ocupan más (esos se bajan al abrirlos).
+     */
+    const sinCuerpo = ({ cuenta, limite = 40, tope = 1024 * 1024 } = {}) =>
+        sql(
+            `SELECT id, cuenta, ruta, uid, gid, tamano FROM mensajes
+             WHERE cuerpo_ok = 0 AND en_papelera = 0 AND (tamano IS NULL OR tamano <= ?) ${cuenta ? "AND cuenta = ?" : ""}
+             ORDER BY fecha DESC LIMIT ?`
+        ).all(tope, ...(cuenta ? [cuenta] : []), limite);
+
+    /**
+     * La fila de un mensaje por su sitio en el servidor, aunque su `id` venga de otra carpeta: un `mover` deja la fila ya
+     * apuntando al destino, y la pasada siguiente tiene que adoptarla en vez de insertar otra.
+     */
+    const porRutaUid = (cuenta, ruta, uid) => {
+        const f = sql("SELECT * FROM mensajes WHERE cuenta = ? AND ruta = ? AND uid = ? LIMIT 1").get(cuenta, ruta, uid);
+        return f ? leerMensaje(f) : null;
+    };
+
+    /** Los ids de una carpeta (para saber qué se borró en el proveedor sin traer nada más). */
+    const idsDeCarpeta = (cuenta, ruta) =>
+        sql("SELECT id, uid FROM mensajes WHERE cuenta = ? AND ruta = ?").all(cuenta, ruta);
+
+    // --- adjuntos (su copia en disco) --------------------------------------------------------------------------------
+
+    /** La carpeta de los adjuntos: al lado de la base. */
+    const dirAdjuntos = () => ruta.replace(/\.db$/, "") + "-adjuntos";
+
+    /** Dónde se guarda el contenido de un adjunto (por el sha1 de su contenido, así dos iguales ocupan una). */
+    const rutaAdjunto = contenido => `${dirAdjuntos()}/${createHash("sha1").update(contenido).digest("hex")}`;
+
+    /** Guarda el contenido de un adjunto y devuelve su ruta. */
+    const guardarContenido = contenido => {
+        mkdirSync(dirAdjuntos(), { recursive: true });
+        const destino = rutaAdjunto(contenido);
+        if (!existsSync(destino)) writeFileSync(destino, contenido, { mode: 0o600 });
+        return destino;
+    };
+
+    /** Lee el contenido de un adjunto ya guardado por su nombre (el de `guardarContenido`), o `null`. */
+    const leerContenido = nombre => {
+        if (!/^[0-9a-f]{40}$/.test(String(nombre ?? ""))) return null;
+        try {
+            return readFileSync(`${dirAdjuntos()}/${nombre}`);
+        } catch {
+            return null;
+        }
+    };
+
+    // --- reglas ------------------------------------------------------------------------------------------------------
+
+    const reglas = () =>
+        sql("SELECT * FROM reglas ORDER BY orden, creada").all().map(f => ({
+            ...f,
+            activa: !!f.activa,
+            si: leerJson(f.si, {}),
+            hacer: leerJson(f.hacer, {})
+        }));
+
+    const guardarRegla = r => {
+        const id = r.id || randomHex(6);
+        const previa = sql("SELECT orden, creada FROM reglas WHERE id = ?").get(id);
+        const orden = previa?.orden ?? (sql("SELECT MAX(orden) AS m FROM reglas").get().m ?? 0) + 1;
+        sql(
+            `INSERT INTO reglas (id, nombre, activa, cuenta, si, hacer, orden, creada) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET nombre = excluded.nombre, activa = excluded.activa, cuenta = excluded.cuenta,
+                 si = excluded.si, hacer = excluded.hacer`
+        ).run(
+            id, String(r.nombre ?? ""), r.activa === false ? 0 : 1, r.cuenta ?? null,
+            JSON.stringify(r.si ?? {}), JSON.stringify(r.hacer ?? {}), orden, previa?.creada ?? Date.now()
+        );
+        return reglas().find(x => x.id === id);
+    };
+
+    const borrarRegla = id => sql("DELETE FROM reglas WHERE id = ?").run(id).changes > 0;
+
+    // --- cola de escrituras ------------------------------------------------------------------------------------------
+
+    /** Apunta una escritura que hay que reintentar. `accion` es la del motor (`marcar`, `mover`, `enviar`…) y `cuando`, cuándo. */
+    const encolar = ({ cuenta, accion, argumentos = {}, cuando = Date.now(), error = null, sinConfirmar = false }) =>
+        sql("INSERT INTO cola (cuenta, accion, argumentos, creada, cuando, ultimo_error, sin_confirmar) VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+            cuenta, accion, JSON.stringify(argumentos), Date.now(), cuando, error, sinConfirmar ? 1 : 0
+        ).lastInsertRowid;
+
+    /**
+     * Las escrituras que ya tocan, reclamadas para quien las va a hacer: dos pasadas a la vez no pueden coger la misma.
+     * Una reclamación vieja (el proceso se murió) se vuelve a dar tras `CADUCA_TOMA`.
+     */
+    const CADUCA_TOMA = 5 * 60_000;
+    const pendientes = (ahora = Date.now(), limite = 20) => {
+        const filas = enTransaccion(() => {
+            const libres = sql(
+                "SELECT id FROM cola WHERE hecha IS NULL AND sin_confirmar = 0 AND cuando <= ? AND (tomada IS NULL OR tomada < ?) ORDER BY cuando, id LIMIT ?"
+            ).all(ahora, ahora - CADUCA_TOMA, limite);
+            for (const f of libres) sql("UPDATE cola SET tomada = ? WHERE id = ?").run(ahora, f.id);
+            return libres;
+        });
+        return filas.map(f => {
+            const fila = sql("SELECT * FROM cola WHERE id = ?").get(f.id);
+            return { ...fila, argumentos: leerJson(fila.argumentos, {}) };
+        });
+    };
+
+    /** Una escritura hecha: se borra (no se guardan las cerradas) o se quita si se rindió. `hecha: false` la descarta. */
+    const cerrarCola = id => sql("DELETE FROM cola WHERE id = ?").run(id);
+
+    /** Reintento fallido: cuenta uno más en la misma fila y la deja para más tarde (o la deja sin confirmar, si pudo salir). */
+    const reintentarCola = (id, { error, cuando = Date.now(), sinConfirmar = false }) =>
+        sql("UPDATE cola SET intentos = intentos + 1, ultimo_error = ?, cuando = ?, tomada = NULL, sin_confirmar = ? WHERE id = ?")
+            .run(error, cuando, sinConfirmar ? 1 : 0, id);
+
+    /** Cuántas hay pendientes (para `/salud`). */
+    const colaPendiente = () => sql("SELECT COUNT(*) AS n FROM cola WHERE hecha IS NULL").get().n;
+
+    /** Los envíos que pudieron salir y no se van a reintentar solos: los mira una persona (para `/salud`). */
+    const colaSinConfirmar = () => sql("SELECT COUNT(*) AS n FROM cola WHERE sin_confirmar = 1").get().n;
+
+    /** Esos mismos envíos, con lo que hace falta para decidir (a quién iba, con qué asunto y qué falló). */
+    const colaSinConfirmarFilas = () =>
+        sql("SELECT * FROM cola WHERE sin_confirmar = 1 ORDER BY creada").all().map(f => {
+            const argumentos = leerJson(f.argumentos, {});
+            const para = [].concat(argumentos.para ?? []).map(x => (typeof x === "string" ? x : (x?.address ?? x?.correo ?? ""))).filter(Boolean);
+            return {
+                id: f.id, cuenta: f.cuenta, accion: f.accion, cuando: f.cuando, creada: f.creada,
+                para: para.join(", "), asunto: argumentos.asunto ?? null, error: f.ultimo_error ?? null
+            };
+        });
+
+    /** Quita de la cola un envío sin confirmar que ya se ha mirado (o todos: `todas`). Devuelve cuántos. */
+    const descartarSinConfirmar = ({ id = null, todas = false } = {}) => {
+        if (todas) return sql("DELETE FROM cola WHERE sin_confirmar = 1").run().changes;
+        if (id === null || id === undefined) return 0;
+        return sql("DELETE FROM cola WHERE id = ? AND sin_confirmar = 1").run(id).changes;
+    };
+
+    // --- eventos -----------------------------------------------------------------------------------------------------
+
+    /** Anota un evento del flujo (correo nuevo, cambios…) y despierta a las ventanas que estén escuchando. */
+    const anotarEvento = ({ tipo, cuenta = null, datos = {} }) => {
+        const r = sql("INSERT INTO eventos (hora, tipo, cuenta, datos) VALUES (?, ?, ?, ?)").run(Date.now(), tipo, cuenta, JSON.stringify(datos));
+        const evento = { id: Number(r.lastInsertRowid), hora: Date.now(), tipo, cuenta, datos };
+        for (const oyente of oyentes) {
+            try {
+                oyente(evento);
+            } catch (e) {
+                log("una ventana de eventos falló", { error: e.message });
+            }
+        }
+        return evento;
+    };
+
+    const oyentes = new Set();
+    /** Una función que recibe cada evento nuevo; devuelve cómo dejar de escuchar. */
+    const escuchar = fn => {
+        oyentes.add(fn);
+        return () => oyentes.delete(fn);
+    };
+
+    /** Los eventos posteriores a `desde` (para una ventana que vuelve o que pregunta), del más viejo al más nuevo. */
+    const eventos = ({ desde = 0, limite = 200, tipo } = {}) =>
+        sql(`SELECT * FROM eventos WHERE id > ? ${tipo ? "AND tipo = ?" : ""} ORDER BY id LIMIT ?`)
+            .all(Math.max(0, Math.trunc(Number(desde)) || 0), ...(tipo ? [String(tipo)] : []), Math.min(Math.max(Number(limite) || 200, 1), 1000))
+            .map(f => ({ ...f, datos: leerJson(f.datos, {}) }));
+
+    /** Borra los eventos viejos (el flujo es para lo que está pasando, no para el historial). */
+    const limpiarEventos = (antes = Date.now() - 7 * DIA_MS) => sql("DELETE FROM eventos WHERE hora < ?").run(antes).changes;
+
+    /**
+     * Una página de una lista, con el cursor del contrato (§5): `?despues=<cursor>` y `siguiente` en la respuesta. El cursor es
+     * `{ fecha, id }` y la consulta va por `fecha DESC, id DESC`, así que una página nunca repite ni se salta filas aunque entren
+     * correos nuevos mientras tanto (un OFFSET sí).
+     */
+    const listarPagina = ({ n = 50, despues = null, ...o } = {}) => {
+        const { where, params } = condicion(o);
+        const limite = Math.min(Math.max(Number(n) || 50, 1), 200);
+        const condiciones = [where];
+        const valores = [...params];
+        if (despues && Number.isFinite(Number(despues.fecha)) && despues.id) {
+            condiciones.push("(fecha < ? OR (fecha = ? AND id < ?))");
+            valores.push(Number(despues.fecha), Number(despues.fecha), String(despues.id));
+        }
+        const filas = sql(
+            `SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE ${condiciones.join(" AND ")} ORDER BY fecha DESC, id DESC LIMIT ?`
+        ).all(...valores, limite + 1).map(leerMensaje);
+        const hayMas = filas.length > limite;
+        const correos = filas.slice(0, limite);
+        const ultimo = correos.at(-1);
+        return { correos, siguiente: hayMas && ultimo ? { fecha: ultimo.fecha, id: ultimo.id } : null };
+    };
+
+    // --- idempotencia (contrato, §5) ----------------------------------------------------------------------------------
+
+    /**
+     * La respuesta que ya se dio para una `Idempotency-Key` de este sujeto, o `null`. Se guarda el cuerpo y el código HTTP: repetir
+     * la clave devuelve exactamente lo mismo y no repite el efecto.
+     */
+    const idempotencia = ({ clave, sujeto, ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000 }) => {
+        const f = sql("SELECT * FROM idempotencia WHERE clave = ? AND sujeto = ?").get(String(clave), String(sujeto));
+        if (!f) return null;
+        if (ahora - f.creada > vigenciaMs) {
+            sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ?").run(String(clave), String(sujeto));
+            return null;
+        }
+        return { codigo: f.codigo, respuesta: leerJson(f.respuesta, null), creada: f.creada };
+    };
+
+    /** Apunta la respuesta de una clave para que repetirla no repita el efecto. Limpia de paso las que ya caducaron. */
+    const guardarIdempotencia = ({ clave, sujeto, codigo = 200, respuesta = null, creada = Date.now() }) => {
+        sql("DELETE FROM idempotencia WHERE creada < ?").run(creada - 24 * 60 * 60_000);
+        sql(
+            "INSERT INTO idempotencia (clave, sujeto, creada, respuesta, codigo) VALUES (?, ?, ?, ?, ?)\n             ON CONFLICT(clave, sujeto) DO UPDATE SET respuesta = excluded.respuesta, codigo = excluded.codigo"
+        ).run(String(clave), String(sujeto), creada, JSON.stringify(respuesta ?? null), Number(codigo) || 200);
+        return true;
+    };
+
+    // --- envíos con retención y comprobación --------------------------------------------------------------------------
+
+    const guardarEnvio = e => {
+        const ahora = Date.now();
+        sql(
+            `INSERT INTO envios (id, cuenta, id_c, version, message_id, estado, retiene_hasta, creado, actualizado, intentos, error, comprobado, datos)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET estado = excluded.estado, retiene_hasta = excluded.retiene_hasta, id_c = excluded.id_c,
+                 actualizado = excluded.actualizado, intentos = excluded.intentos, error = excluded.error,
+                 comprobado = excluded.comprobado, datos = excluded.datos`
+        ).run(
+            String(e.id), String(e.cuenta), e.id_c ?? null, e.version ?? null, e.message_id ?? null, String(e.estado ?? "retenido"),
+            Number(e.retiene_hasta ?? 0), e.creado ?? ahora, ahora, Number(e.intentos ?? 0), e.error ?? null,
+            e.comprobado ? 1 : 0, JSON.stringify(e.datos ?? {})
+        );
+        return envio(e.id);
+    };
+
+    const envio = id => {
+        const f = sql("SELECT * FROM envios WHERE id = ?").get(String(id ?? ""));
+        return f ? { ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) } : null;
+    };
+
+    const enviosDe = ({ estado = null, cuenta = null, limite = 50 } = {}) =>
+        sql(
+            `SELECT * FROM envios WHERE 1 ${estado ? "AND estado = ?" : ""} ${cuenta ? "AND cuenta = ?" : ""} ORDER BY creado DESC LIMIT ?`
+        ).all(...[...(estado ? [estado] : []), ...(cuenta ? [cuenta] : []), Math.min(Number(limite) || 50, 200)])
+            .map(f => ({ ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) }));
+
+    /** Los envíos que ya toca mandar (o comprobar): los retenidos a los que se les acabó la espera y los dudosos. */
+    const enviosQueTocan = (ahora = Date.now(), limite = 20) =>
+        sql("SELECT * FROM envios WHERE estado IN ('retenido', 'dudoso') AND retiene_hasta <= ? ORDER BY retiene_hasta LIMIT ?")
+            .all(ahora, limite).map(f => ({ ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) }));
+
+    /** La carpeta de los mensajes retenidos: al lado de la base, 0600. */
+    const dirEnvios = () => ruta.replace(/\.db$/, "") + "-envios";
+
+    /** Guarda el mensaje compuesto de un envío retenido (los bytes exactos, con su Cco) para mandarlo cuando toque. */
+    const guardarMimeEnvio = (id, fuente) => {
+        mkdirSync(dirEnvios(), { recursive: true, mode: 0o700 });
+        if (!/^[0-9a-f]{4,32}$/.test(String(id))) throw new Error(`id de envío con mala forma: ${id}`);
+        writeFileSync(`${dirEnvios()}/${id}.mime`, fuente, { mode: 0o600 });
+        return `${dirEnvios()}/${id}.mime`;
+    };
+
+    const leerMimeEnvio = id => {
+        if (!/^[0-9a-f]{4,32}$/.test(String(id))) return null;
+        try {
+            return readFileSync(`${dirEnvios()}/${id}.mime`);
+        } catch {
+            return null;
+        }
+    };
+
+    const borrarMimeEnvio = id => {
+        if (!/^[0-9a-f]{4,32}$/.test(String(id))) return false;
+        try {
+            unlinkSync(`${dirEnvios()}/${id}.mime`);
+            return true;
+        } catch {
+            return false;
+        }
+    };
+
+    // --- borradores con versiones --------------------------------------------------------------------------------------
+
+    /** La ficha de un borrador (`{ version, estado }`), o `null` si no se ha visto nunca. */
+    const borrador = idC => {
+        const f = sql("SELECT * FROM borradores WHERE id_c = ?").get(String(idC ?? ""));
+        return f ?? null;
+    };
+
+    /** Apunta una versión nueva de un borrador y deja las anteriores para saber qué pasó. */
+    const guardarBorradorVersion = ({ idC, version, cuenta, id = null, estado = "borrador", asunto = "", dato = {} }) => {
+        sql(
+            `INSERT INTO borradores (id_c, cuenta, version, estado, id, actualizado) VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id_c) DO UPDATE SET version = excluded.version, estado = excluded.estado, id = excluded.id, actualizado = excluded.actualizado`
+        ).run(String(idC), String(cuenta), Number(version), String(estado), id, Date.now());
+        sql(
+            "INSERT INTO borradores_versiones (id_c, version, creada, asunto, dato) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id_c, version) DO UPDATE SET dato = excluded.dato"
+        ).run(String(idC), Number(version), Date.now(), asunto ?? null, JSON.stringify(dato ?? {}));
+        return borrador(idC);
+    };
+
+    /** Marca qué pasó con un borrador (`enviado`, `borrado`): guardar después con la versión vieja avisa. */
+    const marcarBorrador = (idC, estado) => {
+        sql("UPDATE borradores SET estado = ?, actualizado = ? WHERE id_c = ?").run(String(estado), Date.now(), String(idC));
+        return borrador(idC);
+    };
+
+    // --- estado ------------------------------------------------------------------------------------------------------
+
+    /** Lo que el servicio apunta entre arranques (el `historyId` de Gmail, la última pasada, la ventana inicial…). */
+    const estado = (clave, porDefecto = null) => {
+        const f = sql("SELECT valor FROM estado WHERE clave = ?").get(clave);
+        return f ? leerJson(f.valor, porDefecto) : porDefecto;
+    };
+    const ponerEstado = (clave, valor) => sql("INSERT INTO estado (clave, valor) VALUES (?, ?) ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor").run(clave, JSON.stringify(valor ?? null));
+
+    // --- lo de arriba, tal cual --------------------------------------------------------------------------------------
+
+    const leerMensaje = f => ({
+        ...f,
+        referencias: leerJson(f.referencias, null),
+        para: leerJson(f.para, null),
+        cc: leerJson(f.cc, null),
+        cco: leerJson(f.cco, null),
+        adjuntos: leerJson(f.adjuntos, []),
+        carpetas: leerJson(f.carpetas, []),
+        destacado: !!f.destacado,
+        leido: !!f.leido,
+        con_adjuntos: !!f.con_adjuntos,
+        en_bandeja: !!f.en_bandeja,
+        en_enviados: !!f.en_enviados,
+        en_borradores: !!f.en_borradores,
+        en_papelera: !!f.en_papelera,
+        en_spam: !!f.en_spam,
+        cuerpo_ok: !!f.cuerpo_ok
+    });
+
+    const cerrar = () => {
+        for (const s of preparado.values()) {
+            try {
+                s.finalize?.();
+            } catch {
+                /* da igual al cerrar */
+            }
+        }
+        preparado.clear();
+        oyentes.clear();
+        try {
+            db.close();
+        } catch {
+            /* ya estaba */
+        }
+    };
+
+    /** Ruega al fichero que suelte lo del WAL (para las copias de seguridad y las pruebas). */
+    const compactar = () => db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+
+    return {
+        db, ruta, hayFts: fts,
+        cuentas, guardarCuenta, borrarCuenta,
+        carpetas, guardarCarpeta, borrarCarpeta, rutaDeUso,
+        guardarMensaje, mensaje, mensajePorC, internoDe, actualizarMensaje, borrarMensaje, hilo, enHilo, listar, listarPagina, contar,
+        sinCuerpo, idsDeCarpeta, porRutaUid,
+        guardarContenido, leerContenido, dirAdjuntos,
+        reglas, guardarRegla, borrarRegla,
+        encolar, pendientes, cerrarCola, reintentarCola, colaPendiente, colaSinConfirmar, colaSinConfirmarFilas, descartarSinConfirmar,
+        idempotencia, guardarIdempotencia,
+        guardarEnvio, envio, enviosDe, enviosQueTocan, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
+        borrador, guardarBorradorVersion, marcarBorrador,
+        anotarEvento, escuchar, eventos, limpiarEventos,
+        estado, ponerEstado,
+        enTransaccion, cerrar, compactar
+    };
+}
+
+// --- detalles de la fila ---------------------------------------------------------------------------------------------
+
+/** Los valores por defecto de un mensaje al insertarlo (los que no vengan). */
+const DEFAULTS = {
+    hilo: null, message_id: null, referencias: null, en_respuesta: null, asunto: "", de_nombre: null, de_correo: null,
+    para: null, cc: null, cco: null, fecha: Date.now(), extracto: "", leido: 1, destacado: 0, con_adjuntos: 0, tamano: null,
+    cuerpo_texto: null, cuerpo_html: null, adjuntos: "[]", carpetas: "[]", ruta: null, uid: null, gid: null,
+    en_bandeja: 0, en_enviados: 0, en_borradores: 0, en_papelera: 0, en_spam: 0, cuerpo_ok: 0, actualizado: Date.now(),
+    id_c: null, version: 0
+};
+
+/** El objeto de valores de un mensaje, ya ordenado por CAMPOS (lo que la sentencia de INSERT espera). */
+function DB_VALORES(m) {
+    const o = {};
+    for (const c of CAMPOS) o[c] = c in m ? m[c] : (DEFAULTS[c] ?? null);
+    if (!o.hilo) o.hilo = o.message_id ?? o.id;
+    return o;
+}
+
+const leerJson = (texto, porDefecto) => {
+    if (texto === null || texto === undefined) return porDefecto;
+    try {
+        return JSON.parse(texto);
+    } catch {
+        return porDefecto;
+    }
+};
+
+/** Una lista de valores de un argumento de la API (acepta un valor suelto o una lista). */
+export function lista(l) {
+    if (Array.isArray(l)) return l.filter(x => x !== undefined && x !== null && x !== "");
+    if (l === undefined || l === null || l === "") return [];
+    return [l];
+}
+
+/** Un id aleatorio en hex (reglas y fichas internas). */
+export function randomHex(bytes) {
+    return randomBytes(bytes).toString("hex");
+}

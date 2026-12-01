@@ -1,0 +1,1732 @@
+// El motor del correo: una sola puerta para leer y escribir, la misma para la puerta, las apps y los agentes.
+//
+// - **Las acciones son las del prototipo**: `buscar`, `leer`, `hilo`, `adjunto`, `enviar`, `responder`, `mover`, `carpetas`, `reglas`…
+//   con sus mismos nombres, argumentos y resultados (las apps de Apple y los agentes ya están programados contra esa lista), más
+//   los IDs `c_` del contrato (§6) en todo lo que sale. Ver `docs/API.md`.
+// - **Escribir es primero en el proveedor y después en la copia**: `mover`, `marcar`, `etiquetar`, `enviar` hablan con Gmail o con
+//   IMAP/SMTP, y solo si eso sale bien se toca la copia local. Si el proveedor no responde (un 5xx, un corte), la orden queda en la
+//   `cola` del almacén y se reintenta sola: nada se pierde si el servidor se cae, y la ventana recibe «pendiente» en vez de un
+//   error que le haga creer que no se hizo.
+// - **Leer nunca espera al proveedor**: los cuerpos y los adjuntos se bajan al pedirlos si no están en la copia, y se quedan.
+// - **Reglas**: los filtros de servidor, iguales para todas las cuentas, se aplican al correo nuevo de Recibidos al sincronizar (y a mano
+//   con `aplicar_regla`). `alLlegarCorreo` es el enganche para lo que vendrá después (webhooks, análisis con la memoria, el aviso de
+//   ntfy): aquí solo se aplican las reglas.
+// - **Modo solo lectura** (`soloLectura`, `ATENEA_CORREO_SOLO_LECTURA=1`): la lista `SOLO_LEER` es lo único que pasa. Todo lo demás
+//   contesta «el servidor está en modo solo lectura» y no llega ni al proveedor ni a la copia; la cola de escrituras no corre,
+//   `leer` con `marcar_leido` se rechaza (no marca nada) y las reglas no se aplican al correo nuevo. Es una opción de
+//   configuración, para una instalación que solo quiere mirar el correo.
+//   Sincronizar y leer siguen igual, y no marcan nada: todo lo que baja un cuerpo va con `BODY.PEEK` y los buzones se abren con
+//   `EXAMINE`. Falla cerrado: una acción nueva que no esté en `SOLO_LEER` no pasa hasta que se decida que es de lectura.
+//
+// Sin dependencias.
+
+import { AsyncLocalStorage } from "node:async_hooks";
+
+import { interpretarConsulta, lista, USOS_MOVER, corto, idGmail, randomHex } from "./almacen.mjs";
+import { partirDe } from "./sincronizador.mjs";
+import { citaDe, idDeCorreo, normalizarMessageId } from "./ids.mjs";
+// Quién decide si una petición pide marcar como leído: la misma función para el permiso y para marcar de verdad.
+import { pideMarcarLeido } from "./permisos.mjs";
+
+/**
+ * El mensaje sin su cabecera `Bcc:` (Cco), para lo que sale a la red. El resto de bytes no se toca: se trabaja en latin1 para que
+ * un adjunto binario siga siendo el mismo byte a byte.
+ */
+export function sinCco(fuente) {
+    const texto = fuente.toString("latin1");
+    const corte = texto.indexOf("\r\n\r\n");
+    if (corte === -1) return fuente;
+    const lineas = texto.slice(0, corte).split("\r\n");
+    const limpias = [];
+    let saltando = false;
+    for (const linea of lineas) {
+        if (/^bcc:/i.test(linea)) {
+            saltando = true;
+            continue;
+        }
+        if (saltando && /^[ \t]/.test(linea)) continue;
+        saltando = false;
+        limpias.push(linea);
+    }
+    return Buffer.from(limpias.join("\r\n") + texto.slice(corte), "latin1");
+}
+
+/** El tope de un adjunto que se puede pedir por la API (el mismo que admite la CLI). */
+const MAX_ADJUNTO = 10 * 1024 * 1024;
+/** Lo que se reintenta una escritura antes de rendirse y contarlo. */
+const MAX_INTENTOS = 12;
+
+/**
+ * Las acciones que no cambian NADA fuera de la copia local: las únicas que pasan con el modo solo lectura. Es una lista blanca y
+ * no una negra a propósito: si mañana se añade una acción y nadie la apunta aquí, el prototipo la rechaza en vez de dejar que
+ * escriba en los buzones del dueño. `guardar_adjunto` no está porque escribe en sus archivos (aunque no en el correo), y `al_dia`
+ * tampoco: fuerza trabajo contra el proveedor, y el modo es para mirar.
+ */
+export const SOLO_LEER = new Set([
+    "cuentas", "buscar", "correos", "leer", "hilo", "adjunto", "carpetas", "borradores", "leer_borrador", "preparar", "reglas",
+    "sin_confirmar", "salud", "envios", "resolver", "usos"
+]);
+
+/**
+ * Un error de la API. `codigo` es el número de siempre (1 lo demás, 2 de uso, 3 de permiso o modo solo lectura) y con él se elige
+ * el estado HTTP del contrato (§5); `opciones` deja fijar a mano el estado y el código corto cuando el error tiene nombre propio
+ * (un 409 de versión de borrador, un 404 de correo que no está…).
+ */
+export class FalloApi extends Error {
+    constructor(mensaje, codigo = 1, opciones = {}) {
+        super(mensaje);
+        this.name = "FalloApi";
+        this.codigo = codigo;
+        // El estado HTTP, siempre: el que se pida o el que toca por el código (3 es de permiso o de modo solo lectura).
+        this.http = opciones.http ?? (codigo === 3 ? 403 : 400);
+        if (opciones.codigoTexto) this.codigoTexto = opciones.codigoTexto;
+        if (opciones.detalle) this.detalle = opciones.detalle;
+    }
+}
+
+const esObjeto = v => !!v && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * El nombre de un adjunto, limpio: sin ruta, sin caracteres de control y sin los puntos del principio (lo dicta quien manda el
+ * correo, así que puede traer `../../etc/passwd` o un `\r\n`). Es lo que devuelve `guardar_adjunto`, para que cada ventana no
+ * tenga que acordarse de limpiarlo.
+ */
+export function nombreSeguro(nombre) {
+    const texto = String(nombre ?? "")
+        .replace(/\\/g, "/")
+        .split("/")
+        .pop()
+        ?.replace(/[\u0000-\u001f\u007f]/g, "")
+        .replace(/^\.+/, "")
+        .trim();
+    return texto || "adjunto";
+}
+
+/** Una carpeta relativa para los archivos del dueño: sin `..`, sin rutas absolutas y sin caracteres raros. */
+export function carpetaSegura(carpeta, porDefecto = "Correo/Adjuntos") {
+    const partes = String(carpeta ?? "")
+        .replace(/\\/g, "/")
+        .split("/")
+        .map(x => x.replace(/[\u0000-\u001f\u007f]/g, "").trim())
+        .filter(x => x && x !== "." && x !== "..");
+    return partes.length ? partes.join("/") : porDefecto;
+}
+
+/** Una cabecera de direcciones como lista de textos: `[{nombre, correo}]`, `["a@x"]`, «Ana <a@x>, b@y» o su JSON. */
+export function direccionesDe(valor) {
+    // `{ name, address }` es lo que dan Gmail e IMAP y lo que se guarda; `{ nombre, correo }`, lo que da `mime`.
+    const uno = v => {
+        if (typeof v === "string") return v;
+        const address = v?.address ?? v?.correo ?? null;
+        if (!address) return null;
+        const nombre = v?.name ?? v?.nombre ?? "";
+        return nombre ? `${nombre} <${address}>` : address;
+    };
+    let lista = valor;
+    if (typeof lista === "string") {
+        const t = lista.trim();
+        if (t.startsWith("[")) {
+            try {
+                lista = JSON.parse(t);
+            } catch {
+                lista = [t];
+            }
+        } else lista = t ? t.split(/,\s*(?![^<]*>)/) : [];
+    }
+    return (Array.isArray(lista) ? lista : lista ? [lista] : []).map(uno).filter(Boolean);
+}
+
+/** Lo obligatorio de cada acción, para contestar «falta X» en vez de un error de dentro. */
+const OBLIGATORIO = {
+    leer: [],
+    hilo: ["id"],
+    adjunto: ["id", "indice"],
+    guardar_adjunto: ["id", "indice"],
+    enviar: ["para", "asunto"],
+    responder: ["id"],
+    reenviar: ["id", "para"],
+    mover: ["ids", "destino"],
+    etiquetar: ["ids", "carpeta"],
+    marcar: ["ids"],
+    borrar_carpeta: ["carpeta"],
+    crear_carpeta: ["nombre"],
+    renombrar_carpeta: ["carpeta", "nombre"],
+    leer_borrador: ["id"],
+    enviar_borrador: ["id"],
+    borrar_borrador: ["id"],
+    editar_regla: ["id"],
+    borrar_regla: ["id"],
+    aplicar_regla: ["id"]
+};
+
+/**
+ * Crea el motor. `sincronizador` es opcional: con él, `al_dia` fuerza una pasada; sin él (pruebas), las acciones de escritura
+ * funcionan igual y solo falta ese atajo.
+ *
+ * `soloLectura` (el prototipo de servidor arranca así) cierra todas las escrituras: ver `SOLO_LEER`.
+ */
+export function crearMotor({
+    almacen, conectores, sincronizador = null, motor = null, log = () => {}, ahora = () => Date.now(), soloLectura = false,
+    // Los segundos que se retiene un envío antes de mandarlo de verdad (se puede deshacer), y lo que se usa para comprobar con el
+    // proveedor si un envío dudoso llegó a salir (buscar en Enviados por su `Message-ID`).
+    retencionMs = 0, memoria = null
+} = {}) {
+    if (!almacen) throw new Error("crearMotor: falta el almacén");
+    if (!conectores) throw new Error("crearMotor: faltan los conectores");
+    let mimeDelServicio = null;
+    const mime = async () => (mimeDelServicio ??= await import("./mime.mjs"));
+
+    // --- el modo solo lectura ----------------------------------------------------------------------------------------
+
+    /** El error único del modo solo lectura: el mismo para el socket, la API y cualquier clave. */
+    const noSePuedeEscribir = accion => new FalloApi(
+        `el servidor del correo está en modo solo lectura: no se puede «${accion}» (buscar, leer, hilo, adjuntos y carpetas sí)`,
+        3
+    );
+
+    /** Lo que no es escribir pero tampoco es leer: forzar una pasada de sincronización contra el proveedor. */
+    const noSeFuerzaLaSincronizacion = () => new FalloApi(
+        "el servidor del correo está en modo solo lectura: aquí no se fuerza una sincronización (ni «al_dia» ni «buscar --servidor»); va a su ritmo, y lo que hay en la copia ya se puede leer",
+        3
+    );
+
+    /** `true` si esta petición tendría que escribir en el proveedor o fuera. Se llama antes de tocar nada. */
+    const prohibido = (accion, argumentos) => {
+        if (!soloLectura) return false;
+        if (!SOLO_LEER.has(accion)) return true;
+        // `leer` con `marcar_leido` es una escritura escondida: la decide la misma función que el permiso, así que no hay forma
+        // de pedirla que se cuele. No se ignora en silencio: el que lo pide se entera.
+        return accion === "leer" && pideMarcarLeido(argumentos);
+    };
+
+    // --- utilidades --------------------------------------------------------------------------------------------------
+
+    /** La cuenta por id, dirección, remitente o nombre corto («gmail», «trabajo»…), como la CLI. */
+    const cuentaDe = referencia => {
+        const cuentas = almacen.cuentas();
+        if (!referencia) return null;
+        const r = String(referencia).trim().toLowerCase();
+        return cuentas.find(c => c.id === r)
+            ?? cuentas.find(c => String(c.correo).toLowerCase() === r)
+            ?? cuentas.find(c => (c.remitentes ?? []).some(x => String(x.address ?? x).toLowerCase() === r))
+            ?? cuentas.find(c => String(c.nombre ?? "").toLowerCase() === r)
+            ?? null;
+    };
+
+    /** Las cuentas a las que se refiere un argumento `cuenta` (una, varias con comas, o todas). */
+    const cuentasDe = referencia => {
+        if (!referencia) return almacen.cuentas();
+        const nombres = String(referencia).split(",").map(x => x.trim()).filter(Boolean);
+        const salida = [];
+        for (const n of nombres) {
+            const c = cuentaDe(n);
+            if (!c) throw new FalloApi(`no hay la cuenta «${n}». Mira «correo cuentas»`, 2);
+            if (!salida.includes(c)) salida.push(c);
+        }
+        return salida;
+    };
+
+    const cuentaDeId = id => {
+        const c = String(id ?? "").split(".")[0];
+        return almacen.cuentas().find(x => x.id === c) ?? null;
+    };
+
+    /** La cuenta de un mensaje de la copia (o `null`). */
+    const cuentaDeMensaje = fila => almacen.cuentas().find(c => c.id === fila.cuenta) ?? null;
+
+    /** Un mensaje de la copia por id, o un error que diga qué hacer. */
+    const exigirMensaje = id => {
+        const m = almacen.mensaje(id);
+        if (!m) throw new FalloApi(`no hay el correo ${id} en la copia. Búscalo con «correo buscar» (o el id es de una cuenta que aún no se ha sincronizado)`, 1);
+        return m;
+    };
+
+    /** La fecha de un argumento ISO (o el número en milisegundos). */
+    const fecha = v => {
+        if (Number.isFinite(v)) return v;
+        const t = v ? Date.parse(String(v)) : NaN;
+        return Number.isFinite(t) ? t : undefined;
+    };
+
+    /** La carpeta de la copia a la que va un destino («archivo», «papelera», una carpeta o etiqueta). */
+    const destinoDe = (cuenta, destino) => String(destino ?? "").trim();
+
+    /** Una cuenta con su cliente de Gmail o su conexión IMAP; el que lo abre lo cierra (`abrir`). */
+    async function abrir(cuenta) {
+        if (cuenta.tipo === "gmail") return { gmail: conectores.gmail(cuenta), cerrar: async () => {} };
+        const imap = await conectores.imap(cuenta);
+        return { imap, cerrar: () => imap.cerrar() };
+    }
+
+    // --- escrituras en el proveedor -----------------------------------------------------------------------------------
+
+    /**
+     * Hace una escritura en el proveedor. Si falla por algo que puede pasar (red, 5xx, un corte), la deja en la cola y devuelve
+     * `{ pendiente: true }`; si falla por algo que no va a mejorar (un 400, un mensaje que ya no está), lanza el error.
+     */
+    /**
+     * Los fallos de red en los que el proveedor no llegó a ver nada: reintentar es seguro. En los demás, con un envío, pudo
+     * aceptarlo antes de que se perdiera la respuesta.
+     */
+    const seguroQueNoSalio = e => e?.antesDeDatos === true || e?.ambiguo === false
+        || ["ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH"].includes(e?.code);
+
+    /**
+     * Si la orden que se está ejecutando viene de la cola. Va por contexto asíncrono y no por una bandera del módulo: mientras
+     * una pasada de la cola está metiendo una orden (hasta un minuto), un envío del usuario tiene que seguir apuntándose.
+     */
+    const colaEnCurso = new AsyncLocalStorage();
+
+    /**
+     * Hace una escritura en el proveedor. Si falla por algo que puede pasar (red, 5xx, un corte), la deja en la cola y devuelve
+     * `{ pendiente: true }`; si falla por algo que no va a mejorar (un 400, un mensaje que ya no está), lanza el error.
+     *
+     * `puedeHaberSalido`: la orden no se puede repetir a ciegas (mandar un correo). Si el fallo no dice claramente que no salió,
+     * se apunta **sin confirmar** y no se reintenta sola: más vale un correo sin mandar que dos iguales en el buzón de nadie.
+     */
+    async function escribir(cuenta, accion, argumentos, hacer, { puedeHaberSalido = false } = {}) {
+        // El segundo cerrojo del modo solo lectura: `llamar` ya no deja llegar aquí, y lo que se cuele por dentro (las reglas del
+        // correo nuevo) se para también. Aquí no hay cola: no se apunta nada para después.
+        if (soloLectura) throw noSePuedeEscribir(accion);
+        try {
+            return await hacer();
+        } catch (e) {
+            const temporal = e?.temporal === true || ["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EAI_AGAIN"].includes(e?.code);
+            if (!temporal) throw e;
+            if (colaEnCurso.getStore()) throw e;
+            const sinConfirmar = puedeHaberSalido && !seguroQueNoSalio(e);
+            const id = almacen.encolar({ cuenta: cuenta.id, accion, argumentos, error: e.message, sinConfirmar });
+            log(sinConfirmar ? "envío sin confirmar: el proveedor pudo aceptarlo" : "escritura en cola: el proveedor no responde", {
+                cuenta: cuenta.id, accion, cola: id, error: e.message
+            });
+            return { pendiente: true, ...(sinConfirmar ? { sin_confirmar: true } : {}), cola: Number(id), motivo: e.message };
+        }
+    }
+
+    /** Una cuenta IMAP: en qué carpeta está el mensaje, para poder escribir en ella. */
+    const carpetaDe = (fila, cuenta) => fila.ruta ?? almacen.rutaDeUso(cuenta.id, "entrada") ?? "INBOX";
+
+    /** Los UID de los mensajes de una lista que van por IMAP, agrupados por carpeta. */
+    function porCarpetaYCuenta(ids) {
+        const grupos = new Map();
+        for (const id of ids) {
+            const fila = almacen.mensaje(id);
+            if (!fila) throw new FalloApi(`no hay el correo ${id} en la copia`, 1);
+            const cuenta = cuentaDeMensaje(fila);
+            if (!cuenta) throw new FalloApi(`no hay la cuenta del correo ${id}`, 1);
+            const clave = `${cuenta.id}\u0000${fila.ruta ?? ""}`;
+            const g = grupos.get(clave) ?? { cuenta, ruta: fila.ruta ?? null, filas: [] };
+            g.filas.push(fila);
+            grupos.set(clave, g);
+        }
+        return [...grupos.values()];
+    }
+
+    // --- acciones de lectura ------------------------------------------------------------------------------------------
+
+    /** Lo que la CLI enseña en `correo cuentas`. */
+    function cuentas() {
+        const salud = sincronizador?.salud?.() ?? {};
+        return almacen.cuentas().map(c => ({
+            id: c.id,
+            correo: c.correo,
+            tipo: c.tipo,
+            estado: salud[c.id]?.error ? "error" : (salud[c.id]?.ultimo ? "al día" : "sin sincronizar"),
+            ...(salud[c.id]?.error ? { error: salud[c.id].error } : {}),
+            remitentes: (c.remitentes ?? []).map(r => (r.name ? `${r.name} <${r.address}>` : r.address)),
+            carpetas: almacen.carpetas(c.id).map(f => (f.uso ? `${f.ruta} (${f.uso})` : f.ruta))
+        }));
+    }
+
+    /**
+     * Un mensaje en la forma que devuelven `buscar` y `borradores`: **el id es el `c_` del contrato** (§6) y el `id_c` lo repite
+     * (para quien lo busque por su nombre). El id interno (el que sabe volver al proveedor) no sale de aquí.
+     */
+    function filaParaAgente(f) {
+        const cuenta = cuentaDeMensaje(f);
+        const id = f.id_c ?? f.id;
+        return {
+            id,
+            id_c: id,
+            cuenta: cuenta?.correo ?? f.cuenta,
+            fecha: new Date(f.fecha).toISOString(),
+            de: f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo,
+            para: direccionesDe(f.para).join(", "),
+            cc: f.cc ? direccionesDe(f.cc).join(", ") : undefined,
+            asunto: f.asunto,
+            extracto: f.extracto,
+            leido: f.leido,
+            ...(f.destacado ? { destacado: true } : {}),
+            ...(f.con_adjuntos ? { adjuntos: f.adjuntos?.map(a => ({ indice: a.indice, nombre: a.nombre, tipo: a.tipo, tamano: a.tamano })) } : {}),
+            carpetas: f.carpetas
+        };
+    }
+
+    /** Los nombres con los que se pide una carpeta, como en main: «Recibidos», «Enviados», «Papelera»… */
+    const CARPETAS_DE_SIEMPRE = {
+        recibidos: "entrada", entrada: "entrada", inbox: "entrada",
+        enviados: "enviados", sent: "enviados", borradores: "borradores", drafts: "borradores",
+        papelera: "papelera", trash: "papelera", spam: "spam",
+        archivo: "archivo", archivados: "archivo", destacados: "destacados", todos: "todos"
+    };
+
+    /** `--carpeta <nombre>`: vale el nombre de la carpeta, su ruta (la etiqueta) o uno de los de siempre. */
+    function carpetaPedida(cuenta, nombre) {
+        const t = String(nombre ?? "").trim();
+        if (!t) return "";
+        const uso = CARPETAS_DE_SIEMPRE[t.toLowerCase()];
+        if (uso) return almacen.rutaDeUso(cuenta.id, uso) ?? uso;
+        const f = almacen.carpetas(cuenta.id).find(x => x.ruta === t || String(x.nombre ?? "").toLowerCase() === t.toLowerCase());
+        return f ? f.ruta : t;
+    }
+
+    /** `buscar`: la copia local, con la sintaxis de Gmail, y el total exacto si se pide. */
+    async function buscar(a = {}) {
+        const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
+        if (a.cuenta && !cuentas.length) throw new FalloApi(`no hay la cuenta «${a.cuenta}»`, 2);
+        // `--servidor` fuerza una pasada contra el proveedor: en solo lectura no se hace, y no solo porque la lista blanca lo
+        // rechace antes de llegar aquí, sino también por dentro (el cerrojo no depende de quién llame).
+        if (a.servidor && !soloLectura) await sincronizador?.alDia?.(cuentas.length === 1 ? cuentas[0].id : null).catch(() => {});
+        const limite = Math.min(Math.max(Number(a.limite ?? 20), 1), 500);
+        const extra = {
+            de: a.de, para: a.para, asunto: a.asunto, adjuntos: a.adjuntos ? true : undefined,
+            destacado: a.destacados ? true : undefined, desde: fecha(a.desde), hasta: fecha(a.hasta),
+            leido: a.no_leidos ? false : undefined
+        };
+        const salida = [];
+        let total = 0;
+        for (const c of cuentas) {
+            const comun = { q: a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "", extra };
+            total += almacen.contar({ ...comun, cuenta: c.id });
+            // Hasta `limite` de CADA cuenta, y se mezcla después. Antes solo se pedían los huecos que quedaban, así que si la
+            // primera cuenta llenaba el límite las demás se consultaban con 0 y su correo más nuevo no salía nunca (auditoría
+            // del 2026-11-30, punto 4). Cada cuenta pone sus `limite` más nuevos y el corte se hace al mezclar: no se puede
+            // perder lo que va por delante.
+            salida.push(...almacen.listar({ ...comun, cuenta: c.id, n: limite }));
+        }
+        // El mismo orden que la SQL (`fecha DESC, id DESC`): el id desempata, para que dos mezclas den lo mismo.
+        salida.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+        const correos = salida.slice(0, limite).map(filaParaAgente);
+        if (a.detalle_adjuntos) for (const c of correos) if (c.adjuntos) c.lista_adjuntos = c.adjuntos;
+        if (!a.con_total) return correos;
+        return { total, mostrando: correos.length, correos };
+    }
+
+    /**
+     * `correos`: la lista de la copia, paginada como manda el contrato (§5): `?limite=` (50 por defecto, 200 como mucho) y
+     * `?despues=<cursor>`, con `siguiente` en la respuesta si hay más. El cursor lo pone y lo lee la API.
+     */
+    function correos(a = {}) {
+        const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
+        if (a.cuenta && !cuentas.length) throw new FalloApi(`no hay la cuenta «${a.cuenta}»`, 2);
+        const limite = Math.min(Math.max(Number(a.limite ?? 50), 1), 200);
+        const correos = [];
+        let siguiente = null;
+        for (const c of cuentas) {
+            const pagina = almacen.listarPagina({
+                cuenta: c.id, n: limite, despues: a.despues ?? null,
+                q: a.q ?? a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "",
+                extra: { desde: fecha(a.desde), hasta: fecha(a.hasta), leido: a.no_leidos ? false : undefined }
+            });
+            correos.push(...pagina.correos);
+            if (pagina.siguiente) siguiente = pagina.siguiente;
+        }
+        correos.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+        return { correos: correos.slice(0, limite).map(filaParaAgente), siguiente };
+    }
+
+    /** `leer`: el correo entero, bajando el cuerpo si no está en la copia. */
+    async function leerUno(id, { marcarLeido = false } = {}) {
+        const f = exigirMensaje(id);
+        const f2 = await asegurarCuerpo(f);
+        const cuenta = cuentaDeMensaje(f2);
+        if (marcarLeido && !f2.leido) await marcar({ ids: [f2.id], leido: true }).catch(e => log("no pude marcar como leído", { id, error: e.message }));
+        return {
+            id: f2.id_c ?? f2.id,
+            id_c: f2.id_c ?? f2.id,
+            cuenta: cuenta?.correo ?? f2.cuenta,
+            fecha: new Date(f2.fecha).toISOString(),
+            de: f2.de_nombre ? `${f2.de_nombre} <${f2.de_correo}>` : f2.de_correo,
+            para: direccionesDe(f2.para).join(", "),
+            cc: f2.cc ? direccionesDe(f2.cc).join(", ") : undefined,
+            asunto: f2.asunto,
+            texto: String(f2.cuerpo_texto ?? "").slice(0, 60_000),
+            adjuntos: (f2.adjuntos ?? []).filter(x => !x.enLinea).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano })),
+            carpetas: f2.carpetas,
+            mensajes_en_hilo: almacen.enHilo(f2.hilo),
+            cita: citaDe({ id: f2.id_c ?? f2.id, fecha: f2.fecha, asunto: f2.asunto })
+        };
+    }
+
+    /** Se asegura de que el cuerpo de un mensaje está en la copia; si no, lo baja del proveedor y lo guarda. */
+    async function asegurarCuerpo(f) {
+        if (f.cuerpo_ok) return f;
+        const cuenta = cuentaDeMensaje(f);
+        if (!cuenta) return f;
+        const { analizar } = await mime();
+        try {
+            const abierto = await abrir(cuenta);
+            let fuente;
+            try {
+                if (abierto.gmail) fuente = await abierto.gmail.fuente(f.gid);
+                else {
+                    if (f.ruta) await abierto.imap.abrir(f.ruta, { escritura: false });
+                    fuente = await abierto.imap.fuente(f.uid);
+                }
+            } finally {
+                await abierto.cerrar();
+            }
+            if (!fuente?.length) return f;
+            const analizado = analizar(fuente);
+            const adjuntos = (analizado.adjuntos ?? []).map(x => ({
+                indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano,
+                ...(x.incrustado ? { enLinea: true } : {}), ...(x.contenidoId ? { contenidoId: x.contenidoId } : {})
+            }));
+            const texto = analizado.texto ?? "";
+            almacen.actualizarMensaje(f.id, {
+                cuerpo_texto: texto, cuerpo_html: analizado.html ?? null, adjuntos: JSON.stringify(adjuntos),
+                extracto: texto.replace(/\s+/g, " ").trim().slice(0, 220), cuerpo_ok: 1,
+                con_adjuntos: adjuntos.some(x => !x.enLinea) ? 1 : 0
+            });
+            return almacen.mensaje(f.id) ?? f;
+        } catch (e) {
+            log("no pude bajar el cuerpo de un correo", { id: f.id, error: e.message });
+            return f;
+        }
+    }
+
+    /** `leer`: uno o varios (hasta 20), cada uno con su error si falla. */
+    async function leer(a = {}) {
+        const ids = a.ids?.length ? lista(a.ids) : a.id ? [a.id] : [];
+        if (!ids.length) throw new FalloApi("falta id (o ids)", 2);
+        // La MISMA función que decide los permisos: si dice que no hay que marcar, no se marca, venga la forma que venga.
+        const marcarLeido = pideMarcarLeido(a);
+        const salida = [];
+        for (const id of ids.slice(0, 20)) {
+            try {
+                salida.push(await leerUno(id, { marcarLeido }));
+            } catch (e) {
+                salida.push({ id, error: String(e.message || e) });
+            }
+        }
+        return a.ids?.length || ids.length > 1 ? salida : salida[0];
+    }
+
+    /** `hilo`: la conversación entera, del más viejo al más nuevo. */
+    async function hilo(a = {}) {
+        if (!a.id) throw new FalloApi("falta id", 2);
+        const f = exigirMensaje(a.id);
+        // `almacen.hilo` da las filas enteras (con `gid`, `ruta`, `uid` y `cuerpo_ok`): las de lista no valen para bajar cuerpos,
+        // y con ellas se pedía `/messages/undefined` en un hilo de Gmail (revisión del PR #82, punto 4).
+        const mensajes = almacen.hilo(f.hilo).slice(-25);
+        const salida = [];
+        for (const m of mensajes) {
+            const conCuerpo = m.cuerpo_ok ? m : await asegurarCuerpo(m);
+            const cuenta = cuentaDeMensaje(conCuerpo);
+            salida.push({
+                id: conCuerpo.id_c ?? conCuerpo.id,
+                id_c: conCuerpo.id_c ?? conCuerpo.id,
+                cuenta: cuenta?.correo ?? conCuerpo.cuenta,
+                fecha: new Date(conCuerpo.fecha).toISOString(),
+                de: conCuerpo.de_nombre ? `${conCuerpo.de_nombre} <${conCuerpo.de_correo}>` : conCuerpo.de_correo,
+                para: direccionesDe(conCuerpo.para),
+                asunto: conCuerpo.asunto,
+                texto: String(conCuerpo.cuerpo_texto ?? conCuerpo.extracto ?? "").slice(0, 20_000)
+            });
+        }
+        return salida;
+    }
+
+    /** Los bytes de un adjunto: de la copia si está, y si no, del proveedor (y se queda). */
+    async function contenidoAdjunto(f, indice) {
+        const cuenta = cuentaDeMensaje(f);
+        if (!cuenta) throw new FalloApi(`no hay la cuenta del correo ${f.id}`, 1);
+        const conCuerpo = await asegurarCuerpo(f);
+        const ficha = (conCuerpo.adjuntos ?? []).filter(x => !x.enLinea)[Number(indice)];
+        if (!ficha) throw new FalloApi(`el correo ${f.id} no tiene un adjunto ${indice}`, 2);
+        if (ficha.cache) {
+            const guardado = almacen.leerContenido(ficha.cache);
+            if (guardado) return { ficha, contenido: guardado };
+        }
+        const abierto = await abrir(cuenta);
+        try {
+            let contenido;
+            if (abierto.gmail) {
+                if (!ficha.adjuntoId) throw new FalloApi(`Gmail no da el adjunto «${ficha.nombre}» por separado; vuelve a leer el correo`, 1);
+                contenido = await abierto.gmail.adjunto(f.gid, ficha.adjuntoId);
+            } else {
+                // En IMAP el adjunto se saca del mensaje entero: se guarda el mensaje en la copia y se corta la parte.
+                if (f.ruta) await abierto.imap.abrir(f.ruta, { escritura: false });
+                const fuente = await abierto.imap.fuente(f.uid);
+                const { analizar } = await mime();
+                const analizado = analizar(fuente);
+                const el = (analizado.adjuntos ?? []).filter(x => !x.incrustado)[Number(indice)];
+                if (!el) throw new FalloApi(`el correo ${f.id} no tiene un adjunto ${indice}`, 2);
+                contenido = el.contenido;
+            }
+            if (contenido.length > MAX_ADJUNTO) throw new FalloApi(`el adjunto ocupa ${contenido.length} bytes; el máximo por aquí es ${MAX_ADJUNTO}`, 1);
+            const ruta = almacen.guardarContenido(contenido);
+            const adjuntos = (conCuerpo.adjuntos ?? []).map(x => (x.indice === ficha.indice && !x.enLinea ? { ...x, cache: ruta.split("/").pop() } : x));
+            almacen.actualizarMensaje(f.id, { adjuntos: JSON.stringify(adjuntos) });
+            return { ficha, contenido };
+        } finally {
+            await abierto.cerrar();
+        }
+    }
+
+    /** `adjunto`: un adjunto por la API (texto o base64), como hoy. */
+    async function adjunto(a = {}) {
+        const f = exigirMensaje(a.id);
+        const { ficha, contenido } = await contenidoAdjunto(f, a.indice);
+        if (/^text\/|json|xml|csv|calendar/.test(ficha.tipo)) return { nombre: ficha.nombre, tipo: ficha.tipo, texto: contenido.toString("utf8") };
+        return { nombre: ficha.nombre, tipo: ficha.tipo, tamano: contenido.length, base64: contenido.toString("base64") };
+    }
+
+    /**
+     * `guardar_adjunto`: deja el adjunto en los archivos del dueño. El servidor del correo **no escribe** en los archivos: devuelve
+     * los bytes y la ruta propuesta, y la ventana (la CLI, por su socket de archivos) los deja. Así el correo no necesita permiso
+     * sobre las notas ni sobre el disco de la casa.
+     */
+    async function guardarAdjunto(a = {}) {
+        const f = exigirMensaje(a.id);
+        const { ficha, contenido } = await contenidoAdjunto(f, a.indice);
+        return {
+            nombre: nombreSeguro(a.nombre ?? ficha.nombre),
+            tipo: ficha.tipo,
+            tamano: contenido.length,
+            base64: contenido.toString("base64"),
+            carpeta: carpetaSegura(a.carpeta),
+            para: "archivos"
+        };
+    }
+
+    // --- escrituras --------------------------------------------------------------------------------------------------
+
+    /** `marcar`: leído/no leído y destacado. Primero el proveedor; si no responde, a la cola. */
+    async function marcar(a = {}) {
+        const ids = lista(a.ids);
+        if (!ids.length) throw new FalloApi("faltan ids", 2);
+        if (a.leido === undefined && a.destacado === undefined) throw new FalloApi("di qué marcar: leido o destacado", 2);
+        const hechos = [];
+        const errores = [];
+        const pendientes = [];
+        for (const grupo of porCarpetaYCuenta(ids)) {
+            for (const f of grupo.filas) {
+                try {
+                    const r = await escribir(grupo.cuenta, "marcar", { ids: [f.id], leido: a.leido, destacado: a.destacado }, async () => {
+                        const abierto = await abrir(grupo.cuenta);
+                        try {
+                            if (abierto.gmail) {
+                                const del = { addLabelIds: [], removeLabelIds: [] };
+                                if (a.leido === true) del.removeLabelIds.push("UNREAD");
+                                if (a.leido === false) del.addLabelIds.push("UNREAD");
+                                if (a.destacado === true) del.addLabelIds.push("STARRED");
+                                if (a.destacado === false) del.removeLabelIds.push("STARRED");
+                                await abierto.gmail.modificar(f.gid, del);
+                            } else {
+                                if (f.ruta) await abierto.imap.abrir(f.ruta);
+                                if (a.leido !== undefined) await abierto.imap.marcar([f.uid], ["\\Seen"], { poner: a.leido === true });
+                                if (a.destacado !== undefined) await abierto.imap.marcar([f.uid], ["\\Flagged"], { poner: a.destacado === true });
+                            }
+                        } finally {
+                            await abierto.cerrar();
+                        }
+                    });
+                    if (r?.pendiente) pendientes.push(f.id_c ?? f.id);
+                    else {
+                        const cambios = {};
+                        if (a.leido !== undefined) cambios.leido = !!a.leido;
+                        if (a.destacado !== undefined) cambios.destacado = !!a.destacado;
+                        const carpetas = (f.carpetas ?? []).filter(l => !(a.leido === true && l === "UNREAD") && !(a.leido === false && l === "UNREAD"));
+                        almacen.actualizarMensaje(f.id, { ...cambios, carpetas: JSON.stringify(a.leido === false ? [...new Set([...carpetas, "UNREAD"])] : carpetas) });
+                        hechos.push(f.id_c ?? f.id);
+                    }
+                } catch (e) {
+                    errores.push({ id: f.id_c ?? f.id, error: String(e.message || e) });
+                }
+            }
+        }
+        return { hechos, errores, ...(pendientes.length ? { pendientes } : {}) };
+    }
+
+    /** `mover`, `archivar`, `papelera` y `etiquetar`: una sola acción sobre ids de cualquier cuenta. */
+    async function accionAccion(ids, cuentaReferencia, { accion, destino, quitar = false } = {}) {
+        const hechos = [];
+        const errores = [];
+        const pendientes = [];
+        const filas = ids.map(id => exigirMensaje(id));
+        for (const f of filas) {
+            const cuenta = cuentaDeMensaje(f);
+            if (cuentaReferencia && cuenta?.id !== cuentaReferencia) continue;
+            try {
+                let movido = null;
+                const r = await escribir(cuenta, "accion", { ids: [f.id], accion, destino, quitar }, async () => {
+                    const abierto = await abrir(cuenta);
+                    try {
+                        if (abierto.gmail) {
+                            const del = { addLabelIds: [], removeLabelIds: [] };
+                            const etiqueta = destinoDe(cuenta, destino);
+                            if (accion === "archivar") del.removeLabelIds.push("INBOX");
+                            else if (accion === "papelera") del.addLabelIds.push("TRASH");
+                            else if (accion === "spam") del.addLabelIds.push("SPAM");
+                            else if (accion === "entrada") {
+                                del.addLabelIds.push("INBOX");
+                                del.removeLabelIds.push("TRASH", "SPAM");
+                            } else if (accion === "etiquetar") (quitar ? del.removeLabelIds : del.addLabelIds).push(await etiquetaDeGmail(abierto.gmail, etiqueta));
+                            else if (accion === "mover") del.addLabelIds.push(await etiquetaDeGmail(abierto.gmail, etiqueta));
+                            else throw new FalloApi(`Gmail no sabe «${accion}»`, 2);
+                            if (f.gid) await abierto.gmail.modificar(f.gid, del);
+                        } else {
+                            if (f.ruta) await abierto.imap.abrir(f.ruta);
+                            if (accion === "archivar") {
+                                const archivo = almacen.rutaDeUso(cuenta.id, "archivo");
+                                if (!archivo) throw new FalloApi(`la cuenta ${cuenta.correo} no tiene carpeta de Archivo; usa «correo mover --a <carpeta>»`, 2);
+                                movido = await abierto.imap.mover([f.uid], archivo);
+                                destino = archivo;
+                            } else if (accion === "papelera" || accion === "spam" || accion === "mover") {
+                                const ruta = accion === "mover" ? destinoDe(cuenta, destino) : almacen.rutaDeUso(cuenta.id, accion);
+                                if (!ruta) throw new FalloApi(`la cuenta ${cuenta.correo} no tiene carpeta de ${accion}`, 2);
+                                movido = await abierto.imap.mover([f.uid], ruta);
+                                destino = ruta;
+                            } else if (accion === "entrada") {
+                                const entrada = almacen.rutaDeUso(cuenta.id, "entrada") ?? "INBOX";
+                                movido = await abierto.imap.mover([f.uid], entrada);
+                                destino = entrada;
+                            } else if (accion === "etiquetar") {
+                                if (!abierto.imap.copiar) throw new FalloApi(`la cuenta ${cuenta.correo} no sabe etiquetar por IMAP: usa mover a la carpeta`, 2);
+                                if (quitar) await borrarDeCarpeta(abierto.imap, f, destino);
+                                else await abierto.imap.copiar([f.uid], destino);
+                            } else throw new FalloApi(`acción desconocida: ${accion}`, 2);
+                        }
+                    } finally {
+                        await abierto.cerrar();
+                    }
+                });
+                if (r?.pendiente) pendientes.push(f.id_c ?? f.id);
+                else {
+                    aplicarAccionLocal(f, cuenta, { accion, destino, quitar, movido });
+                    hechos.push(f.id_c ?? f.id);
+                }
+            } catch (e) {
+                errores.push({ id: f.id_c ?? f.id, error: String(e.message || e) });
+            }
+        }
+        return { hechos, errores, ...(pendientes.length ? { pendientes } : {}) };
+    }
+
+    /** Una etiqueta de Gmail por nombre (o su id si ya lo es), creándola si no existe. */
+    async function etiquetaDeGmail(gmail, nombre) {
+        const n = String(nombre ?? "").trim();
+        if (!n) throw new FalloApi("falta la carpeta o etiqueta", 2);
+        const deSistema = { entrada: "INBOX", recibidos: "INBOX", inbox: "INBOX", enviados: "SENT", sent: "SENT", borradores: "DRAFT", spam: "SPAM", papelera: "TRASH", trash: "TRASH", destacados: "STARRED" };
+        if (deSistema[n.toLowerCase()]) return deSistema[n.toLowerCase()];
+        const etiquetas = await gmail.etiquetas();
+        const encontrada = etiquetas.find(l => l.id === n) ?? etiquetas.find(l => l.name.toLowerCase() === n.toLowerCase());
+        if (encontrada) return encontrada.id;
+        const creada = await gmail.crearEtiqueta(n);
+        return creada.id;
+    }
+
+    /** Quita un mensaje de una carpeta IMAP (la etiqueta, en Gmail): se copia a la papelera… o se borra de la carpeta. */
+    async function borrarDeCarpeta(imap, f, destino) {
+        if (!imap.copiar) throw new FalloApi("este servidor IMAP no sabe quitar de una carpeta", 2);
+        if (String(destino).toLowerCase() === String(f.ruta ?? "").toLowerCase()) {
+            const papelera = almacen.rutaDeUso(almacen.mensaje(f.id).cuenta, "papelera");
+            if (papelera) await imap.mover([f.uid], papelera);
+            return;
+        }
+        throw new FalloApi(`para quitar «${destino}» de un correo IMAP, muévelo a otra carpeta`, 2);
+    }
+
+    /** El cambio en la copia local de una acción que ya ha ido bien en el proveedor. */
+    function aplicarAccionLocal(f, cuenta, { accion, destino, quitar, movido }) {
+        const carpetas = new Set(f.carpetas ?? []);
+        if (accion === "archivar") {
+            carpetas.delete("INBOX");
+            const archivo = almacen.rutaDeUso(cuenta.id, "archivo");
+            if (archivo) carpetas.add(archivo);
+        } else if (accion === "papelera") {
+            carpetas.add(almacen.rutaDeUso(cuenta.id, "papelera") ?? "TRASH");
+        } else if (accion === "spam") {
+            carpetas.add(almacen.rutaDeUso(cuenta.id, "spam") ?? "SPAM");
+        } else if (accion === "entrada") {
+            carpetas.add(almacen.rutaDeUso(cuenta.id, "entrada") ?? "INBOX");
+        } else if (accion === "mover" || accion === "etiquetar") {
+            if (quitar) carpetas.delete(destino);
+            else if (accion === "mover") {
+                // En Gmail mover es añadir una etiqueta (el correo sigue en Recibidos); en IMAP es cambiar de carpeta.
+                if (cuenta.tipo !== "gmail") carpetas.clear();
+                carpetas.add(destino);
+            } else carpetas.add(destino);
+        }
+        const cambios = { carpetas: JSON.stringify([...carpetas]) };
+        // El `COPYUID` dice en qué UID ha quedado: sin esto la fila sigue apuntando a la carpeta de antes.
+        const i = Array.isArray(movido?.origen) ? movido.origen.indexOf(f.uid) : -1;
+        const nuevoUid = movido?.destino?.[i >= 0 ? i : 0];
+        if (accion !== "etiquetar" && Number.isFinite(nuevoUid)) {
+            cambios.ruta = destino;
+            cambios.uid = nuevoUid;
+        }
+        almacen.actualizarMensaje(f.id, cambios);
+    }
+
+    /** `mover` (y `archivar`, `papelera`, que son el mismo con otro destino). */
+    async function mover(a = {}) {
+        const ids = lista(a.ids);
+        const destino = String(a.destino ?? "").trim();
+        if (!ids.length || !destino) throw new FalloApi("faltan ids o destino", 2);
+        const uso = USOS_MOVER[destino.toLowerCase()];
+        if (uso) return accionAccion(ids, a.cuenta, { accion: uso });
+        return accionAccion(ids, a.cuenta, { accion: "mover", destino });
+    }
+
+    /** `etiquetar`: añade (o quita) una carpeta o etiqueta. */
+    async function etiquetar(a = {}) {
+        const ids = lista(a.ids);
+        if (!ids.length || !a.carpeta) throw new FalloApi("faltan ids o carpeta", 2);
+        return accionAccion(ids, a.cuenta, { accion: "etiquetar", destino: a.carpeta, quitar: !!a.quitar });
+    }
+
+    /** Las carpetas de una cuenta (o de todas), con sus no leídos. */
+    function carpetas(a = {}) {
+        const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
+        return cuentas.map(c => ({
+            cuenta: c.correo,
+            carpetas: almacen.carpetas(c.id).map(f => ({
+                ruta: f.ruta, nombre: f.nombre, ...(f.uso ? { uso: f.uso } : {}), ...(f.no_leidos ? { no_leidos: f.no_leidos } : {})
+            }))
+        }));
+    }
+
+    /**
+     * Las tres acciones de carpetas pasan por `escribir()`: son escrituras en el proveedor (`CREATE`, `RENAME`, `DELETE` y los
+     * `POST`/`PATCH`/`DELETE` de las etiquetas de Gmail), así que el segundo cerrojo del modo solo lectura también las cubre. Antes
+     * no lo hacían: llamadas por dentro mandaban escrituras con el modo encendido (comprobación del prototipo, §2).
+     */
+    async function crearCarpeta(a = {}) {
+        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        if (!cuenta) throw new FalloApi("no hay cuentas", 1);
+        const nombre = String(a.nombre ?? "").trim();
+        if (!nombre) throw new FalloApi("falta el nombre de la carpeta", 2);
+        const r = await escribir(cuenta, "crear_carpeta", { nombre }, async () => {
+            const abierto = await abrir(cuenta);
+            try {
+                if (abierto.gmail) {
+                    await abierto.gmail.crearEtiqueta(nombre);
+                    almacen.guardarCarpeta(cuenta.id, { ruta: nombre, nombre, uso: null, separador: "/" });
+                } else {
+                    const separador = almacen.carpetas(cuenta.id).find(f => f.separador)?.separador ?? "/";
+                    await abierto.imap.crearCarpeta?.(nombre);
+                    almacen.guardarCarpeta(cuenta.id, { ruta: nombre, nombre, uso: null, separador });
+                }
+            } finally {
+                await abierto.cerrar();
+            }
+        });
+        if (r?.pendiente) return { hechos: [], errores: [], pendientes: [`${cuenta.correo}/${nombre}`] };
+        return { hechos: [`${cuenta.correo}/${nombre}`], errores: [] };
+    }
+
+    async function renombrarCarpeta(a = {}) {
+        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const ruta = String(a.carpeta ?? "").trim();
+        const nombre = String(a.nombre ?? "").trim();
+        if (!ruta || !nombre) throw new FalloApi("faltan la carpeta y el nombre nuevo", 2);
+        const r = await escribir(cuenta, "renombrar_carpeta", { carpeta: ruta, nombre }, async () => {
+            const abierto = await abrir(cuenta);
+            try {
+                if (abierto.gmail) await abierto.gmail.renombrarEtiqueta(ruta, nombre);
+                else await abierto.imap.renombrarCarpeta?.(ruta, nombre);
+            } finally {
+                await abierto.cerrar();
+            }
+        });
+        if (r?.pendiente) return { hechos: [], errores: [], pendientes: [`${ruta} → ${nombre}`] };
+        almacen.borrarCarpeta(cuenta.id, ruta);
+        almacen.guardarCarpeta(cuenta.id, { ruta: nombre, nombre });
+        return { hechos: [`${ruta} → ${nombre}`], errores: [] };
+    }
+
+    async function borrarCarpeta(a = {}) {
+        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const ruta = String(a.carpeta ?? "").trim();
+        if (!ruta) throw new FalloApi("falta la carpeta", 2);
+        const r = await escribir(cuenta, "borrar_carpeta", { carpeta: ruta }, async () => {
+            const abierto = await abrir(cuenta);
+            try {
+                if (abierto.gmail) await abierto.gmail.borrarEtiqueta(ruta);
+                else await abierto.imap.borrarCarpeta?.(ruta);
+            } finally {
+                await abierto.cerrar();
+            }
+        });
+        if (r?.pendiente) return { hechos: [], errores: [], pendientes: [ruta] };
+        almacen.borrarCarpeta(cuenta.id, ruta);
+        return { hechos: [ruta], errores: [] };
+    }
+
+    // --- enviar y borradores -----------------------------------------------------------------------------------------
+
+    /** Las direcciones a las que se puede enviar desde una cuenta (sus remitentes), y la elegida. */
+    function remitenteDe(cuenta, pedido) {
+        const lista = (cuenta.remitentes ?? []).length ? cuenta.remitentes : [{ name: "", address: cuenta.correo }];
+        const normal = lista.map(r => (typeof r === "string" ? partirDe(r) : { nombre: r.name ?? null, correo: r.address ?? r.correo }));
+        if (!pedido) return normal[0];
+        const r = normal.find(x => String(x.correo).toLowerCase() === String(pedido).toLowerCase());
+        if (!r) throw new FalloApi(`no se puede enviar como ${pedido} desde ${cuenta.correo}. Remitentes: ${normal.map(x => x.correo).join(", ")}`, 2);
+        return r;
+    }
+
+    /** Los adjuntos que llegan por la API ({ nombre, tipo, base64 }) a lo que espera el compositor de MIME. */
+    const adjuntosDe = lista => (lista ?? []).map(a => ({
+        nombre: a.nombre ?? "adjunto", tipo: a.tipo ?? "application/octet-stream",
+        contenido: Buffer.from(a.base64 ?? a.bytes ?? "", "base64")
+    }));
+
+    /** Compone el mensaje (MIME) con el permiso de la cuenta. */
+    async function componer(cuenta, { de, para, cc, cco, asunto, texto, html, adjuntos, enRespuestaA, referencias, messageId }) {
+        const { construir } = await mime();
+        const remitente = typeof de === "object" ? de : remitenteDe(cuenta, de);
+        return construir({
+            de: { nombre: remitente.nombre, correo: remitente.correo },
+            para: (para ?? []).map(x => (typeof x === "string" ? partirDe(x) : x)),
+            cc: (cc ?? []).map(x => (typeof x === "string" ? partirDe(x) : x)),
+            cco: (cco ?? []).map(x => (typeof x === "string" ? partirDe(x) : x)),
+            asunto: asunto ?? "", texto: texto ?? "", html,
+            adjuntos: adjuntosDe(adjuntos),
+            enRespuestaA, referencias, messageId
+        });
+    }
+
+    /** El `Message-ID` de un envío: se genera aquí para poder buscarlo después en Enviados si el envío se queda dudoso. */
+    const messageIdDe = (de, pedido) => {
+        const normal = normalizarMessageId(pedido);
+        return normal ? `<${normal}>` : `<${randomHex(12)}@${String(de).split("@")[1] || "localhost"}>`;
+    };
+
+    /**
+     * El envío de verdad: por la API de Gmail o por SMTP (y, en IMAP, se guarda la copia en Enviados, que un IMAP no hace solo).
+     *
+     * - **A Gmail se le manda con la Cco puesta**: es él quien reparte a los destinatarios ocultos, así que quitarle el `Bcc:` hacía
+     *   que la copia oculta no llegara a nadie (auditoría del 2026-11-30, punto 8). Al SMTP sí se le quita (nadie la ve); la copia
+     *   que se guarda en Enviados la conserva, que está en el buzón de la persona y no en el de los destinatarios.
+     * - **Un rechazo parcial no pierde nada**: si el servidor acepta el mensaje y rechaza a algún destinatario, se guarda la copia
+     *   en Enviados y se dice quién no lo recibió; antes se lanzaba el error después de enviar y **sin** guardar la copia (punto
+     *   11).
+     */
+    async function enviarPorProveedor(cuenta, { fuente, de, para, hilo }) {
+        if (cuenta.tipo === "gmail") {
+            const r = await conectores.gmail(cuenta).enviarMime(fuente, hilo);
+            return { proveedorId: r?.id ?? null, rechazados: [] };
+        }
+        const smtp = await conectores.smtp(cuenta);
+        let rechazados = [];
+        try {
+            const r = await smtp.enviar({ de, para, fuente: sinCco(fuente) });
+            rechazados = (r?.rechazados ?? []).map(x => x?.correo ?? x).filter(Boolean);
+        } finally {
+            await smtp.cerrar?.();
+        }
+        // La copia en Enviados, con la Cco, como hace cualquier cliente con un IMAP que no la guarda solo (`copia` en la cuenta).
+        const enviados = almacen.rutaDeUso(cuenta.id, "enviados");
+        if (enviados && cuenta.config?.copia !== false) {
+            const imap = await conectores.imap(cuenta);
+            try {
+                await imap.anadir(enviados, fuente, ["\\Seen"]);
+            } catch (e) {
+                log("no pude guardar el enviado en Enviados", { cuenta: cuenta.id, error: e.message });
+            } finally {
+                await imap.cerrar();
+            }
+        }
+        return { proveedorId: null, rechazados };
+    }
+
+    /** La retención de un envío, en milisegundos: lo que pida la petición (0 a 300 s) o, si no, lo que diga la configuración. */
+    const retencionDe = a => {
+        const pedido = a.retener_segundos ?? a.retenir_segundos;
+        if (pedido !== undefined && pedido !== null && pedido !== "") {
+            const segundos = Number(pedido);
+            if (!Number.isFinite(segundos) || segundos < 0) throw new FalloApi("retener_segundos tiene que ser un número de segundos", 2);
+            return Math.min(segundos, 300) * 1000;
+        }
+        return Math.max(0, Number(retencionMs) || 0);
+    };
+
+    /** Los destinatarios de un envío, como `{ nombre, correo }` (lo que espera el compositor y lo que se guarda). */
+    const destinatariosDe = a => [...lista(a.para), ...lista(a.cc), ...lista(a.cco)].map(partirDe).filter(d => d.correo);
+
+    /** `mime.mjs` ya cargado para lo que tiene que ser síncrono (indexar un enviado no puede esperar a un `import`). */
+    let mimeListo = null;
+    const mimeSincrono = () => mimeListo;
+    mime().then(m => {
+        mimeListo = m;
+    }).catch(() => {});
+
+    /**
+     * Indexa en la copia el mensaje que acaba de salir, para poder leerlo y buscarlo sin esperar a la pasada siguiente. Se adopta
+     * sola: cuando el proveedor lo devuelva con su id de dentro, `guardarMensaje` se queda con una sola fila (mismo `c_`).
+     */
+    function indexarEnviado(cuenta, { idC, messageId, fuente, destinatarios }) {
+        try {
+            const analizar = mimeSincrono()?.analizar;
+            if (!analizar) return;
+            const enviados = almacen.rutaDeUso(cuenta.id, "enviados");
+            const analizado = analizar(fuente);
+            almacen.guardarMensaje({
+                id: `${cuenta.id}.e.${idC.slice(2)}`, cuenta: cuenta.id, hilo: analizado.messageId ?? messageId,
+                message_id: messageId, asunto: analizado.asunto ?? "", de_nombre: analizado.de?.nombre ?? null,
+                de_correo: analizado.de?.correo ?? cuenta.correo, para: analizado.para ?? destinatarios, cc: analizado.cc ?? [],
+                fecha: analizado.fecha ? analizado.fecha.getTime() : ahora(), cuerpo_texto: analizado.texto ?? "",
+                cuerpo_html: analizado.html ?? null, cuerpo_ok: 1,
+                adjuntos: JSON.stringify((analizado.adjuntos ?? []).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano }))),
+                carpetas: JSON.stringify(enviados ? [enviados] : []), usos: ["enviados"], leido: true,
+                id_c: idC, referencias: analizado.referencias ?? [], en_respuesta: analizado.enRespuestaA ?? null
+            });
+        } catch (e) {
+            log("no pude dejar el enviado en la copia local (llegará con la próxima pasada)", { cuenta: cuenta.id, error: e.message });
+        }
+    }
+
+    /**
+     * Busca en Enviados, en el proveedor, un mensaje por su `Message-ID`. Es lo que decide si un envío dudoso salió de verdad, en
+     * vez de dejarlo «sin confirmar» para siempre (decisión del encargo).
+     *
+     * Devuelve `true` si está, `false` si no, y `null` si no se pudo comprobar (el proveedor no contesta): entonces el envío se
+     * queda dudoso y se vuelve a mirar, nunca se reenvía a ciegas.
+     */
+    async function buscarEnEnviadosPorMessageId(cuenta, messageId) {
+        const id = normalizarMessageId(messageId);
+        if (!id) return null;
+        try {
+            if (cuenta.tipo === "gmail") {
+                const r = await conectores.gmail(cuenta).buscar({ q: `rfc822msgid:${id}`, maxResults: 5 });
+                return (r?.messages ?? []).length > 0;
+            }
+            const enviados = almacen.rutaDeUso(cuenta.id, "enviados");
+            if (!enviados) return null;
+            const imap = await conectores.imap(cuenta);
+            try {
+                await imap.abrir(enviados, { escritura: false });
+                const uids = await imap.buscar({ criterio: `HEADER Message-ID "<${id}>"` });
+                return uids.length > 0;
+            } finally {
+                await imap.cerrar();
+            }
+        } catch (e) {
+            log("no pude comprobar con el proveedor si un envío salió", { cuenta: cuenta.id, error: e.message });
+            return null;
+        }
+    }
+
+    /**
+     * Manda un envío que ya estaba retenido (o comprueba uno dudoso). Nada de reintentos a ciegas: si el proveedor no dice
+     * claramente que no lo aceptó, el envío pasa a **dudoso** y se comprueba buscándolo en Enviados por su `Message-ID`.
+     */
+    async function mandarDeVerdad(envio) {
+        const cuenta = almacen.cuentas().find(c => c.id === envio.cuenta) ?? null;
+        if (!cuenta) {
+            almacen.guardarEnvio({ ...envio, estado: "fallido", error: "no hay esa cuenta" });
+            return { estado: "fallido", error: "no hay esa cuenta" };
+        }
+        // Un envío dudoso no se manda: se comprueba primero (si está en Enviados, salió; si no, se puede mandar sin duplicar).
+        let actual = envio;
+        if (actual.estado === "dudoso") {
+            const esta = await buscarEnEnviadosPorMessageId(cuenta, actual.message_id);
+            if (esta === true) {
+                almacen.guardarEnvio({ ...actual, estado: "enviado", error: null, comprobado: true });
+                almacen.borrarMimeEnvio(actual.id);
+                log("un envío dudoso sí había salido: se da por enviado", { cuenta: cuenta.id, envio: actual.id });
+                return { estado: "enviado", comprobado: true };
+            }
+            if (esta === null) {
+                // No se pudo comprobar: se vuelve a mirar en un minuto, sin mandar nada.
+                almacen.guardarEnvio({ ...actual, estado: "dudoso", retiene_hasta: ahora() + 60_000, intentos: (actual.intentos ?? 0) + 1 });
+                return { estado: "dudoso" };
+            }
+            log("un envío dudoso no había salido: se manda ahora", { cuenta: cuenta.id, envio: actual.id });
+            actual = { ...actual, estado: "retenido" };
+        }
+        const fuente = almacen.leerMimeEnvio(actual.id);
+        if (!fuente) {
+            almacen.guardarEnvio({ ...actual, estado: "fallido", error: "no está el mensaje retenido (¿se borró la carpeta de envíos?)" });
+            return { estado: "fallido", error: "no está el mensaje retenido" };
+        }
+        const datos = actual.datos ?? {};
+        // Se apunta «enviando» **antes** de hablar con el proveedor: si el proceso se muere aquí, queda dudoso y se comprueba.
+        almacen.guardarEnvio({ ...actual, estado: "enviando" });
+        try {
+            const r = await enviarPorProveedor(cuenta, {
+                fuente, de: datos.de ?? cuenta.correo, para: datos.para ?? [], hilo: datos.hilo ?? null
+            });
+            almacen.guardarEnvio({ ...actual, estado: "enviado", error: null });
+            almacen.borrarMimeEnvio(actual.id);
+            indexarEnviado(cuenta, { idC: actual.id_c, messageId: actual.message_id, fuente, destinatarios: datos.para ?? [] });
+            log("envío mandado", { cuenta: cuenta.id, envio: actual.id, ...(r.rechazados.length ? { rechazados: r.rechazados.length } : {}) });
+            return { estado: "enviado", rechazados: r.rechazados };
+        } catch (e) {
+            const noSalio = seguroQueNoSalio(e);
+            const intentos = (actual.intentos ?? 0) + 1;
+            if (noSalio && intentos < MAX_INTENTOS) {
+                // No salió y se puede reintentar: se queda retenido con espera creciente.
+                almacen.guardarEnvio({
+                    ...actual, estado: "retenido", error: String(e.message || e), intentos,
+                    retiene_hasta: ahora() + Math.min(2 ** intentos, 300) * 1000
+                });
+                log("un envío no salió; se reintenta", { cuenta: cuenta.id, envio: actual.id, intentos, error: e.message });
+                return { estado: "retenido", error: String(e.message || e) };
+            }
+            if (noSalio) {
+                almacen.guardarEnvio({ ...actual, estado: "fallido", error: String(e.message || e), intentos });
+                almacen.borrarMimeEnvio(actual.id);
+                return { estado: "fallido", error: String(e.message || e) };
+            }
+            // Pudo salir: **dudoso**, y la comprobación con el proveedor decide (aquí mismo y, si no, en la próxima vuelta).
+            almacen.guardarEnvio({
+                ...actual, estado: "dudoso", error: String(e.message || e), intentos, retiene_hasta: ahora() + 30_000
+            });
+            log("un envío quedó dudoso: se comprueba en Enviados por su Message-ID", {
+                cuenta: cuenta.id, envio: actual.id, error: e.message
+            });
+            const esta = await buscarEnEnviadosPorMessageId(cuenta, actual.message_id);
+            if (esta === true) {
+                almacen.guardarEnvio({ ...actual, estado: "enviado", error: null, comprobado: true, intentos });
+                almacen.borrarMimeEnvio(actual.id);
+                return { estado: "enviado", comprobado: true };
+            }
+            return { estado: "dudoso", error: String(e.message || e) };
+        }
+    }
+
+    /** `enviar`: manda un correo nuevo. Si la instalación retiene los envíos, se queda unos segundos y se puede deshacer. */
+    async function enviar(a = {}) {
+        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        if (!cuenta) throw new FalloApi("no hay cuentas de correo", 1);
+        const destinatarios = destinatariosDe(a);
+        if (!destinatarios.length) throw new FalloApi("falta a quién enviarlo", 2);
+        const { construir } = await mime();
+        const remitente = remitenteDe(cuenta, a.de);
+        const messageId = messageIdDe(remitente.correo, a.message_id);
+        const fuente = construir({
+            de: { nombre: remitente.nombre, correo: remitente.correo },
+            para: lista(a.para).map(partirDe), cc: lista(a.cc).map(partirDe), cco: lista(a.cco).map(partirDe),
+            asunto: a.asunto ?? "", texto: a.texto ?? "", html: a.html, adjuntos: adjuntosDe(a.adjuntos),
+            enRespuestaA: a.en_respuesta_a, referencias: a.referencias, messageId
+        });
+        const idC = idDeCorreo({ messageId });
+        const hilo = a.hilo ?? a.en_respuesta_a ?? null;
+        const retener = retencionDe(a);
+        const datos = { de: remitente.correo, para: destinatarios, hilo, asunto: String(a.asunto ?? "") };
+        const para = destinatarios.map(d => (d.nombre ? `${d.nombre} <${d.correo}>` : d.correo));
+        if (retener > 0) {
+            // Retenido: el mensaje compuesto (con su Cco) se guarda en un fichero y se manda cuando pase el plazo, o se deshace.
+            const id = randomHex(8);
+            almacen.guardarMimeEnvio(id, fuente);
+            const envio = almacen.guardarEnvio({
+                id, cuenta: cuenta.id, id_c: idC, message_id: messageId, estado: "retenido",
+                retiene_hasta: ahora() + retener, datos
+            });
+            log("envío retenido", { cuenta: cuenta.id, envio: id, retieneMs: retener });
+            return {
+                id: idC, id_c: idC, envio: id, estado: "retenido", de: remitente.correo, para,
+                retiene_hasta: new Date(envio.retiene_hasta).toISOString(),
+                deshacer: `/api/v1/correo/envios/${id}/deshacer`,
+                aviso: `se manda en ${Math.round(retener / 1000)} s; hasta entonces se puede deshacer`
+            };
+        }
+        const id = randomHex(8);
+        almacen.guardarMimeEnvio(id, fuente);
+        const envio = almacen.guardarEnvio({
+            id, cuenta: cuenta.id, id_c: idC, message_id: messageId, estado: "retenido", retiene_hasta: ahora(), datos
+        });
+        const r = await mandarDeVerdad(envio);
+        if (r.estado === "enviado") {
+            return {
+                id: idC, id_c: idC, envio: id, estado: "enviado", de: remitente.correo, para,
+                ...(r.rechazados?.length ? { rechazados: r.rechazados } : {}),
+                ...(r.comprobado ? { comprobado: true } : {})
+            };
+        }
+        if (r.estado === "retenido") {
+            throw new FalloApi(
+                `el servidor de ${cuenta.correo} no respondió y el envío se queda guardado: se reintenta solo (${r.error})`,
+                3, { http: 503, codigoTexto: "envio_en_espera" }
+            );
+        }
+        if (r.estado === "dudoso") {
+            return {
+                id: idC, id_c: idC, envio: id, estado: "dudoso", de: remitente.correo, para,
+                aviso: "el proveedor no confirmó: se comprueba en Enviados por su Message-ID antes de reintentar, no se manda dos veces"
+            };
+        }
+        throw new FalloApi(`no se pudo enviar: ${r.error ?? "el proveedor lo rechazó"}`, 1, { http: 502, codigoTexto: "envio_fallido" });
+    }
+
+    /** `deshacer_envio`: cancela un envío retenido (si ya salió, no se puede: se dice). */
+    function deshacerEnvio(a = {}) {
+        const id = String(a.id ?? a.envio ?? "").trim();
+        if (!id) throw new FalloApi("falta el id del envío retenido", 2);
+        const envio = almacen.envio(id);
+        if (!envio) throw new FalloApi(`no hay el envío ${id}`, 1, { http: 404, codigoTexto: "no_esta" });
+        if (envio.estado !== "retenido") {
+            throw new FalloApi(`ese envío ya no se puede deshacer (está ${envio.estado})`, 1, { http: 409, codigoTexto: "no_se_puede_deshacer" });
+        }
+        almacen.guardarEnvio({ ...envio, estado: "deshecho" });
+        almacen.borrarMimeEnvio(envio.id);
+        log("envío deshecho", { cuenta: envio.cuenta, envio: envio.id });
+        return { deshecho: true, envio: envio.id, id: envio.id_c, estado: "deshecho" };
+    }
+
+    /** `envios`: los envíos con su estado (retenido, enviado, dudoso, deshecho, fallido). */
+    const envios = (a = {}) => {
+        const filas = almacen.enviosDe({
+            estado: a.estado ?? null,
+            cuenta: a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null,
+            limite: a.limite ?? 50
+        });
+        return filas.map(f => ({
+            envio: f.id, id: f.id_c ?? null, estado: f.estado, cuenta: f.cuenta,
+            creado: new Date(f.creado).toISOString(),
+            ...(f.estado === "retenido" && f.retiene_hasta ? { retiene_hasta: new Date(f.retiene_hasta).toISOString() } : {}),
+            de: f.datos?.de ?? null, para: (f.datos?.para ?? []).map(d => (d.nombre ? `${d.nombre} <${d.correo}>` : d.correo)),
+            asunto: f.datos?.asunto ?? null, intentos: f.intentos, ...(f.error ? { error: f.error } : {})
+        }));
+    };
+
+    /** El reloj de los envíos: manda los que ya tocaban y comprueba los dudosos. Lo llama el servicio cada pocos segundos. */
+    async function procesarEnvios({ limite = 10 } = {}) {
+        if (soloLectura) return { mandados: 0, mirados: 0 };
+        const tocan = almacen.enviosQueTocan(ahora(), limite);
+        let mandados = 0;
+        for (const e of tocan) {
+            try {
+                const r = await mandarDeVerdad(e);
+                if (r.estado === "enviado") mandados += 1;
+            } catch (err) {
+                log("un envío retenido falló al mandarse", { envio: e.id, error: err.message });
+            }
+        }
+        return { mandados, mirados: tocan.length };
+    }
+
+    /**
+     * Guarda un borrador. **Con versiones**: si se edita uno que ya existe hay que decir su `version`, y una edición vieja no pisa
+     * una nueva; si mientras tanto se editó, se envió o se borró en otro sitio, se avisa en vez de machacarlo (decisión del
+     * encargo).
+     */
+    async function guardarBorrador(a = {}) {
+        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        if (!cuenta) throw new FalloApi("no hay cuentas de correo", 1);
+        const para = lista(a.para);
+        const remitente = remitenteDe(cuenta, a.de);
+        const existente = a.id ? exigirMensaje(a.id) : null;
+        let version = 1;
+        if (existente) {
+            const idC = existente.id_c ?? existente.id;
+            const ficha = almacen.borrador(idC);
+            const actual = ficha?.version ?? Number(existente.version ?? 0) ?? 0;
+            // Lo que pasó con este borrador mientras se editaba.
+            if (ficha?.estado === "enviado") {
+                throw new FalloApi("ese borrador ya se envió en otro sitio: no se guarda encima", 1, { http: 409, codigoTexto: "borrador_enviado", detalle: { version_actual: actual } });
+            }
+            if (ficha?.estado === "borrado") {
+                throw new FalloApi("ese borrador se borró en otro sitio: no se guarda encima", 1, { http: 409, codigoTexto: "borrador_borrado", detalle: { version_actual: actual } });
+            }
+            if (a.version === undefined || a.version === null) {
+                throw new FalloApi("para editar un borrador hace falta su «version» (la que devolvió al leerlo): así una edición vieja no pisa una nueva", 2, { http: 400, codigoTexto: "falta_version", detalle: { version_actual: actual } });
+            }
+            if (Number(a.version) !== Number(actual)) {
+                throw new FalloApi(`el borrador se editó en otro sitio (versión ${actual}; has mandado la ${a.version}): vuelve a leerlo antes de guardarlo`, 1, { http: 409, codigoTexto: "conflicto_de_version", detalle: { version_actual: actual } });
+            }
+            version = actual + 1;
+        }
+        const messageId = existente?.message_id ?? messageIdDe(remitente.correo, a.message_id);
+        const fuente = await componer(cuenta, {
+            de: remitente, para, cc: lista(a.cc), cco: lista(a.cco), asunto: a.asunto ?? "", texto: a.texto ?? "", html: a.html,
+            adjuntos: a.adjuntos, enRespuestaA: a.en_respuesta_a, referencias: a.referencias, messageId
+        });
+        const idC = existente?.id_c ?? idDeCorreo({ messageId });
+        let id = existente?.id ?? null;
+        if (cuenta.tipo === "gmail") {
+            const gmail = conectores.gmail(cuenta);
+            const r = existente?.gid
+                ? await gmail.actualizarBorrador(await borradorDeGmail(gmail, existente.gid), fuente, a.hilo)
+                : await gmail.guardarBorrador(fuente, a.hilo);
+            id = idGmail(cuenta.id, r?.message?.id ?? existente?.gid ?? "");
+        } else {
+            const imap = await conectores.imap(cuenta);
+            try {
+                const borradores = almacen.rutaDeUso(cuenta.id, "borradores");
+                if (!borradores) throw new FalloApi(`la cuenta ${cuenta.correo} no tiene carpeta de Borradores`, 2);
+                const uid = await imap.anadir(borradores, fuente, ["\\Draft", "\\Seen"]);
+                id = uid ? `${cuenta.id}.${corto(borradores)}.${uid}` : (id ?? `${cuenta.id}.${corto(borradores)}.0`);
+            } finally {
+                await imap.cerrar();
+            }
+        }
+        // La copia local, para poder leerlo y mandarlo sin esperar a la pasada siguiente.
+        const { analizar } = await mime();
+        const analizado = analizar(fuente);
+        almacen.guardarMensaje({
+            id, cuenta: cuenta.id, hilo: analizado.messageId ?? idC, message_id: messageId,
+            ruta: almacen.rutaDeUso(cuenta.id, "borradores"), uid: Number(String(id).split(".").pop()) || null,
+            asunto: analizado.asunto ?? "", de_nombre: analizado.de?.nombre ?? null, de_correo: analizado.de?.correo ?? remitente.correo,
+            para: analizado.para ?? [], cc: analizado.cc ?? [], cco: analizado.cco ?? [],
+            fecha: analizado.fecha ? analizado.fecha.getTime() : ahora(),
+            cuerpo_texto: analizado.texto ?? "", cuerpo_html: analizado.html ?? null, cuerpo_ok: 1,
+            adjuntos: JSON.stringify((analizado.adjuntos ?? []).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano }))),
+            carpetas: JSON.stringify([almacen.rutaDeUso(cuenta.id, "borradores")].filter(Boolean)), usos: ["borradores"], leido: true,
+            id_c: idC, version, referencias: analizado.referencias ?? [], en_respuesta: analizado.enRespuestaA ?? null
+        });
+        almacen.guardarBorradorVersion({
+            idC, version, cuenta: cuenta.id, id, estado: "borrador", asunto: analizado.asunto ?? "",
+            dato: { asunto: a.asunto ?? "", para, cc: lista(a.cc), cco: lista(a.cco) }
+        });
+        return { id: idC, id_c: idC, version, borrador: id, de: remitente.correo, para };
+    }
+
+    /** `leer_borrador`: el borrador entero, con la Cco (que no viaja en el mensaje pero sí en la copia) y su versión. */
+    async function leerBorrador(a = {}) {
+        const f = exigirMensaje(a.id);
+        const conCuerpo = await asegurarCuerpo(f);
+        const cuenta = cuentaDeMensaje(conCuerpo);
+        const idC = conCuerpo.id_c ?? conCuerpo.id;
+        return {
+            id: idC,
+            id_c: idC,
+            version: almacen.borrador(idC)?.version ?? Number(conCuerpo.version ?? 0),
+            cuenta: cuenta?.correo ?? conCuerpo.cuenta,
+            de: conCuerpo.de_nombre ? `${conCuerpo.de_nombre} <${conCuerpo.de_correo}>` : conCuerpo.de_correo,
+            para: direccionesDe(conCuerpo.para), cc: conCuerpo.cc ? direccionesDe(conCuerpo.cc) : undefined,
+            cco: conCuerpo.cco ? direccionesDe(conCuerpo.cco) : undefined,
+            asunto: conCuerpo.asunto,
+            texto: conCuerpo.cuerpo_texto ?? "",
+            adjuntos: (conCuerpo.adjuntos ?? []).filter(x => !x.enLinea).map(x => ({ nombre: x.nombre, tipo: x.tipo, tamano: x.tamano }))
+        };
+    }
+
+    /** En Gmail, el id del borrador (el que piden `drafts/*`) a partir del id de su mensaje. */
+    async function borradorDeGmail(gmail, gid) {
+        const { drafts = [] } = (await gmail.borradores({ limite: 100 })) ?? {};
+        const d = drafts.find(x => (x.message?.id ?? "") === gid);
+        if (!d) throw new FalloApi("Gmail ya no tiene ese borrador (¿se envió o se borró desde otro sitio?)", 1, { http: 409, codigoTexto: "borrador_ya_no_esta" });
+        return d.id;
+    }
+
+    /** `enviar_borrador`: mandar de verdad el borrador (y el borrador deja de existir en la carpeta). */
+    async function enviarBorrador(a = {}) {
+        const f = exigirMensaje(a.id);
+        const cuenta = cuentaDeMensaje(f);
+        const idC = f.id_c ?? f.id;
+        if (cuenta.tipo === "gmail") {
+            const gmail = conectores.gmail(cuenta);
+            const borrador = await borradorDeGmail(gmail, f.gid);
+            const r = await gmail.enviarBorrador(borrador);
+            almacen.actualizarMensaje(f.id, { carpetas: JSON.stringify((f.carpetas ?? []).filter(l => l !== "DRAFT" && l !== "Drafts").concat("SENT")) });
+            almacen.marcarBorrador(idC, "enviado");
+            return { id: r?.id ? (almacen.mensaje(idGmail(cuenta.id, r.id))?.id_c ?? idC) : idC, id_c: idC, estado: "enviado" };
+        }
+        throw new FalloApi("enviar un borrador por IMAP no está soportado todavía: mándalo con «enviar» (el borrador se queda donde está)", 2);
+    }
+
+    /** `borrar_borrador`: quita el borrador para siempre (y avisa si ya no estaba). */
+    async function borrarBorrador(a = {}) {
+        const f = exigirMensaje(a.id);
+        const cuenta = cuentaDeMensaje(f);
+        const idC = f.id_c ?? f.id;
+        if (cuenta.tipo === "gmail") {
+            const gmail = conectores.gmail(cuenta);
+            const borrador = await borradorDeGmail(gmail, f.gid);
+            await gmail.borrarBorrador(borrador);
+        } else {
+            const abierto = await abrir(cuenta);
+            try {
+                if (f.ruta) await abierto.imap.abrir(f.ruta);
+                await abierto.imap.borrar([f.uid]);
+                await abierto.imap.expurgar([f.uid]).catch(() => {});
+            } finally {
+                await abierto.cerrar();
+            }
+        }
+        almacen.borrarMensaje(f.id);
+        almacen.marcarBorrador(idC, "borrado");
+        return { hechos: [idC], errores: [] };
+    }
+
+    /**
+     * `preparar`: lo que hace falta para contestar o reenviar (a quién, con qué asunto, el original citado y el hilo), sacado de la
+     * copia. La ventana compone el texto; aquí no se envía nada.
+     */
+    async function preparar(a = {}) {
+        const f = await asegurarCuerpo(exigirMensaje(a.id));
+        const cuenta = cuentaDeMensaje(f);
+        const modo = a.modo === "reenviar" ? "reenviar" : "responder";
+        const propias = new Set([cuenta?.correo, ...(cuenta?.remitentes ?? []).map(r => r.address ?? r)].filter(Boolean).map(x => String(x).toLowerCase()));
+        const para = lista(f.para).filter(x => !propias.has(String(partirDe(x).correo).toLowerCase()));
+        const cc = lista(f.cc).filter(x => !propias.has(String(partirDe(x).correo).toLowerCase()));
+        const de = partirDe(f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo);
+        const fecha = new Date(f.fecha).toUTCString();
+        const citado = `${modo === "reenviar" ? "" : `El ${fecha}, ${de.nombre ?? de.correo} escribió:`}\n${String(f.cuerpo_texto ?? "").split("\n").map(l => `> ${l}`).join("\n")}`;
+        return {
+            modo,
+            para: modo === "reenviar" ? [] : (para.length ? para : (de.correo ? [de.correo] : [])),
+            cc: modo === "reenviar" ? [] : (a.a_todos ? cc : []),
+            asunto: modo === "reenviar" ? (String(f.asunto).toLowerCase().startsWith("rv:") ? f.asunto : `RV: ${f.asunto}`) : (String(f.asunto).toLowerCase().startsWith("re:") ? f.asunto : `RE: ${f.asunto}`),
+            citado,
+            enRespuestaA: f.message_id ?? null,
+            referencias: [...(f.referencias ?? []), f.message_id].filter(Boolean),
+            hilo: f.hilo,
+            deSugerido: de.correo,
+            adjuntos: (f.adjuntos ?? []).filter(x => !x.enLinea).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano }))
+        };
+    }
+
+    // --- reglas ------------------------------------------------------------------------------------------------------
+
+    /** Las reglas con la dirección de su cuenta (`cuenta_correo`, como las daba la API de antes, para las ventanas). */
+    const reglas = () => almacen.reglas().map(r => ({
+        ...r,
+        si: r.si ?? {},
+        hacer: r.hacer ?? {},
+        cuenta_correo: r.cuenta ? (cuentaDe(r.cuenta)?.correo ?? null) : null
+    }));
+
+    /** Limpia las condiciones y acciones de una regla (lo que no viene se queda como estaba). */
+    function limpiarRegla(datos, previa) {
+        const si = { ...(previa?.si ?? {}) };
+        const hacer = { ...(previa?.hacer ?? {}) };
+        for (const k of ["de", "para", "asunto", "texto"]) {
+            if (datos.si && k in datos.si) {
+                const v = String(datos.si[k] ?? "").trim();
+                if (v) si[k] = v;
+                else delete si[k];
+            }
+            if (k in datos) {
+                const v = String(datos[k] ?? "").trim();
+                if (v) si[k] = v;
+            }
+        }
+        if (datos.si?.con_adjuntos || datos.con_adjuntos) si.con_adjuntos = true;
+        if (datos.si?.sin_adjuntos || datos.sin_adjuntos) delete si.con_adjuntos;
+        for (const k of ["mover", "categoria"]) {
+            if (datos.hacer && k in datos.hacer) {
+                const v = String(datos.hacer[k] ?? "").trim();
+                if (v) hacer[k] = v;
+                else delete hacer[k];
+            }
+            if (k in datos) {
+                const v = String(datos[k] ?? "").trim();
+                if (v) hacer[k] = v;
+            }
+        }
+        for (const [k, campo] of [["leido", "leido"], ["destacado", "destacado"]]) {
+            if (datos.hacer && k in datos.hacer) hacer[campo] = !!datos.hacer[k];
+            if (datos[k] === true) hacer[campo] = true;
+            if (datos[k] === false) hacer[campo] = false;
+            if (datos[`no_${k}`] === true) hacer[campo] = false;
+        }
+        return { si, hacer };
+    }
+
+    function crearRegla(a = {}) {
+        const { si, hacer } = limpiarRegla(a, null);
+        if (!Object.keys(si).length) throw new FalloApi("una regla necesita al menos una condición (--de, --para, --asunto, --texto…)", 2);
+        if (!Object.keys(hacer).length) throw new FalloApi("una regla necesita al menos una acción (--mover, --leido, --destacar…)", 2);
+        return almacen.guardarRegla({ nombre: a.nombre ?? "Regla", cuenta: a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null, si, hacer, activa: !a.desactivar });
+    }
+
+    function editarRegla(a = {}) {
+        const previa = reglas().find(r => r.id === a.id);
+        if (!previa) throw new FalloApi(`no hay la regla ${a.id}`, 2);
+        const { si, hacer } = limpiarRegla(a, previa);
+        return almacen.guardarRegla({
+            ...previa, nombre: a.nombre ?? previa.nombre, si, hacer,
+            cuenta: a.cuenta ? cuentaDe(a.cuenta)?.id ?? previa.cuenta : previa.cuenta,
+            activa: a.activar ? true : a.desactivar ? false : previa.activa
+        });
+    }
+
+    function borrarRegla(a = {}) {
+        if (!almacen.borrarRegla(a.id)) throw new FalloApi(`no hay la regla ${a.id}`, 2);
+        return { borrada: a.id };
+    }
+
+    /** ¿Cumple la regla este mensaje? (todas las condiciones, «contiene»). */
+    function cumple(f, si) {
+        const texto = `${f.asunto ?? ""}\n${f.cuerpo_texto ?? ""}\n${f.extracto ?? ""}`.toLowerCase();
+        const contiene = (campo, valor) => String(campo ?? "").toLowerCase().includes(String(valor).toLowerCase());
+        if (si.de && !contiene(`${f.de_nombre ?? ""} ${f.de_correo ?? ""}`, si.de)) return false;
+        if (si.para && !contiene(`${lista(f.para).join(" ")} ${lista(f.cc).join(" ")}`, si.para)) return false;
+        if (si.asunto && !contiene(f.asunto, si.asunto)) return false;
+        if (si.texto && !texto.includes(String(si.texto).toLowerCase())) return false;
+        if (si.con_adjuntos && !(f.adjuntos ?? []).some(a => !a.enLinea)) return false;
+        return true;
+    }
+
+    /**
+     * Aplica una regla a un mensaje (la acción va al proveedor, como `correo marcar/mover`). Devuelve lo que ha pasado de verdad:
+     * `{ hechos, errores, pendientes }`. Antes no devolvía nada y quien la llamaba contaba el mensaje como aplicado aunque
+     * `escribir()` hubiera rechazado la escritura (revisión del PR #82, punto 2).
+     */
+    async function aplicarReglaAMensaje(regla, f) {
+        const hacer = regla.hacer ?? {};
+        const cuenta = cuentaDeMensaje(f);
+        const hechos = [];
+        const errores = [];
+        const pendientes = [];
+        if (!cuenta) return { hechos, errores: [{ id: f.id, error: `no hay la cuenta del correo ${f.id}` }], pendientes };
+        // Las dos acciones devuelven `{ hechos, errores, pendientes }`; se juntan sin tragárselas.
+        const sumar = r => {
+            if (!r) return;
+            hechos.push(...(r.hechos ?? []));
+            errores.push(...(r.errores ?? []));
+            pendientes.push(...(r.pendientes ?? []));
+        };
+        if (hacer.mover) {
+            const uso = USOS_MOVER[String(hacer.mover).toLowerCase()];
+            sumar(await accionAccion([f.id], cuenta.id, uso ? { accion: uso } : { accion: "mover", destino: hacer.mover }));
+        }
+        if (hacer.leido !== undefined || hacer.destacado !== undefined) {
+            sumar(await marcar({ ids: [f.id], leido: hacer.leido, destacado: hacer.destacado }));
+        }
+        return { hechos, errores, pendientes };
+    }
+
+    /**
+     * `true` si la regla se aplicó de verdad: algo se hizo, nada falló y nada quedó pendiente. Lo pendiente es una escritura que
+     * el proveedor no ha aceptado todavía (está en la cola): no está aplicada, y decir que sí sería mentir.
+     */
+    const aplicadaDeVerdad = r => r.hechos.length > 0 && r.errores.length === 0 && r.pendientes.length === 0;
+
+    /** El motivo de que una regla no se aplicara del todo, para devolverlo con la cuenta. */
+    const motivoDeNoAplicada = r => {
+        if (r.errores.length) return r.errores.map(e => e.error).join("; ");
+        if (r.pendientes.length) return `quedó en la cola (el proveedor no respondió): ${r.pendientes.join(", ")}`;
+        return "no hubo nada que hacer";
+    };
+
+    /** Las reglas que casan con un correo nuevo, aplicadas en orden. */
+    async function aplicarReglasANuevos(cuenta, ids) {
+        const activas = reglas().filter(r => r.activa && (!r.cuenta || r.cuenta === cuenta.id));
+        if (!activas.length) return { aplicadas: 0 };
+        let aplicadas = 0;
+        const errores = [];
+        for (const id of ids) {
+            const f = almacen.mensaje(id);
+            if (!f) continue;
+            for (const regla of activas) {
+                if (!cumple(f, regla.si)) continue;
+                try {
+                    const r = await aplicarReglaAMensaje(regla, f);
+                    if (aplicadaDeVerdad(r)) aplicadas += 1;
+                    else {
+                        const motivo = motivoDeNoAplicada(r);
+                        log("una regla no se aplicó", { regla: regla.id, id, error: motivo });
+                        errores.push({ id, regla: regla.id, error: motivo });
+                    }
+                } catch (e) {
+                    log("una regla no se pudo aplicar", { regla: regla.id, id, error: e.message });
+                    errores.push({ id, regla: regla.id, error: String(e.message || e) });
+                }
+            }
+        }
+        return { aplicadas, ...(errores.length ? { errores } : {}) };
+    }
+
+    /** `aplicar_regla`: pasar una regla por lo que ya hay en Recibidos. */
+    async function aplicarRegla(a = {}) {
+        const regla = reglas().find(r => r.id === a.id);
+        if (!regla) throw new FalloApi(`no hay la regla ${a.id}`, 2);
+        const limite = Math.min(Number(a.limite ?? 300), 2000);
+        const cuentas = regla.cuenta ? [cuentaDe(regla.cuenta)].filter(Boolean) : almacen.cuentas();
+        let mirados = 0;
+        let aplicados = 0;
+        const errores = [];
+        for (const c of cuentas) {
+            const filas = almacen.listar({ cuenta: c.id, carpeta: "entrada", n: limite });
+            for (const f of filas) {
+                mirados += 1;
+                if (!cumple(f, regla.si)) continue;
+                // Se cuenta solo lo que de verdad se aplicó. `errores` dice lo demás (un rechazo del modo solo lectura, un fallo
+                // del proveedor o una escritura que se quedó en la cola).
+                const r = await aplicarReglaAMensaje(regla, f);
+                if (aplicadaDeVerdad(r)) aplicados += 1;
+                else errores.push({ id: f.id, error: motivoDeNoAplicada(r) });
+            }
+        }
+        return { revisados: mirados, aplicada_a: aplicados, mirados, aplicados, ...(errores.length ? { errores } : {}) };
+    }
+
+    // --- resolver y usos (contrato, §6) ------------------------------------------------------------------------------
+
+    /**
+     * `resolver <id>`: de un `c_` a lo que hace falta para citarlo y para abrirlo. Es lo que pide la memoria cuando se encuentra
+     * una cita `[correo: c_…]` en una nota y quiere saber de qué correo habla (contrato §6).
+     */
+    function resolver(a = {}) {
+        const id = String(a.id ?? "").trim();
+        if (!id) throw new FalloApi("falta el id", 2);
+        const f = almacen.mensaje(id);
+        if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
+        const cuenta = cuentaDeMensaje(f);
+        const idC = f.id_c ?? f.id;
+        return {
+            id: idC, id_c: idC, tipo: "correo",
+            titulo: f.asunto ?? "",
+            resumen: f.extracto ?? "",
+            fecha: new Date(f.fecha).toISOString(),
+            de: f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo,
+            cuenta: cuenta?.correo ?? f.cuenta,
+            cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }),
+            ruta_web: `/correo/correo/${idC}`,
+            carpetas: f.carpetas ?? []
+        };
+    }
+
+    /**
+     * `usos <id>`: qué notas de la memoria citan este correo. La memoria no es de este servidor: si la instalación no le da su
+     * carpeta (`ATENEA_MEMORIA`), se contesta que no hay ninguna y se dice por qué (nunca se inventa una lista).
+     */
+    function usos(a = {}) {
+        const id = String(a.id ?? "").trim();
+        if (!id) throw new FalloApi("falta el id", 2);
+        const f = almacen.mensaje(id);
+        if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
+        const idC = f.id_c ?? f.id;
+        if (!memoria) {
+            return { id: idC, cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }), usos: [], aviso: "esta instalación no tiene la memoria conectada (ATENEA_MEMORIA): no se puede decir qué notas lo citan" };
+        }
+        const notas = memoria.usosDe(idC);
+        return { id: idC, cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }), usos: notas };
+    }
+
+    // --- la cola de escrituras ---------------------------------------------------------------------------------------
+
+    /** Reintenta las escrituras pendientes. Lo llama un reloj del servicio (y las pruebas a mano). */
+    async function procesarCola({ limite = 20 } = {}) {
+        // En modo solo lectura la cola no corre: ni se reclaman filas (reclamarlas las dejaría esperando el doble para el día que
+        // el modo se apague) ni se habla con el proveedor. Lo que hubiera pendiente sigue pendiente, con su motivo.
+        if (soloLectura) return { hechas: 0, miradas: 0 };
+        // `pendientes` reclama las filas: dos pasadas a la vez (la del reloj y la de una petición) no se pisan.
+        const pendientes = almacen.pendientes(ahora(), limite);
+        let hechas = 0;
+        await colaEnCurso.run(true, async () => {
+            for (const p of pendientes) {
+                const cuenta = almacen.cuentas().find(c => c.id === p.cuenta);
+                if (!cuenta) {
+                    almacen.cerrarCola(p.id);
+                    continue;
+                }
+                try {
+                    let r;
+                    if (p.accion === "marcar") r = await marcar(p.argumentos);
+                    else if (p.accion === "accion" || p.accion === "mover") r = await accionAccion(lista(p.argumentos.ids), p.cuenta, { accion: p.argumentos.accion, destino: p.argumentos.destino, quitar: p.argumentos.quitar });
+                    else if (p.accion === "enviar") r = await enviar(p.argumentos);
+                    else throw new FalloApi(`no sé reintentar «${p.accion}»`);
+                    // Las acciones devuelven sus fallos en `errores`: si no se miran, la cola daría por hecha una que no lo está.
+                    if (r?.errores?.length) throw new Error(r.errores.map(e => e.error).join("; "));
+                    almacen.cerrarCola(p.id);
+                    hechas += 1;
+                } catch (e) {
+                    const intentos = (p.intentos ?? 0) + 1;
+                    // Un envío que vuelve a fallar sin saberse si salió se queda sin confirmar, no se reintenta solo.
+                    const sinConfirmar = p.accion === "enviar" && !seguroQueNoSalio(e);
+                    if (intentos >= MAX_INTENTOS || sinConfirmar) {
+                        log("una escritura se rinde tras varios intentos", { cola: p.id, accion: p.accion, error: e.message, sin_confirmar: sinConfirmar });
+                        if (sinConfirmar) almacen.reintentarCola(p.id, { error: String(e.message || e), cuando: Number.MAX_SAFE_INTEGER, sinConfirmar: true });
+                        else almacen.cerrarCola(p.id);
+                    } else {
+                        almacen.reintentarCola(p.id, { error: String(e.message || e), cuando: ahora() + Math.min(2 ** intentos, 300) * 1000 });
+                    }
+                }
+            }
+        });
+        return { hechas, miradas: pendientes.length };
+    }
+
+    // --- el despacho -------------------------------------------------------------------------------------------------
+
+    const ACCIONES = {
+        cuentas, buscar, correos, leer, hilo, adjunto, guardar_adjunto: guardarAdjunto, mover, etiquetar, marcar,
+        carpetas, crear_carpeta: crearCarpeta, renombrar_carpeta: renombrarCarpeta, borrar_carpeta: borrarCarpeta,
+        enviar, guardar_borrador: guardarBorrador, leer_borrador: leerBorrador, enviar_borrador: enviarBorrador,
+        borrar_borrador: borrarBorrador, preparar,
+        /** `sin_confirmar`: los envíos que pudieron salir y no se reintentan solos, para mirarlos. */
+        sin_confirmar: () => {
+            const envios = almacen.colaSinConfirmarFilas();
+            return { cuantos: envios.length, envios };
+        },
+        /** `descartar_sin_confirmar`: quita ese aviso una vez mirado (no manda ni reintenta nada). */
+        descartar_sin_confirmar: (a = {}) => ({
+            descartados: almacen.descartarSinConfirmar({ id: a.id ?? null, todas: a.todas === true })
+        }),
+        reglas, crear_regla: crearRegla, editar_regla: editarRegla, borrar_regla: borrarRegla, aplicar_regla: aplicarRegla,
+        /** `resolver` y `usos`: los del contrato (§6), para citar y para saber quién cita. */
+        resolver, usos,
+        /** `envios`: los envíos con su estado (retenidos, enviados, dudosos…). */
+        envios,
+        /** `deshacer_envio`: deshace un envío que todavía está retenido. */
+        deshacer_envio: deshacerEnvio,
+        /** `borradores`: los que hay en la carpeta de borradores. */
+        borradores: (a = {}) => {
+            const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
+            const salida = [];
+            for (const c of cuentas) salida.push(...almacen.listar({ cuenta: c.id, carpeta: "borradores", n: Math.min(Number(a.limite ?? 20), 100) }));
+            return salida.map(f => ({ ...filaParaAgente(f), borrador: true }));
+        },
+        /** `responder` y `reenviar` son `enviar` con lo que saca `preparar`: la ventana compone y llama a `enviar`. */
+        responder: (a = {}) => enviar(a),
+        reenviar: (a = {}) => enviar(a),
+        /** `al_dia`: sincronizar ahora (la web lo pide al volver, y la CLI al empezar). */
+        al_dia: async (a = {}) => (sincronizador ? await sincronizador.alDia(a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null) : { aviso: "este motor no tiene sincronizador" }),
+        /** `salud`: lo que cuenta `/salud` de la API. */
+        salud: () => ({
+            ok: true,
+            cuentas: cuentas().map(c => ({ id: c.id, correo: c.correo, tipo: c.tipo, estado: c.estado, error: c.error })),
+            cola: almacen.colaPendiente(),
+            envios_sin_confirmar: almacen.colaSinConfirmar(),
+            eventos: almacen.eventos({ limite: 1 }).at(-1)?.id ?? 0
+        })
+    };
+
+    /** Lo que una ventana puede llamar; el socket y el TCP filtran además por las reglas del panel. */
+    const accionesDe = () => Object.keys(ACCIONES).filter(a => a !== "salud");
+
+    /** Llama a una acción de la API: `{ resultado }` o un `FalloApi` con su código. */
+    async function llamar(accion, argumentos = {}) {
+        // `Object.hasOwn`: `constructor`, `toString` o `__proto__` no son acciones (antes reventaban con un TypeError).
+        if (!Object.hasOwn(ACCIONES, accion)) throw new FalloApi(`acción desconocida: ${accion}`, 2);
+        const fn = ACCIONES[accion];
+        if (!esObjeto(argumentos)) throw new FalloApi("los argumentos tienen que ser un objeto", 2);
+        // `al_dia` y `buscar --servidor` no escriben nada, pero fuerzan una pasada contra el proveedor. En solo lectura tampoco:
+        // el criterio es el mismo para los dos (antes `al_dia` se rechazaba y `buscar --servidor`, que hace lo mismo, pasaba;
+        // revisión del PR #82, punto 4).
+        if (soloLectura && (accion === "al_dia" || (accion === "buscar" && argumentos.servidor))) throw noSeFuerzaLaSincronizacion();
+        // El modo solo lectura va antes de todo: no se mira el argumento que falta ni se toca el almacén. Un `enviar` sin
+        // destinatario contesta «modo solo lectura», no «falta para»: lo que hay que saber es que aquí no se escribe.
+        if (prohibido(accion, argumentos)) throw noSePuedeEscribir(accion);
+        const faltan = (OBLIGATORIO[accion] ?? []).filter(k => argumentos[k] === undefined || argumentos[k] === null || argumentos[k] === "");
+        if (faltan.length) throw new FalloApi(`falta ${faltan.map(k => `«${k}»`).join(" y ")}`, 2);
+        return await fn(argumentos);
+    }
+
+    /** El enganche del sincronizador: correo nuevo en Recibidos → reglas (y después, aquí, lo que venga). */
+    async function alLlegarCorreo(cuenta, ids) {
+        const enEntrada = ids.filter(id => almacen.mensaje(id)?.en_bandeja);
+        // Las reglas mueven y marcan: en modo solo lectura no se aplican (el correo nuevo se ve igual, sin tocar el buzón).
+        if (soloLectura || !enEntrada.length) return { reglas: 0 };
+        await aplicarReglasANuevos(cuenta, enEntrada);
+        // Los enganches que faltan (webhooks, análisis con la memoria, aviso por ntfy) se colgarán de aquí: el flujo de eventos ya
+        // los avisa uno a uno.
+        return { reglas: enEntrada.length };
+    }
+
+    return {
+        llamar, accionesDe, motor: ACCIONES, alLlegarCorreo, procesarCola, procesarEnvios, reglas, cuentas, preparar,
+        /** Le da al motor lo que llega después (la memoria, para `usos`): lo monta el servicio al arrancar. */
+        ponerMemoria: m => { memoria = m; },
+        cerrar: () => {}
+    };
+}
+
+export { interpretarConsulta, randomHex };
