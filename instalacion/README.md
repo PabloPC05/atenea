@@ -18,7 +18,9 @@ Lo que es Atenea y lo que cumple cada pieza está en el [contrato](../docs/CONTR
 - Los **repos de las piezas** en el servidor (o a mano por Nix): este repo y los de `atenea-correo`, `atenea-archivos` y
   `atenea-memoria`.
 
-> **Aviso de estado:** esta instalación está escrita contra el contrato v0.1, que es lo que hay. Cada imagen se construye
+> **Aviso de estado:** esta instalación está escrita contra el contrato **v0.2**, la de `main` (la v0.1 que traía este repo
+> se sustituye sola al fusionar; lo que cambia —las rutas raras, que la puerta rechaza sin mirar a qué app van, y las firmas
+> de un solo uso— es cosa de la puerta y las apps, no de cómo se instala). Cada imagen se construye
 > desde su repo, y a día de hoy **ninguno de los cuatro publica todavía su `Dockerfile`**: no hay imágenes de ninguna pieza,
 > ni de la puerta. El `docker-compose.yml` apunta ya a donde cada repo los va a poner (la tabla de abajo) y el módulo de Nix
 > está listo para los paquetes de cada flake; hasta que estén, `docker compose up --build` no construye nada y `nix flake`
