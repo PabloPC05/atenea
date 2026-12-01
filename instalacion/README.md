@@ -67,12 +67,14 @@ Lo que hay que mirar:
 | Variable | Qué poner |
 |---|---|
 | `ATENEA_DOMINIO` | Tu dominio, sin `https://` ni barra final. **Obligatorio.** |
-| `ATENEA_ESCUCHA` | `127.0.0.1` si el proxy está en la misma máquina (lo normal). `0.0.0.0` solo si el proxy va en otro sitio. |
+| `ATENEA_PUBLICAR_EN` | `127.0.0.1` si el proxy está en la misma máquina (lo normal). `0.0.0.0` solo si el proxy va en otro sitio: eso publica la puerta en HTTP plano en todas las interfaces, y delante tiene que haber algo que ponga el TLS. |
 | `ATENEA_PUERTO` | El puerto de la puerta **en el servidor** (por defecto 8790). Dentro del contenedor siempre es el 8790: esto solo cambia el del servidor, y es el que tiene que usar el proxy. |
 | `ATENEA_VERSION` | `local` para las imágenes que se construyen aquí. |
 
 Dentro de los contenedores, las cuatro piezas escuchan en `0.0.0.0` (solo las ve Docker) y la puerta es lo único que se
-publica, en `127.0.0.1` (contrato §3).
+publica, en `127.0.0.1` (contrato §3). Son dos cosas distintas y cada una tiene su nombre: `ATENEA_PUBLICAR_EN` es dónde se
+publica **en el servidor**, y `ATENEA_ESCUCHA` es dónde escucha **la app dentro del contenedor** (va fija en `0.0.0.0`, no se
+toca desde el `.env`, y es la misma variable que usan las piezas cuando no van en Docker).
 
 ### 3. Los secretos
 

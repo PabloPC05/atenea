@@ -65,7 +65,10 @@ services:
     volumes:
       - datos-puerta:/var/lib/atenea-puerta
     ports:
-      - "${ATENEA_ESCUCHA:-127.0.0.1}:${ATENEA_PUERTO:-8790}:8790"
+      # Dónde se publica **en el servidor** (`ATENEA_PUBLICAR_EN`, por defecto solo la propia máquina) y el puerto de
+      # fuera (`ATENEA_PUERTO`). Dentro del contenedor siempre es el 8790: eso es `ATENEA_ESCUCHA`, que va fijo en 0.0.0.0
+      # unas líneas más arriba y no se toca desde el `.env`.
+      - "${ATENEA_PUBLICAR_EN:-127.0.0.1}:${ATENEA_PUERTO:-8790}:8790"
     networks:
       interna: {}
       salida-puerta: {}

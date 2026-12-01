@@ -4,7 +4,8 @@
 # Comprueba el docker-compose.yml: que `docker compose config` lo da por bueno, que deja lo que el contrato pide (la puerta
 # es lo único publicado y solo en 127.0.0.1, las apps en la red interna, cada una sale por su red, los datos en volúmenes,
 # la clave compartida solo como secreto, sin privilegios y cada pieza con el Dockerfile de su repo) y que la comprobación
-# **no es ciega**: se le meten a ese mismo compose las mutaciones de la auditoría y tiene que verlas todas.
+# **no es ciega**: se le meten a ese mismo compose las mutaciones de la auditoría y tiene que verlas todas. Además, que dónde
+# se publica la puerta en el servidor (`ATENEA_PUBLICAR_EN`) no es dónde escucha por dentro (`ATENEA_ESCUCHA`).
 #
 #   ./pruebas/compose-config.sh
 #
@@ -51,3 +52,16 @@ if env -u ATENEA_DOMINIO docker compose --env-file /dev/null config --quiet >/de
 	fallar "sin ATENEA_DOMINIO el compose tendría que fallar, y pasó"
 fi
 echo "sin ATENEA_DOMINIO: el compose falla en seco (no hay dominio de ejemplo escondido)"
+
+# 5. Publicar en el servidor y escuchar dentro del contenedor son dos cosas (y dos variables): una en `0.0.0.0` sin querer
+# pondría la puerta en HTTP plano en todas las interfaces.
+publicado_en() {
+	env -u LD_LIBRARY_PATH node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).services.puerta.ports[0].host_ip)' "$1"
+}
+ATENEA_SECRETOS="$temporal" ATENEA_PUBLICAR_EN=10.11.12.13 docker compose --env-file .env.ejemplo config --format json >"$temporal/publica.json"
+[ "$(publicado_en "$temporal/publica.json")" = "10.11.12.13" ] ||
+	fallar "ATENEA_PUBLICAR_EN no manda en dónde se publica la puerta (sale $(publicado_en "$temporal/publica.json"))"
+ATENEA_SECRETOS="$temporal" ATENEA_ESCUCHA=0.0.0.0 docker compose --env-file .env.ejemplo config --format json >"$temporal/escucha.json"
+[ "$(publicado_en "$temporal/escucha.json")" = "127.0.0.1" ] ||
+	fallar "ATENEA_ESCUCHA publica la puerta en todas las interfaces (sale $(publicado_en "$temporal/escucha.json")): son dos variables distintas"
+echo "ATENEA_PUBLICAR_EN manda en la dirección publicada; ATENEA_ESCUCHA (0.0.0.0, dentro del contenedor) no publica nada"
