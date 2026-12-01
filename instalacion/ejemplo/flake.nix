@@ -1,10 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 {
   description = "Mi servidor con Atenea: un ejemplo para copiar y cambiar los nombres";
 
   # Cada pieza de la suite es un repo, y entra como entrada del flake: su paquete, con su módulo si lo trae.
+  #
+  # Ojo con el repo de la puerta: el módulo de NixOS vive en `instalacion/` (de ahí el `?dir=`) y el paquete de la puerta en
+  # la raíz del mismo repo, así que hacen falta **dos** entradas: una URL da una sola raíz.
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    atenea.url = "github:PabloPC05/atenea";
+    atenea.url = "github:PabloPC05/atenea?dir=instalacion";
+    atenea-puerta.url = "github:PabloPC05/atenea";
     atenea-correo.url = "github:PabloPC05/atenea-correo";
     atenea-archivos.url = "github:PabloPC05/atenea-archivos";
     atenea-memoria.url = "github:PabloPC05/atenea-memoria";
@@ -15,6 +21,7 @@
       self,
       nixpkgs,
       atenea,
+      atenea-puerta,
       atenea-correo,
       atenea-archivos,
       atenea-memoria,
@@ -26,7 +33,7 @@
       nixosConfigurations.servidor = nixpkgs.lib.nixosSystem {
         system = sistema;
         modules = [
-          # Aquí van tu hardware, tu proxy, tu usuario… (el `configuration.nix` de siempre).
+          # Aquí van tu hardware, tu proxy, tu usuario… (el `configuracion.nix` de siempre; hay uno de mentira al lado).
           ./configuracion.nix
 
           # El módulo de la suite: enciende las cuatro piezas.
@@ -38,10 +45,10 @@
               dominio = "atenea.ejemplo.com";
               # La clave compartida puerta↔apps (contrato §4.4). Se crea antes como en el README.
               claveCompartidaArchivo = "/etc/atenea/clave-compartida";
-              # Delante va este Caddy, en la misma máquina: no hace falta abrir el puerto fuera.
+              # Las apps escuchan solo en la propia máquina y delante va este Caddy: no hay que abrir el puerto fuera.
               abrirPuerto = false;
 
-              puerta.paquete = atenea.packages.${sistema}.default;
+              puerta.paquete = atenea-puerta.packages.${sistema}.default;
               correo.paquete = atenea-correo.packages.${sistema}.default;
               archivos.paquete = atenea-archivos.packages.${sistema}.default;
               memoria.paquete = atenea-memoria.packages.${sistema}.default;

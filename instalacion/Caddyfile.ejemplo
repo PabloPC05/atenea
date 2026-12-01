@@ -3,8 +3,7 @@
 
 atenea.ejemplo.com {
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:8790 {
-		# La puerta necesita saber que viene de HTTPS para las passkeys (contrato §4.1) y para los enlaces.
-		header_up X-Forwarded-Proto https
-	}
+	# Caddy ya manda `X-Forwarded-Proto` y `X-Forwarded-For` por su cuenta (no hay que añadirlos a mano, y añadirlos da un
+	# ejemplo engañoso: la puerta confía en esa cabecera porque delante está este proxy y nadie más).
+	reverse_proxy 127.0.0.1:8790
 }

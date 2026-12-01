@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 {
   description = "Atenea: la instalación de la suite entera (el módulo de NixOS; el docker-compose.yml se usa sin Nix)";
 

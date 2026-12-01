@@ -8,5 +8,7 @@ impide).
 - `apns-clave.p8`: la clave de APNs, si quieres avisos al iPhone (contrato §8). La bajas de tu cuenta de desarrollador de
   Apple y la dejas aquí con permisos 600. Es opcional: sin ella, no hay avisos y todo lo demás funciona.
 
-Con Docker Compose, esta carpeta se monta de solo lectura en la puerta (`/run/secretos`) y la clave compartida entra como
-secreto de Docker (`/run/secrets/clave_compartida`). Con NixOS, la clave compartida es `services.atenea.claveCompartidaArchivo`.
+Con Docker Compose, la clave compartida entra como secreto de Docker (`/run/secrets/clave_compartida`) y la `.p8` se monta
+sola, con `docker-compose.apns.yml` (no la carpeta entera: la puerta no tiene por qué ver lo demás). Con NixOS, la clave
+compartida es `services.atenea.claveCompartidaArchivo` y la `.p8` es `services.atenea.apns.claveArchivo`; las dos entran
+como credenciales de systemd.
