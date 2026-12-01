@@ -49,7 +49,7 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 | `GET` | `/salud` | `salud` | cómo va: cuentas, sincronización, pendientes de metadatos, espera por cuota y cola de escrituras |
 | `GET` | `/buscar?q=&limite=&cuenta=&carpeta=` | `buscar` | búsqueda (§7): `{ total, resultados: [ { id, tipo, titulo, resumen, fecha, ruta_web } ] }` |
 | `GET` | `/correos?limite=&despues=&q=&carpeta=&cuenta=&desde=&hasta=&no_leidos=` | `correos` | la lista paginada: `{ correos, siguiente }` |
-| `GET` | `/correos/<id>` | `leer` | un correo entero (baja el cuerpo si no está en la copia) |
+| `GET` | `/correos/<id>?marcar_leido=` | `leer`; con `marcar_leido` (`1`/`true`, o cualquier cosa menos `0`/`false`), `gestionar` | un correo entero (baja el cuerpo si no está en la copia); con `marcar_leido` lo marca como leído en el proveedor |
 | `GET` | `/correos/<id>/hilo` | `hilo` | la conversación, del más viejo al más nuevo |
 | `GET` | `/correos/<id>/adjuntos/<n>` | `adjunto` | los bytes del adjunto `n` (0, 1, …), con su tipo y su nombre |
 | `GET` | `/carpetas` | `carpetas` | las carpetas de cada cuenta y sus no leídos |
@@ -114,7 +114,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `editar_regla` | `gestionar` | `id` | la regla editada |
 | `borrar_regla` | `gestionar` | `id` | `{ borrada }` |
 | `aplicar_regla` | `gestionar` | `id` | `{ aplicada, hechos, errores }` |
-| `responder` | `enviar` | `id` | como `enviar`, con el destinatario y el asunto ya puestos |
+| `responder` | `enviar` | `id` | como `enviar` (no rellena nada: los datos se sacan antes con `preparar`) |
 | `reenviar` | `enviar` | `id`, `para` | como `enviar` |
 | `resolver` | `leer` | `id` | la ficha para citar |
 | `usos` | `leer` | `id` | `{ id, cita, usos }` |
@@ -137,7 +137,8 @@ el servidor decide con la misma función que comprueba el permiso, así que lo q
   se guarda igual).
 - `estado: "dudoso"`: el proveedor no confirmó. **No se reenvía a ciegas**: se busca en Enviados por su `Message-ID` (Gmail
   `rfc822msgid:`, IMAP `UID SEARCH HEADER Message-ID`) y se resuelve. Mientras, se ve en `sin_confirmar`.
-- Si el servidor de salida no responde, el envío se queda guardado y el reloj lo reintenta: `503 envio_en_espera`.
+- Si el servidor de salida no responde, el envío se queda guardado y el reloj lo reintenta: `estado: "en_espera"` con su `envio`
+  (200, nunca un 5xx: el envío existe y el reintento con la misma `Idempotency-Key` devuelve este mismo, no crea otro).
 - La Cco: a Gmail se le manda **con** `Bcc:` (si no, se pierde), al SMTP sin ella (se manda a cada destinatario), y la copia de
   Enviados la conserva.
 
@@ -172,8 +173,8 @@ Guías: [`AUTORIZACION-GOOGLE.md`](AUTORIZACION-GOOGLE.md) y [`AUTORIZACION-MICR
 
 ## Paginación
 
-`?limite=` (50 por defecto, **200 como mucho**; lo que pase se recorta) y `?despues=<cursor>`. El cursor es opaco (base64url de
-`fecha|id`) y no se interpreta: se manda tal cual vino en `siguiente`. Cuando no hay más, `siguiente` es `null`.
+`?limite=` (50 por defecto, **200 como mucho**; lo que pase se recorta) y `?despues=<cursor>`. El cursor es opaco (base64url de un
+JSON `{ fecha, id }`) y no se interpreta: se manda tal cual vino en `siguiente`. Cuando no hay más, `siguiente` es `null`.
 
 ## Eventos
 
@@ -194,7 +195,9 @@ data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":
 - Cuerpo de la petición: **20 MB** (`413 cuerpo_enorme`).
 - Trabajo por petición: **110 s** (`504`); los envíos retenidos y la sincronización van por su lado.
 - Conexiones: 64; flujos de eventos: aparte.
-- `Idempotency-Key` de más de 200 caracteres: `400 clave_larga`.
+- `Idempotency-Key` de más de 200 caracteres: `400 clave_larga`. La clave vale para **una ruta** (clave + sujeto + método y ruta):
+  la misma clave en dos acciones distintas no devuelve la respuesta de la otra. Si otra petición está usando esa clave en la misma
+  ruta, la segunda espera a la primera y contesta lo mismo.
 
 ## Lo que cambia respecto al prototipo
 

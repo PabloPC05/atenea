@@ -30,6 +30,11 @@ export const MAX_CUERPO = 20 * 1024 * 1024;
 export const TRABAJO_MS = 110_000;
 /** Un flujo de eventos es una conexión abierta a propósito: tiene su cupo, aparte del de las peticiones. */
 export const MAX_EVENTOS = 8;
+/** Cada cuánto mira una petición si la que tiene su misma `Idempotency-Key` ya acabó (y cuánto espera, como mucho). */
+const ESPERA_IDEMPOTENCIA_PASO = 50;
+const esperaIdempotenciaMs = TRABAJO_MS;
+/** Esperar sin bloquear: una petición que espera a la que tiene su misma clave. */
+const dormir = ms => new Promise(r => setTimeout(r, ms));
 
 /** El error del contrato (§5). */
 const errorJson = (codigo, mensaje, extra = {}) => ({ error: { codigo, mensaje, ...extra } });
@@ -64,7 +69,7 @@ export const cursorLeido = texto => {
  */
 export function crearApi({
     host = "127.0.0.1", puerto = 8791, llamar, cuentas = null, eventos = null, salud = null, clave,
-    idempotencia = null, guardarIdempotencia = null,
+    idempotencia = null, guardarIdempotencia = null, reservarIdempotencia = null, liberarIdempotencia = null,
     log = () => {}, maxCuerpo = MAX_CUERPO, trabajoMs = TRABAJO_MS, maxConexiones = 64, maxEventos = MAX_EVENTOS,
     latidoMs = 25_000, ahora = () => Date.now()
 } = {}) {
@@ -111,6 +116,18 @@ export function crearApi({
         else if (p.startsWith("/correo")) p = p.slice("/correo".length) || "/";
         return p.startsWith("/") ? p : `/${p}`;
     }
+
+    /**
+     * ¿La petición pide marcar el correo como leído? La forma de leerlo es la misma en la comprobación del permiso y en lo que se
+     * hace después (auditoría del PR #2, punto 1.2: `?marcar_leido=1` se colaba con solo `leer`).
+     */
+    function marcarLeidoDe(url) {
+        const valor = url.searchParams.get("marcar_leido");
+        return valor === null ? undefined : valor !== "0" && valor !== "false";
+    }
+
+    /** Los argumentos que deciden el permiso de una ruta (hoy, solo el `?marcar_leido=` de leer un correo). */
+    const argumentosDeRuta = url => ({ marcar_leido: marcarLeidoDe(url) });
 
     /** Lo que una ruta pide en permisos (la tabla de `docs/API.md`, en código). */
     function permisoDeRuta(metodo, resto, url) {
@@ -229,13 +246,18 @@ export function crearApi({
         // 2) El permiso de la ruta (las acciones lo miran aparte, con sus argumentos).
         const permiso = permisoDeRuta(metodo, resto, url);
         if (permiso === "ninguno") return json(res, 404, errorJson("ruta_desconocida", `no hay «${metodo} ${url.pathname}»: mira docs/API.md`));
-        if (permiso && !alcanza(quien.permisos, permiso)) {
+        if (permiso === "publica") {
+            // Una ruta pública (contrato §3): pasa sin sesión y sin permisos, con el sujeto `anonimo`. Lo que la protege no son los
+            // permisos, sino lo suyo: aquí, el `state` de un solo uso y de vida corta.
+        } else if (permiso && !alcanza(quien.permisos, permiso, argumentosDeRuta(url))) {
             return json(res, 403, errorJson(
-                "sin_permiso", `quien llama (${quien.sujeto}) no tiene el permiso «${permisoDe(permiso) ?? permiso}»`
+                "sin_permiso", `quien llama (${quien.sujeto}) no tiene el permiso «${permisoNecesario(permiso, argumentosDeRuta(url)) ?? permiso}»`
             ));
         }
 
-        const contexto = { ...quien, ruta: String(req.url ?? "/"), metodo, idempotencia, guardarIdempotencia };
+        const contexto = {
+            ...quien, ruta: String(req.url ?? "/"), metodo, idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia
+        };
 
         /** El cuerpo JSON de la petición (o `{}`). */
         const cuerpo = () => {
@@ -249,16 +271,44 @@ export function crearApi({
             }
         };
 
-        /** La idempotencia (§5): la misma clave, la misma respuesta, sin repetir el efecto. */
+        /**
+         * La idempotencia (§5): la misma clave, la misma respuesta, sin repetir el efecto. La clave lleva **la ruta** (la misma
+         * clave en dos acciones distintas no devuelve la respuesta de la otra) y se **reserva antes** de tocar el motor: dos
+         * peticiones a la vez con la misma clave hacen el efecto una vez, y la segunda espera a que la primera acabe para
+         * contestar lo mismo (auditoría del PR #2, punto 1.1a).
+         */
         const idempotente = async (hacer) => {
             const claveIdem = String(req.headers["idempotency-key"] ?? "").trim();
             if (!claveIdem) return hacer();
             if (claveIdem.length > 200) throw Object.assign(new Error("la Idempotency-Key pasa de 200 caracteres"), { http: 400, codigo: "clave_larga" });
-            const guardada = contexto.idempotencia?.({ clave: claveIdem, sujeto: quien.sujeto, ahora: ahora() });
-            if (guardada) return { codigo: guardada.codigo, cuerpo: guardada.respuesta, repetida: true };
-            const r = await hacer();
+            const cual = { clave: claveIdem, sujeto: quien.sujeto, ruta: `${metodo} ${resto}` };
+            const yaEstaba = contexto.idempotencia?.({ ...cual, ahora: ahora() });
+            if (yaEstaba && !contexto.reservarIdempotencia) return { codigo: yaEstaba.codigo, cuerpo: yaEstaba.respuesta, repetida: true };
+            if (contexto.reservarIdempotencia) {
+                let reserva = contexto.reservarIdempotencia({ ...cual, ahora: ahora() });
+                // La primera petición sigue trabajando: se espera a que acabe, como esperaría un cliente que reintenta.
+                for (let esperado = 0; reserva.estado === "en_curso" && esperado < esperaIdempotenciaMs; esperado += ESPERA_IDEMPOTENCIA_PASO) {
+                    await dormir(ESPERA_IDEMPOTENCIA_PASO);
+                    reserva = contexto.reservarIdempotencia({ ...cual, ahora: ahora() });
+                }
+                if (reserva.estado === "hecha") return { codigo: reserva.codigo, cuerpo: reserva.respuesta, repetida: true };
+                if (reserva.estado === "en_curso") {
+                    throw Object.assign(
+                        new Error("otra petición está haciendo esto mismo con esta Idempotency-Key: vuelve en un momento y no lo repitas"),
+                        { http: 409, codigo: "en_curso" }
+                    );
+                }
+            }
+            let r;
+            try {
+                r = await hacer();
+            } catch (e) {
+                // El efecto no se hizo: la clave se suelta para que el reintento del cliente pueda intentarlo de verdad.
+                contexto.liberarIdempotencia?.(cual);
+                throw e;
+            }
             contexto.guardarIdempotencia?.({
-                clave: claveIdem, sujeto: quien.sujeto, codigo: r.codigo ?? 200, respuesta: r.cuerpo, creada: ahora()
+                ...cual, codigo: r.codigo ?? 200, respuesta: r.cuerpo, creada: ahora()
             });
             return r;
         };
@@ -298,10 +348,10 @@ export function crearApi({
             }
             m = /^\/correos\/([^/]+)$/.exec(resto);
             if (metodo === "GET" && m) {
-                const marcarLeido = url.searchParams.get("marcar_leido");
+                const marcarLeido = marcarLeidoDe(url);
                 const uno = await llamar("leer", {
                     id: decodeURIComponent(m[1]),
-                    ...(marcarLeido === null ? {} : { marcar_leido: marcarLeido !== "0" && marcarLeido !== "false" })
+                    ...(marcarLeido === undefined ? {} : { marcar_leido: marcarLeido })
                 }, contexto);
                 // La acción `leer` de una lista devuelve el error de cada correo dentro (así una lista sigue teniendo sentido); para
                 // un solo correo por su ruta, eso es un 404 del contrato.

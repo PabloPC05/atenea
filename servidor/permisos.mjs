@@ -48,9 +48,12 @@ export function tienePermiso(permisos, cual) {
     return false;
 }
 
-/** `true` si estos permisos dejan hacer una acción (los de más incluyen los de menos). */
-export function alcanza(permisos, accion) {
-    const hace = permisoDe(accion);
+/**
+ * `true` si estos permisos dejan hacer una acción con estos argumentos (los de más incluyen los de menos, y `leer` con
+ * `marcar_leido` pide lo mismo que `marcar`: `gestionar`, porque escribe en el buzón).
+ */
+export function alcanza(permisos, accion, argumentos = {}) {
+    const hace = permisoNecesario(accion, argumentos);
     if (!hace) return false;
     return tienePermiso(permisos, hace);
 }

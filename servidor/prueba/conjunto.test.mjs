@@ -182,18 +182,16 @@ test("enviar con el proveedor caído guarda el envío y sale solo al volver (sin
     try {
         await s.sincronizador.sincronizar("aaaa111122");
         s.juguetes.smtp.caido(true);
-        // Se contesta que se queda guardado (503), no un error del que no se sepa nada: el envío está apuntado y se reintenta.
-        await assert.rejects(
-            () => s.motor.llamar("enviar", {
-                cuenta: "aaaa111122", para: ["ana@example.org"], asunto: "Prueba de cola",
-                texto: "Esto tiene que salir aunque el servidor esté caído unos segundos."
-            }),
-            e => {
-                assert.equal(e.codigoTexto, "envio_en_espera");
-                assert.equal(e.http, 503);
-                return true;
-            }
-        );
+        // Se contesta 200 con el envío guardado y su estado `en_espera`, no un 5xx: el envío está apuntado y sale solo. Un 503
+        // aquí dejaba al cliente con el error de un envío que sí existía, y su reintento (con la misma clave) creaba otro
+        // (auditoría del PR #2, punto 1.1b).
+        const enEspera = await s.motor.llamar("enviar", {
+            cuenta: "aaaa111122", para: ["ana@example.org"], asunto: "Prueba de cola",
+            texto: "Esto tiene que salir aunque el servidor esté caído unos segundos."
+        });
+        assert.equal(enEspera.estado, "en_espera", JSON.stringify(enEspera));
+        assert.ok(enEspera.envio, "dice qué envío queda guardado");
+        assert.match(enEspera.aviso, /Idempotency-Key/, "dice que el reintento con la misma clave no lo duplica");
         const [envio] = s.almacen.enviosDe({ estado: "retenido" });
         assert.ok(envio, "el envío no se quedó guardado esperando al proveedor");
         assert.match(envio.message_id, /^<[^@]+@[^>]+>$/, "el envío guardado tiene su Message-ID");

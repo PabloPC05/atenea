@@ -182,6 +182,8 @@ export async function crearServicio({ config = configuracion(), log = config.log
         clave,
         idempotencia: almacen.idempotencia,
         guardarIdempotencia: almacen.guardarIdempotencia,
+        reservarIdempotencia: almacen.reservarIdempotencia,
+        liberarIdempotencia: almacen.liberarIdempotencia,
         log,
         salud: async () => ({
             servicio: "atenea-correo",

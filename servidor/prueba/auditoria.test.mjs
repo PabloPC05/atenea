@@ -1,0 +1,363 @@
+// Las pruebas de lo que encontró la auditoría del PR #2: una por hallazgo, y escritas **antes** del arreglo (así que fallaban
+// sin él y pasan con él).
+//
+//   1.1  dos envíos con la misma `Idempotency-Key` (a la vez y con el proveedor caído) → un solo correo;
+//   1.2  `GET /correos/<c_>?marcar_leido=1` con solo `leer` → 403;
+//   1.3  `GET /oauth/volver` (ruta pública, contrato §3) canjea el código con su `state` de un solo uso y PKCE;
+//   v0.2 una firma que ya se aceptó, repetida dentro de la ventana → 401;
+//   2.1  el mismo `Message-ID` en dos cuentas: dos filas y un solo aviso;
+//   2.2  un envío atascado en `enviando` se pasa a `dudoso` y se cuenta;
+//   2.3  dos ediciones simultáneas del mismo borrador con la misma versión → una sola;
+//   2.4  el flujo de eventos no repite lo que ya pasó y `Last-Event-ID` sirve;
+//   2.5  `guardar_borrador` con el id de un correo recibido → 409 y la copia intacta;
+//   2.6  editar un borrador por IMAP no deja el anterior en la carpeta.
+//
+// Nada real: juguetes en 127.0.0.1 y carpetas temporales.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { abrirAlmacen } from "../almacen.mjs";
+import { crearConectores } from "../conectores.mjs";
+import { crearCuentasApi } from "../cuentas-api.mjs";
+import { crearMotor } from "../motor.mjs";
+import { crearSincronizador } from "../sincronizador.mjs";
+import { firmar } from "../puerta.mjs";
+import { levantarApiDeJuguete, CLAVE_PUERTA } from "./api-juguete.mjs";
+import { levantarImapJuguete } from "./imap-juguete.mjs";
+import { levantarSmtpJuguete } from "./smtp-juguete.mjs";
+
+const esperar = ms => new Promise(r => setTimeout(r, ms));
+const temporal = prefijo => mkdtempSync(join(tmpdir(), prefijo));
+
+const CUENTA = {
+    id: "aaaa111122", correo: "ana@ejemplo.com", tipo: "imap", nombre: "Juguete",
+    remitentes: [{ name: "", address: "ana@ejemplo.com" }],
+    config: { copia: true, smtp: { exigirTls: false } }
+};
+
+function almacenTemporal(prefijo = "correo-auditoria-") {
+    const carpeta = temporal(prefijo);
+    const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });
+    return { carpeta, almacen, cerrar: () => { almacen.cerrar(); rmSync(carpeta, { recursive: true, force: true }); } };
+}
+
+/**
+ * Un almacén con su cuenta de IMAP y un juguete de IMAP y otro de SMTP levantados. `tarda` retrasa el saludo del SMTP: es lo que
+ * hace que dos peticiones se pisen.
+ */
+async function montar({ retencionMs = 0, tarda = 0 } = {}) {
+    const carpeta = temporal("correo-auditoria-envios-");
+    const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });
+    const imap = await levantarImapJuguete({
+        cuentas: [{
+            usuario: "ana@ejemplo.com", contrasena: "clave-de-juguete",
+            carpetas: { INBOX: { mensajes: [] }, Enviados: { mensajes: [] }, Borradores: { mensajes: [] }, Papelera: { mensajes: [] } }
+        }]
+    });
+    const smtp = await levantarSmtpJuguete({ usuarios: { "ana@ejemplo.com:clave-de-juguete": true }, tarda });
+    almacen.guardarCuenta({
+        ...CUENTA,
+        config: {
+            ...CUENTA.config,
+            imap: { host: "127.0.0.1", puerto: imap.puerto, tls: false, usuario: "ana@ejemplo.com", clave: { valor: "clave-de-juguete" } },
+            smtp: { host: "127.0.0.1", puerto: smtp.puerto, tls: false, exigirTls: false }
+        }
+    });
+    for (const [ruta, nombre, uso] of [["INBOX", "Recibidos", "entrada"], ["Enviados", "Enviados", "enviados"], ["Borradores", "Borradores", "borradores"], ["Papelera", "Papelera", "papelera"]]) {
+        almacen.guardarCarpeta(CUENTA.id, { ruta, nombre, uso });
+    }
+    const conectores = crearConectores({ permisos: { tokenDe: async () => "x", olvidar: () => {} }, opciones: { base: carpeta }, log: () => {} });
+    const motor = crearMotor({ almacen, conectores, log: () => {}, retencionMs });
+    const api = await levantarApiDeJuguete({
+        llamar: (accion, argumentos, contexto) => motor.llamar(accion, argumentos, contexto),
+        cuentas: null, eventos: null, salud: null,
+        idempotencia: almacen.idempotencia,
+        guardarIdempotencia: almacen.guardarIdempotencia,
+        reservarIdempotencia: almacen.reservarIdempotencia,
+        liberarIdempotencia: almacen.liberarIdempotencia
+    });
+    return {
+        almacen, motor, imap, smtp, api,
+        cerrar: async () => {
+            api.cerrar();
+            almacen.cerrar();
+            await imap.cerrar();
+            await smtp.cerrar();
+            rmSync(carpeta, { recursive: true, force: true });
+        }
+    };
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 1.1. Dos envíos con la misma Idempotency-Key                                                                        */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("1.1: dos envíos a la vez con la misma Idempotency-Key mandan un solo correo", async () => {
+    const s = await montar({ retencionMs: 0, tarda: 400 });
+    try {
+        const cuerpo = { cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Una sola vez", texto: "No dos." };
+        const [uno, dos] = await Promise.all([
+            s.api.pedir("POST", "/api/v1/correo/enviar", { cuerpo, permisos: ["enviar"], idempotencia: "la-misma-clave" }),
+            s.api.pedir("POST", "/api/v1/correo/enviar", { cuerpo, permisos: ["enviar"], idempotencia: "la-misma-clave" })
+        ]);
+        await esperar(100);
+        assert.equal(s.smtp.recibidos.length, 1, `salieron ${s.smtp.recibidos.length} correos con la misma clave`);
+        assert.equal(uno.estado, 200, JSON.stringify(uno.json));
+        assert.equal(dos.estado, 200, JSON.stringify(dos.json));
+        assert.equal(uno.json.envio, dos.json.envio, "las dos respuestas tienen que hablar del mismo envío");
+    } finally {
+        await s.cerrar();
+    }
+});
+
+test("1.1: con el proveedor caído, el envío se queda guardado y el reintento no lo repite", async () => {
+    const s = await montar({ retencionMs: 0 });
+    try {
+        const cuerpo = { cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Con el SMTP caído", texto: "Se reintenta solo." };
+        // Con el SMTP caído (el juguete cerrado) la primera petición no lanza: deja el envío guardado y lo dice.
+        await s.smtp.cerrar();
+        const uno = await s.api.pedir("POST", "/api/v1/correo/enviar", { cuerpo, permisos: ["enviar"], idempotencia: "con-el-smtp-caido" });
+        assert.equal(uno.estado, 200, `el contrato no admite un 5xx de un envío que ya está guardado: ${JSON.stringify(uno.json)}`);
+        assert.equal(uno.json.estado, "en_espera", JSON.stringify(uno.json));
+        assert.ok(uno.json.envio, "dice qué envío es");
+        // El cliente hace lo que manda el contrato: reintenta con la misma clave. La respuesta es la misma y no hay envío nuevo.
+        const dos = await s.api.pedir("POST", "/api/v1/correo/enviar", { cuerpo, permisos: ["enviar"], idempotencia: "con-el-smtp-caido" });
+        assert.equal(dos.estado, 200, JSON.stringify(dos.json));
+        assert.equal(dos.json.envio, uno.json.envio, "el reintento creó otro envío");
+        assert.equal(s.almacen.enviosDe({ limite: 50 }).length, 1, "hay más de un envío guardado");
+    } finally {
+        await s.cerrar();
+    }
+});
+
+test("1.1/3.2: la misma Idempotency-Key en dos acciones distintas no devuelve la respuesta de la primera", async () => {
+    const s = montarSencillo();
+    try {
+        const api = await levantarApiDeJuguete({
+            llamar: (accion, argumentos, contexto) => s.motor.llamar(accion, argumentos, contexto),
+            idempotencia: s.almacen.idempotencia,
+            guardarIdempotencia: s.almacen.guardarIdempotencia,
+            reservarIdempotencia: s.almacen.reservarIdempotencia,
+            liberarIdempotencia: s.almacen.liberarIdempotencia
+        });
+        try {
+            const uno = await api.pedir("POST", "/api/v1/correo/crear_regla", {
+                cuerpo: { nombre: "Una", de: "luis@ejemplo.com", mover: "Archivo" }, permisos: ["gestionar"], idempotencia: "la-misma"
+            });
+            assert.equal(uno.estado, 200, JSON.stringify(uno.json));
+            const dos = await api.pedir("POST", "/api/v1/correo/borrar_regla", {
+                cuerpo: { id: uno.json.id }, permisos: ["gestionar"], idempotencia: "la-misma"
+            });
+            assert.notEqual(dos.json.idempotente, true, `la segunda acción devolvió la respuesta de la primera: ${JSON.stringify(dos.json)}`);
+            assert.deepEqual(Object.keys(dos.json).sort(), ["borrada"], `no se borró la regla: ${JSON.stringify(dos.json)}`);
+        } finally {
+            api.cerrar();
+        }
+    } finally {
+        s.cerrar();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 1.2. `?marcar_leido=1` con solo `leer`                                                                              */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("1.2: GET /correos/<c_>?marcar_leido=1 pide el permiso «gestionar» y no marca nada con «leer»", async () => {
+    const s = montarSencillo();
+    try {
+        const id = "aaaa111122.0123456789.1";
+        s.almacen.guardarMensaje({
+            id: `aaaa111122.0123456789.1`, cuenta: "aaaa111122", message_id: "<sin-leer@ejemplo.com>", asunto: "Sin leer",
+            de_correo: "luis@ejemplo.com", fecha: Date.now(), ruta: "INBOX", uid: 1, carpetas: ["INBOX"], usos: ["entrada"], leido: false
+        });
+        const c = s.almacen.mensaje(id).id_c;
+        const api = await levantarApiDeJuguete({
+            llamar: (accion, argumentos, contexto) => s.motor.llamar(accion, argumentos, contexto),
+            idempotencia: s.almacen.idempotencia, guardarIdempotencia: s.almacen.guardarIdempotencia,
+            reservarIdempotencia: s.almacen.reservarIdempotencia, liberarIdempotencia: s.almacen.liberarIdempotencia
+        });
+        try {
+            const conLeer = await api.pedir("GET", `/api/v1/correo/correos/${c}?marcar_leido=1`, { permisos: ["leer"] });
+            assert.equal(conLeer.estado, 403, `se marcó con solo «leer»: ${JSON.stringify(conLeer.json)}`);
+            assert.equal(conLeer.json.error.codigo, "sin_permiso");
+            assert.equal(s.almacen.mensaje(c).leido, false, "el correo se quedó marcado");
+            // Sin `marcar_leido`, leer el correo sigue valiendo con `leer`.
+            const soloLeer = await api.pedir("GET", `/api/v1/correo/correos/${c}`, { permisos: ["leer"] });
+            assert.equal(soloLeer.estado, 200, JSON.stringify(soloLeer.json));
+            assert.equal(s.almacen.mensaje(c).leido, false, "leerlo no puede marcarlo");
+        } finally {
+            api.cerrar();
+        }
+    } finally {
+        s.cerrar();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* Un almacén con una cuenta y un motor sin conectores, para lo que no manda correo.                                   */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+function montarSencillo() {
+    const { carpeta, almacen, cerrar } = almacenTemporal();
+    almacen.guardarCuenta({ id: "aaaa111122", correo: "ana@ejemplo.com", tipo: "imap", nombre: "IMAP", remitentes: [], config: {} });
+    almacen.guardarCarpeta("aaaa111122", { ruta: "INBOX", nombre: "Recibidos", uso: "entrada" });
+    almacen.guardarCarpeta("aaaa111122", { ruta: "Borradores", nombre: "Borradores", uso: "borradores" });
+    const conectores = {
+        imap: async () => { throw new Error("no hay proveedor en esta prueba"); },
+        gmail: () => { throw new Error("no hay proveedor en esta prueba"); },
+        smtp: async () => { throw new Error("no hay proveedor en esta prueba"); },
+        olvidar: () => {}
+    };
+    const motor = crearMotor({ almacen, conectores, log: () => {} });
+    return {
+        almacen, motor, carpeta,
+        cerrar: () => { almacen.cerrar(); rmSync(carpeta, { recursive: true, force: true }); }
+    };
+}
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 1.3. La vuelta del consentimiento OAuth                                                                             */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/** Un servicio de tokens de juguete: comprueba el `code_verifier` (PKCE) y devuelve un `refresh_token`. */
+async function tokenJuguete({ verifica } = {}) {
+    const tokens = [];
+    const servidor = createServer((req, res) => {
+        let cuerpo = "";
+        req.on("data", d => { cuerpo += d; });
+        req.on("end", () => {
+            const p = new URLSearchParams(cuerpo);
+            const datos = Object.fromEntries(p);
+            tokens.push(datos);
+            if (datos.code !== "codigo-bueno") {
+                res.writeHead(400, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: "invalid_grant" }));
+                return;
+            }
+            if (verifica && !verifica(datos)) {
+                res.writeHead(400, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: "invalid_grant", error_description: "PKCE no cuadra" }));
+                return;
+            }
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ access_token: "token-de-juguete", refresh_token: "refresco-de-juguete", expires_in: 3600 }));
+        });
+    });
+    await new Promise(r => servidor.listen(0, "127.0.0.1", r));
+    return {
+        puerto: servidor.address().port,
+        tokens,
+        cerrar: () => new Promise(r => servidor.close(r))
+    };
+}
+
+/** El `S256` de un `code_verifier` (RFC 7636), para comprobar el PKCE como lo haría el proveedor. */
+const retoCon = (createHash, verificador) => createHash("sha256").update(String(verificador)).digest("base64url");
+
+test("1.3: GET /oauth/volver es pública, canjea el código con su state de un solo uso y no repite", async () => {
+    const { createHash } = await import("node:crypto");
+    /** El reto que se pidió al autorizar: el juguete de tokens comprueba que el verificador casa con él. */
+    let retoPkcePedido = null;
+    const tokens = await tokenJuguete({
+        verifica: d => Boolean(d.code_verifier) && retoPkcePedido !== null && retoCon(createHash, d.code_verifier) === retoPkcePedido
+    });
+    const s = montarSencillo();
+    let api = null;
+    try {
+        // El state guarda el reto de PKCE: el juguete de tokens lo comprueba buscando el que se pidió al autorizar.
+        const cuentas = crearCuentasApi({
+            almacen: s.almacen,
+            conectores: { imap: async () => { throw new Error("no"); }, gmail: () => { throw new Error("no"); }, olvidar: () => {} },
+            secretos: s.carpeta,
+            clientes: { google: { cliente: "cliente-de-juguete" } },
+            publica: "https://atenea.ejemplo.com",
+            urls: { google: `http://127.0.0.1:${tokens.puerto}/token`, googleAutorizacion: "https://accounts.google.com/o/oauth2/v2/auth" },
+            log: () => {}
+        });
+        const alta = cuentas.alta({ correo: "ana@ejemplo.org", tipo: "gmail", oauth: { proveedor: "google" } });
+        assert.ok(alta.cuenta.id, JSON.stringify(alta));
+        const autorizar = cuentas.autorizar(alta.cuenta.id);
+        const url = new URL(autorizar.url);
+        assert.equal(url.searchParams.get("state"), autorizar.estado, "la URL lleva el state");
+        const retoPkce = url.searchParams.get("code_challenge");
+        assert.ok(retoPkce, `la URL no lleva code_challenge (PKCE): ${autorizar.url}`);
+        assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+        retoPkcePedido = retoPkce;
+
+        api = await levantarApiDeJuguete({
+            llamar: async () => { throw new Error("no"); },
+            cuentas,
+            idempotencia: s.almacen.idempotencia, guardarIdempotencia: s.almacen.guardarIdempotencia,
+            reservarIdempotencia: s.almacen.reservarIdempotencia, liberarIdempotencia: s.almacen.liberarIdempotencia
+        });
+        // La vuelta llega del navegador: sin sesión y sin permisos, con el sujeto `anonimo` (contrato §3).
+        const volver = await api.pedir("GET", `/api/v1/correo/oauth/volver?code=codigo-bueno&state=${encodeURIComponent(autorizar.estado)}`, {
+            sujeto: "anonimo", permisos: []
+        });
+        assert.equal(volver.estado, 200, `la vuelta del consentimiento contesta ${volver.estado}: ${JSON.stringify(volver.json)}`);
+        assert.equal(volver.json.autorizada, true, JSON.stringify(volver.json));
+        // El código se canjeó con el verificador que casa con el reto.
+        assert.equal(tokens.tokens.length, 1, "no se canjeó el código");
+        assert.ok(tokens.tokens[0].code_verifier, "al canjear no se mandó el code_verifier");
+
+        // Y el state no vale dos veces.
+        const otra = await api.pedir("GET", `/api/v1/correo/oauth/volver?code=codigo-bueno&state=${encodeURIComponent(autorizar.estado)}`, {
+            sujeto: "anonimo", permisos: []
+        });
+        assert.equal(otra.estado, 400, `el state valió dos veces: ${JSON.stringify(otra.json)}`);
+        assert.equal(otra.json.error.codigo, "estado_mal");
+        assert.equal(tokens.tokens.length, 1, "se canjeó el código dos veces");
+    } finally {
+        api?.cerrar();
+        await tokens.cerrar();
+        s.cerrar();
+    }
+});
+
+test("1.3: un state caducado no vale, y el de una cuenta distinta tampoco", async () => {
+    const tokens = await tokenJuguete();
+    const s = montarSencillo();
+    let api = null;
+    try {
+        const cuentas = crearCuentasApi({
+            almacen: s.almacen,
+            conectores: { imap: async () => { throw new Error("no"); }, gmail: () => { throw new Error("no"); }, olvidar: () => {} },
+            secretos: s.carpeta,
+            clientes: {},
+            publica: "https://atenea.ejemplo.com",
+            urls: { google: `http://127.0.0.1:${tokens.puerto}/token` },
+            log: () => {}
+        });
+        const alta = cuentas.alta({ correo: "ana@ejemplo.org", tipo: "gmail", oauth: { proveedor: "google", cliente: "cliente-de-juguete" } });
+        const autorizar = cuentas.autorizar(alta.cuenta.id);
+        api = await levantarApiDeJuguete({
+            llamar: async () => { throw new Error("no"); },
+            cuentas,
+            idempotencia: s.almacen.idempotencia, guardarIdempotencia: s.almacen.guardarIdempotencia,
+            reservarIdempotencia: s.almacen.reservarIdempotencia, liberarIdempotencia: s.almacen.liberarIdempotencia
+        });
+        // Se envejece el state a mano: 10 minutos son la vida que se le da.
+        s.almacen.db.prepare("UPDATE oauth_estados SET creado = ? WHERE estado = ?").run(Date.now() - 11 * 60_000, autorizar.estado);
+        const viejo = await api.pedir("GET", `/api/v1/correo/oauth/volver?code=codigo-bueno&state=${encodeURIComponent(autorizar.estado)}`, {
+            sujeto: "anonimo", permisos: []
+        });
+        assert.equal(viejo.estado, 400, JSON.stringify(viejo.json));
+        assert.equal(viejo.json.error.codigo, "estado_caducado");
+        // Un state que inventado tampoco.
+        const inventado = await api.pedir("GET", "/api/v1/correo/oauth/volver?code=codigo-bueno&state=inventado", {
+            sujeto: "anonimo", permisos: []
+        });
+        assert.equal(inventado.estado, 400, JSON.stringify(inventado.json));
+        assert.equal(inventado.json.error.codigo, "estado_mal");
+        assert.equal(tokens.tokens.length, 0, "se canjeó un código con un state que no valía");
+    } finally {
+        api?.cerrar();
+        await tokens.cerrar();
+        s.cerrar();
+    }
+});

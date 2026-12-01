@@ -1148,10 +1148,15 @@ export function crearMotor({
             };
         }
         if (r.estado === "retenido") {
-            throw new FalloApi(
-                `el servidor de ${cuenta.correo} no respondió y el envío se queda guardado: se reintenta solo (${r.error})`,
-                3, { http: 503, codigoTexto: "envio_en_espera" }
-            );
+            // El envío **está guardado** y saldrá solo: se contesta 200 y se dice, en vez de un 5xx. Un 503 aquí dejaba al cliente
+            // con un error de un envío que sí existía, y su reintento con la misma clave creaba otro (auditoría del PR #2, 1.1b).
+            const guardado = almacen.envio(id);
+            return {
+                id: idC, id_c: idC, envio: id, estado: "en_espera", de: remitente.correo, para,
+                ...(guardado?.retiene_hasta ? { retiene_hasta: new Date(guardado.retiene_hasta).toISOString() } : {}),
+                deshacer: `/api/v1/correo/envios/${id}/deshacer`,
+                aviso: `el servidor de ${cuenta.correo} no respondió y el envío queda guardado: se reintenta solo; con la misma Idempotency-Key no se manda dos veces (${r.error})`
+            };
         }
         if (r.estado === "dudoso") {
             return {

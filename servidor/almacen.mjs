@@ -180,9 +180,13 @@ const ESQUEMA = `
     );
     CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT);
     -- La idempotencia del contrato (§5): repetir la misma clave en 24 h devuelve la misma respuesta sin repetir el efecto.
+    -- La clave es (clave, sujeto, ruta): la misma clave en dos acciones distintas no devuelve la respuesta de la otra
+    -- (auditoría del PR #2, punto 3.2). Y el estado deja reservar la clave antes de tocar el motor ("en_curso"), que es lo que
+    -- impide que dos peticiones a la vez hagan el efecto dos veces (punto 1.1a).
     CREATE TABLE IF NOT EXISTS idempotencia (
-        clave TEXT NOT NULL, sujeto TEXT NOT NULL, creada INTEGER NOT NULL, respuesta TEXT NOT NULL, codigo INTEGER NOT NULL,
-        PRIMARY KEY (clave, sujeto)
+        clave TEXT NOT NULL, sujeto TEXT NOT NULL, ruta TEXT NOT NULL DEFAULT '', creada INTEGER NOT NULL,
+        estado TEXT NOT NULL DEFAULT 'hecha', respuesta TEXT, codigo INTEGER NOT NULL DEFAULT 200,
+        PRIMARY KEY (clave, sujeto, ruta)
     );
     CREATE INDEX IF NOT EXISTS idempotencia_creada ON idempotencia(creada);
     -- Los envíos con su retención (para poder deshacerlos) y su comprobación con el proveedor cuando el resultado es dudoso.
@@ -234,6 +238,21 @@ const MIGRACIONES = [
                 f.id
             );
         }
+    },
+    // 2 → 3: la idempotencia lleva la **ruta** en la clave y un estado que deja reservarla antes de hacer el efecto (auditoría del
+    // PR #2, puntos 1.1a y 3.2). Lo que había guardado se conserva, con la ruta vacía: una respuesta vieja sigue valiendo para su
+    // clave y su sujeto, que es todo lo que se sabía de ella.
+    db => {
+        db.exec(`CREATE TABLE idempotencia_nueva (
+            clave TEXT NOT NULL, sujeto TEXT NOT NULL, ruta TEXT NOT NULL DEFAULT '', creada INTEGER NOT NULL,
+            estado TEXT NOT NULL DEFAULT 'hecha', respuesta TEXT, codigo INTEGER NOT NULL DEFAULT 200,
+            PRIMARY KEY (clave, sujeto, ruta)
+        )`);
+        db.exec(`INSERT INTO idempotencia_nueva (clave, sujeto, ruta, creada, estado, respuesta, codigo)
+                 SELECT clave, sujeto, '', creada, 'hecha', respuesta, codigo FROM idempotencia`);
+        db.exec("DROP TABLE idempotencia");
+        db.exec("ALTER TABLE idempotencia_nueva RENAME TO idempotencia");
+        db.exec("CREATE INDEX IF NOT EXISTS idempotencia_creada ON idempotencia(creada)");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -840,25 +859,63 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     // --- idempotencia (contrato, §5) ----------------------------------------------------------------------------------
 
     /**
-     * La respuesta que ya se dio para una `Idempotency-Key` de este sujeto, o `null`. Se guarda el cuerpo y el código HTTP: repetir
-     * la clave devuelve exactamente lo mismo y no repite el efecto.
+     * La respuesta que ya se dio para una `Idempotency-Key` de este sujeto **y esta ruta**, o `null`. Se guarda el cuerpo y el
+     * código HTTP: repetir la clave devuelve exactamente lo mismo y no repite el efecto. Una clave que se quedó `en_curso` (la
+     * petición que la reservó se murió) no es una respuesta: no cuenta.
      */
-    const idempotencia = ({ clave, sujeto, ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000 }) => {
-        const f = sql("SELECT * FROM idempotencia WHERE clave = ? AND sujeto = ?").get(String(clave), String(sujeto));
+    const idempotencia = ({ clave, sujeto, ruta = "", ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000 }) => {
+        const f = sql("SELECT * FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?").get(String(clave), String(sujeto), String(ruta));
         if (!f) return null;
         if (ahora - f.creada > vigenciaMs) {
-            sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ?").run(String(clave), String(sujeto));
+            sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?").run(String(clave), String(sujeto), String(ruta));
             return null;
         }
+        if (f.estado !== "hecha") return null;
         return { codigo: f.codigo, respuesta: leerJson(f.respuesta, null), creada: f.creada };
     };
 
-    /** Apunta la respuesta de una clave para que repetirla no repita el efecto. Limpia de paso las que ya caducaron. */
-    const guardarIdempotencia = ({ clave, sujeto, codigo = 200, respuesta = null, creada = Date.now() }) => {
+    /**
+     * La clave, **reservada antes de hacer nada**: en una sola transacción se mira y, si no estaba, se apunta `en_curso`. Devuelve
+     * `{ estado: "nueva" }` a quien se la queda, `{ estado: "hecha", codigo, respuesta }` si ya hay respuesta, y
+     * `{ estado: "en_curso", desde }` a quien llega mientras la otra petición trabaja (ese espera y vuelve a mirar). Es lo que
+     * hace que dos peticiones a la vez no hagan el efecto dos veces (auditoría del PR #2, punto 1.1a).
+     *
+     * Una reserva abandonada (el proceso se murió) caduca a los `abandonadaMs` y la siguiente petición se la queda.
+     */
+    const reservarIdempotencia = ({
+        clave, sujeto, ruta = "", ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000, abandonadaMs = 5 * 60_000
+    }) =>
+        enTransaccion(() => {
+            const f = sql("SELECT * FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?")
+                .get(String(clave), String(sujeto), String(ruta));
+            if (f) {
+                const vieja = ahora - f.creada > vigenciaMs;
+                const abandonada = f.estado !== "hecha" && ahora - f.creada > abandonadaMs;
+                if (!vieja && !abandonada) {
+                    if (f.estado === "hecha") return { estado: "hecha", codigo: f.codigo, respuesta: leerJson(f.respuesta, null), desde: f.creada };
+                    return { estado: "en_curso", desde: f.creada };
+                }
+                sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?").run(String(clave), String(sujeto), String(ruta));
+            }
+            sql(
+                "INSERT INTO idempotencia (clave, sujeto, ruta, creada, estado, respuesta, codigo) VALUES (?, ?, ?, ?, 'en_curso', NULL, 200)"
+            ).run(String(clave), String(sujeto), String(ruta), ahora);
+            return { estado: "nueva", desde: ahora };
+        });
+
+    /** Suelta una reserva que no llegó a respuesta (el efecto falló): así el reintento del cliente puede volver a intentarlo. */
+    const liberarIdempotencia = ({ clave, sujeto, ruta = "" }) =>
+        sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ? AND estado = 'en_curso'")
+            .run(String(clave), String(sujeto), String(ruta)).changes > 0;
+
+    /** Apunta la respuesta de una clave (y de paso la da por hecha) para que repetirla no repita el efecto. Limpia lo caducado. */
+    const guardarIdempotencia = ({ clave, sujeto, ruta = "", codigo = 200, respuesta = null, creada = Date.now() }) => {
         sql("DELETE FROM idempotencia WHERE creada < ?").run(creada - 24 * 60 * 60_000);
         sql(
-            "INSERT INTO idempotencia (clave, sujeto, creada, respuesta, codigo) VALUES (?, ?, ?, ?, ?)\n             ON CONFLICT(clave, sujeto) DO UPDATE SET respuesta = excluded.respuesta, codigo = excluded.codigo"
-        ).run(String(clave), String(sujeto), creada, JSON.stringify(respuesta ?? null), Number(codigo) || 200);
+            `INSERT INTO idempotencia (clave, sujeto, ruta, creada, estado, respuesta, codigo) VALUES (?, ?, ?, ?, 'hecha', ?, ?)
+             ON CONFLICT(clave, sujeto, ruta) DO UPDATE SET estado = 'hecha', respuesta = excluded.respuesta, codigo = excluded.codigo,
+                 creada = excluded.creada`
+        ).run(String(clave), String(sujeto), String(ruta), creada, JSON.stringify(respuesta ?? null), Number(codigo) || 200);
         return true;
     };
 
@@ -1011,7 +1068,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         guardarContenido, leerContenido, dirAdjuntos,
         reglas, guardarRegla, borrarRegla,
         encolar, pendientes, cerrarCola, reintentarCola, colaPendiente, colaSinConfirmar, colaSinConfirmarFilas, descartarSinConfirmar,
-        idempotencia, guardarIdempotencia,
+        idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia,
         guardarEnvio, envio, enviosDe, enviosQueTocan, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
         borrador, guardarBorradorVersion, marcarBorrador,
         anotarEvento, escuchar, eventos, limpiarEventos,

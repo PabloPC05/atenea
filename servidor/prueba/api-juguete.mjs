@@ -21,28 +21,40 @@ const esperar = ms => new Promise(r => setTimeout(r, ms));
  */
 export async function levantarApiDeJuguete({
     llamar, cuentas = null, eventos = null, salud = null, idempotencia = null, guardarIdempotencia = null,
+    reservarIdempotencia = null, liberarIdempotencia = null,
     maxEventos = 8, trabajoMs = 110_000
 } = {}) {
     const api = crearApi({
         host: "127.0.0.1", puerto: 0, llamar, cuentas, eventos, salud, idempotencia, guardarIdempotencia,
+        reservarIdempotencia, liberarIdempotencia,
         clave: () => CLAVE_PUERTA, log: () => {}, maxEventos, trabajoMs
     });
     api.arrancar();
     for (let i = 0; i < 100 && !api.direccion(); i += 1) await esperar(10);
     const { port: puerto } = api.direccion();
 
+    // La hora de las firmas: como la de la puerta, pero sin repetirse. Dos peticiones idénticas en el mismo milisegundo daban la
+    // misma firma, y una app que cumple el §4.4 rechaza la segunda (es una firma repetida). La puerta de verdad tampoco firma dos
+    // veces igual: esto es lo que hace el reloj cuando se le piden dos cosas a la vez.
+    let ultimaHora = 0;
+    const siguienteHora = () => {
+        ultimaHora = Math.max(Date.now(), ultimaHora + 1);
+        return ultimaHora;
+    };
+
     async function pedir(metodo, ruta, {
-        cuerpo = null, sujeto = "agente:pruebas", permisos = ["leer"], clave = CLAVE_PUERTA, hora = Date.now(),
+        cuerpo = null, sujeto = "agente:pruebas", permisos = ["leer"], clave = CLAVE_PUERTA, hora = null,
         firma = null, cabeceras = {}, idempotencia: claveIdem = null
     } = {}) {
         const crudo = cuerpo === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(cuerpo));
         const lista = Array.isArray(permisos) ? permisos.join(",") : String(permisos);
+        const laHora = hora === null ? siguienteHora() : hora;
         const cabecerasConFirma = {
             ...cabeceras,
             "X-Atenea-Sujeto": sujeto,
             "X-Atenea-Permisos": lista,
-            "X-Atenea-Hora": String(hora),
-            "X-Atenea-Firma": firma ?? firmar(clave, { metodo, ruta, sujeto, permisos: lista, hora, cuerpo: crudo })
+            "X-Atenea-Hora": String(laHora),
+            "X-Atenea-Firma": firma ?? firmar(clave, { metodo, ruta, sujeto, permisos: lista, hora: laHora, cuerpo: crudo })
         };
         if (crudo.length) cabecerasConFirma["Content-Type"] = "application/json";
         if (claveIdem) cabecerasConFirma["Idempotency-Key"] = claveIdem;
