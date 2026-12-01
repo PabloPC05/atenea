@@ -41,7 +41,7 @@ export function firmar({ clave, metodo, ruta, sujeto, permisos, hora, cuerpo = "
 }
 
 /** Las cabeceras que pondría la puerta, con la firma de verdad. */
-export function cabecerasDeLaPuerta({ clave, metodo, ruta, sujeto = "agente:prueba", permisos = "leer,enviar,gestionar", hora = Date.now(), cuerpo = "" }) {
+export function cabecerasDeLaPuerta({ clave, metodo, ruta, sujeto = "agente:prueba", permisos = "leer,enviar,gestionar", hora = horaDePeticion(), cuerpo = "" }) {
   return {
     "x-atenea-sujeto": sujeto,
     "x-atenea-permisos": permisos,
@@ -59,6 +59,16 @@ export async function esperarHasta(comprobar, { limiteMs = 3000, cadaMs = 25, qu
     if (Date.now() > fin) throw new Error(`se acabó la espera de ${que}`);
     await new Promise((r) => setTimeout(r, cadaMs));
   }
+}
+
+/**
+ * La hora de una petición firmada. Como la puerta de verdad, cada petición lleva su propia hora: dos peticiones
+ * idénticas en el mismo milisegundo darían la misma firma, y §4.4 dice que una firma solo vale una vez.
+ */
+let ultimaHora = 0;
+export function horaDePeticion() {
+  ultimaHora = Math.max(Date.now(), ultimaHora + 1);
+  return ultimaHora;
 }
 
 /** La clave compartida de las pruebas (no es un secreto de nadie, y no sale de aquí). */
@@ -201,6 +211,8 @@ export async function conServidor(cuerpo, { config: extra = {}, preparar = null 
     maxTexto: 100_000,
     exclusiones: "",
     esperaHashS: 0,
+    firmasVentanaMs: 60_000,
+    eventosMaximos: 8,
     ...extra,
   };
   const piezas = montar(config);
@@ -221,7 +233,7 @@ export async function conServidor(cuerpo, { config: extra = {}, preparar = null 
  * Una petición firmada de verdad. `cuerpo` puede ser un objeto (va en JSON), un Buffer (va tal cual) o nada.
  * `firmaMal` manda una firma que no cuadra, para probar el 401.
  */
-export async function pedirFirmada(base, { metodo = "GET", ruta = "/", cuerpo = null, clave = CLAVE_DE_PRUEBA, sujeto = "agente:prueba", permisos = "leer,enviar,gestionar", hora = Date.now(), firmaMal = false, cabeceras = {}, flujo = false } = {}) {
+export async function pedirFirmada(base, { metodo = "GET", ruta = "/", cuerpo = null, clave = CLAVE_DE_PRUEBA, sujeto = "agente:prueba", permisos = "leer,enviar,gestionar", hora = horaDePeticion(), firmaMal = false, cabeceras = {}, flujo = false } = {}) {
   let enviar = null;
   let tipoCuerpo = null;
   if (cuerpo !== null && cuerpo !== undefined) {

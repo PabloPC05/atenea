@@ -1,21 +1,27 @@
+// Atenea · Archivos — el servidor de archivos de Atenea.
+// Copyright (C) 2026 los autores de Atenea.
+// Licencia: AGPL-3.0 (ver LICENSE en la raíz del repositorio).
+//
 // El servidor HTTP de Archivos: comprueba la firma de la puerta, lee el cuerpo con su límite y reparte por la API.
 //
 // Escucha solo en 127.0.0.1 (o donde diga la configuración): delante va la puerta, que es lo único expuesto (§3). Aquí
 // se aceptan las rutas con el prefijo de la app (`/api/v1/archivos/buscar`, tal como llegan si se llama directo) y sin
 // él (`/buscar`, tal como las deja la puerta al quitarlo), y la firma vale con cualquiera de las dos formas.
 //
-// Lo público (`/publico/<token>`) no lleva firma: el token es la credencial. La puerta tiene que dejar pasar ese prefijo
-// sin firmar; está contado en docs/API.md.
+// Lo público (`/compartido/<token>`, y `/publico/<token>` como alias) se atiende antes de mirar la firma: el token es la
+// credencial. El contrato (§3, v0.3) dice que la puerta pasa las rutas públicas con `X-Atenea-Sujeto: anonimo` y sin
+// permisos; si llegan firmadas se aceptan igual (las cabeceras no se miran) y si la puerta las deja pasar sin firmar,
+// también. Está contado en docs/API.md.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { Fallo, noEsta } from "./errores.mjs";
+import { Fallo, noEsta, sinFirma } from "./errores.mjs";
 import { absolutaDe, nombreDe } from "./rutas.mjs";
 import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, drenar, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
-import { comprobarFirma, exigirCabecerasDeLaPuerta, sha256Hex } from "./puerta.mjs";
+import { comprobarFirma, crearGuardaDeFirmas, exigirCabecerasDeLaPuerta, sha256Hex } from "./puerta.mjs";
 
 /** El prefijo con el que se llama a Archivos cuando no se pasa por la puerta (§3: la puerta lo quita). */
 const PREFIJO = "/api/v1/archivos";
@@ -33,9 +39,10 @@ export function formasDeRuta(pathname, search = "") {
 /** El cuerpo de una subida a un archivo temporal, calculando su sha256 por el camino (para la firma). */
 async function aTemporal(req, { carpeta, maximo, que }) {
   mkdirSync(carpeta, { recursive: true });
-  const ruta = join(carpeta, `subiendo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+  const ruta = join(carpeta, `subiendo-${Date.now().toString(36)}-${randomBytes(8).toString("hex")}`);
   const firma = createHash("sha256");
-  const salida = createWriteStream(ruta);
+  // `wx`: si en ese nombre hay algo (un enlace simbólico plantado, por ejemplo), falla en vez de escribir por él.
+  const salida = createWriteStream(ruta, { flags: "wx" });
   const falloDeEscritura = new Promise((_, mal) => salida.once("error", mal));
   try {
     const total = await Promise.race([
@@ -65,6 +72,9 @@ async function aTemporal(req, { carpeta, maximo, que }) {
 /** El servidor. Devuelve cómo escuchar, cómo pararlo y su dirección. */
 export function crearServidor({ config, indice, api, enlaces, operaciones, idempotencia, version }) {
   const carpetaTemporal = join(config.raiz, config.metadatos, "subidas");
+  // §4.4: una firma vale una vez. Las aceptadas se recuerdan la ventana (60 s) para que una petición capturada no se
+  // pueda repetir.
+  const firmasVistas = crearGuardaDeFirmas({ ventanaMs: config.firmasVentanaMs ?? 60_000 });
 
   /** La ruta absoluta de lo que sirve un enlace: por `absolutaDe`, para que un enlace simbólico no lo saque de la raíz.
    * Como es una ruta pública, cualquier cosa que no sea un documento de la carpeta es un 404, sin explicar nada. */
@@ -180,9 +190,16 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       }
 
       // Lo público: el token es la credencial, no hay firma de la puerta.
-      const publico = /^\/publico\/([^/]+)$/.exec(ruta);
+      const publico = /^\/(?:compartido|publico)\/([^/]+)$/.exec(ruta);
       if (publico) {
-        await atenderPublica({ req, res, metodo, token: decodeURIComponent(publico[1]), url });
+        let token;
+        try {
+          token = decodeURIComponent(publico[1]);
+        } catch {
+          // `/publico/%zz` no es un token: un 404, no un 500 con su traza en el registro.
+          throw noEsta("Este enlace no existe.");
+        }
+        await atenderPublica({ req, res, metodo, token, url });
         return;
       }
 
@@ -215,6 +232,10 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
         sha256Cuerpo,
         ahora: Date.now(),
       });
+      // Y una firma vale una sola vez: si ya se aceptó dentro de la ventana, es una petición capturada que se repite.
+      if (!firmasVistas.apuntar(peticion.firma)) {
+        throw sinFirma("Esta firma ya se usó: una petición firmada no se repite (cada una lleva su hora).");
+      }
 
       // El cuerpo es JSON solo si lo dice su tipo (o si empieza como un objeto). Los trozos de una subida son bytes
       // tal cual y no se tocan.

@@ -272,7 +272,7 @@ test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma"
     const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
     assert.equal(enlace.estado, 200);
     assert.equal(enlace.datos.usos, 1, "de un solo uso por defecto");
-    assert.match(enlace.datos.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/publico\/[A-Za-z0-9_-]{43}$/);
+    assert.match(enlace.datos.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/compartido\/[A-Za-z0-9_-]{43}$/);
     const rutaPublica = new URL(enlace.datos.url).pathname;
 
     // Sin firma: el token es la credencial.
@@ -306,7 +306,7 @@ test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma"
     void config;
 
     // El token no se puede inventar.
-    const inventado = await fetch(`${base}/api/v1/archivos/publico/${"a".repeat(43)}`);
+    const inventado = await fetch(`${base}/api/v1/archivos/compartido/${"a".repeat(43)}`);
     assert.equal(inventado.status, 404);
   });
 });
@@ -550,7 +550,7 @@ test("un enlace simbólico a un archivo no saca el servidor de la carpeta raíz"
     indice.bd
       .prepare("INSERT INTO enlaces (id, token_sha256, tipo, archivo_id, ruta, carpeta, nombre, creado, caduca, usos, usos_hechos) VALUES (?, ?, 'descarga', ?, ?, NULL, ?, ?, ?, 1, 0)")
       .run("e_00000001", enlaces.hashToken(token), "f_00000001", "enlace.txt", "enlace.txt", ahoraIso(), msAIso(Date.now() + 3600 * 1000));
-    const publica = await fetch(`${base}/publico/${token}`);
+    const publica = await fetch(`${base}/compartido/${token}`);
     assert.equal(publica.status, 404);
     assert.ok(!(await publica.text()).includes(SECRETO));
   });
@@ -709,4 +709,106 @@ test("una búsqueda dentro del texto deja contestar a /salud mientras trabaja", 
     assert.equal(respuesta.estado, 200);
     assert.equal(respuesta.datos.total, 0);
   });
+});
+
+test("la ruta pública se llama /compartido y /publico sigue valiendo; un token roto es 404, no 500", async () => {
+  // §3 (v0.3): lo público de Archivos es `/compartido/<token>`. Se mantiene `/publico/` como alias para lo que ya
+  // estuviera publicado. Y `/compartido/%zz` no es un token: un 404, no un 500 con su traza en el registro.
+  await conServidor(async ({ pedir, base }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=alias.txt", cuerpo: Buffer.from("por los dos nombres") });
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id, usos: 2 } });
+    const token = enlace.datos.token;
+
+    const porCompartido = await fetch(`${base}/compartido/${token}`);
+    assert.equal(porCompartido.status, 200);
+    const porPublico = await fetch(`${base}/publico/${token}`);
+    assert.equal(porPublico.status, 200, "el nombre viejo sigue valiendo");
+
+    for (const ruta of ["/compartido/%zz", "/publico/%zz"]) {
+      const rota = await fetch(`${base}${ruta}`);
+      assert.equal(rota.status, 404, `${ruta} no es un token`);
+      const cuerpo = await rota.json();
+      assert.equal(cuerpo.error.codigo, "no_encontrado");
+    }
+  });
+});
+
+test("una descarga cortada por el cliente no deja una traza de 500 en el registro", async () => {
+  // El corte de una descarga a medias (`ERR_STREAM_PREMATURE_CLOSE`) se trataba como un fallo del servidor y cada corte
+  // ensuciaba el registro. Y el uso del enlace se devuelve igual: un corte de red no gasta un enlace de un solo uso.
+  const errores = [];
+  const original = console.error;
+  console.error = (...argumentos) => errores.push(argumentos.join(" "));
+  try {
+    await conServidor(async ({ pedir, base }) => {
+      const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=corte.bin", cuerpo: Buffer.alloc(8 * 1024 * 1024, 0x61) });
+      const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id } });
+      const rutaPublica = new URL(enlace.datos.url).pathname;
+
+      const respuesta = await fetch(`${base}${rutaPublica}`);
+      const lector = respuesta.body.getReader();
+      await lector.read(); // se lee un trozo y se corta, como un navegador que se cierra
+      await lector.cancel();
+      await new Promise((listo) => setTimeout(listo, 100));
+
+      const trazadas = errores.filter((linea) => linea.includes("ERR_STREAM_PREMATURE_CLOSE") || linea.includes("Error ["));
+      assert.deepEqual(trazadas, [], "un corte del cliente no es un 500 del servidor");
+
+      // El enlace no se ha gastado con el corte.
+      const entera = await fetch(`${base}${rutaPublica}`);
+      assert.equal(entera.status, 200);
+      await entera.arrayBuffer();
+    });
+  } finally {
+    console.error = original;
+  }
+});
+
+test("el listado de una carpeta dice si se ha truncado, y un nombre raro no rompe el Content-Disposition", async () => {
+  await conServidor(async ({ pedir }) => {
+    const subida = await pedir({ metodo: "POST", ruta: `/subir?nombre=${encodeURIComponent("informe' (1).txt")}`, cuerpo: Buffer.from("x") });
+    assert.equal(subida.estado, 200);
+
+    const lista = await pedir({ ruta: "/archivos" });
+    assert.equal(lista.datos.truncado, false, "con pocas cosas no se trunca, y lo dice");
+
+    const descarga = await pedir({ ruta: `/descargar?id=${subida.datos.id}` });
+    const disposicion = descarga.cabeceras.get("content-disposition");
+    // RFC 5987: `'`, `(`, `)` y `*` no son `attr-char` y tienen que ir escapados.
+    assert.ok(!/[()']/.test(disposicion.split("filename*=UTF-8''")[1]), `el filename* va escapado: ${disposicion}`);
+    assert.match(disposicion, /filename\*=UTF-8''informe%27%20%281%29\.txt/);
+  });
+});
+
+test("los eventos tienen un tope de conexiones por sujeto", async () => {
+  // `/eventos` es SSE: una conexión no se cierra sola. Sin tope, un cliente con un bucle deja al servidor con las que
+  // quiera abiertas.
+  await conServidor(
+    async ({ base, config }) => {
+      const abrir = async () => {
+        const respuesta = await fetch(`${base}/eventos`, { headers: cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/eventos" }) });
+        if (respuesta.status !== 200) return { respuesta, lector: null };
+        const lector = respuesta.body.getReader();
+        await lector.read();
+        return { respuesta, lector };
+      };
+
+      const una = await abrir();
+      const dos = await abrir();
+      const tres = await abrir();
+      assert.equal(una.respuesta.status, 200);
+      assert.equal(dos.respuesta.status, 200);
+      assert.equal(tres.respuesta.status, 429, "la tercera conexión del mismo sujeto no entra");
+      assert.equal((await tres.respuesta.json()).error.codigo, "demasiadas_conexiones");
+
+      // Al cerrar una, vuelve a haber sitio.
+      await una.lector.cancel();
+      await dos.lector.cancel();
+      await new Promise((listo) => setTimeout(listo, 50));
+      const otra = await abrir();
+      assert.equal(otra.respuesta.status, 200);
+      await otra.lector.cancel();
+    },
+    { config: { eventosMaximos: 2 } },
+  );
 });

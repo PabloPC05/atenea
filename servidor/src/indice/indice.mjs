@@ -1,3 +1,7 @@
+// Atenea · Archivos — el servidor de archivos de Atenea.
+// Copyright (C) 2026 los autores de Atenea.
+// Licencia: AGPL-3.0 (ver LICENSE en la raíz del repositorio).
+//
 // El índice: un ID fijo por archivo (`f_` y 8 caracteres, §6) en una SQLite, y el escaneo que lo mantiene al día.
 //
 // Un renombrado no puede cambiar el ID —lo guardan las citas de la memoria— así que al escanear hay que reconocer el

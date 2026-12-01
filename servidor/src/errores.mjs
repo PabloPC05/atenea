@@ -24,3 +24,4 @@ export const noEsta = (mensaje = "No existe ese archivo o esa carpeta.") => new 
 export const conflicto = (mensaje) => new Fallo(409, "conflicto", mensaje);
 export const demasiadoGrande = (mensaje) => new Fallo(413, "demasiado_grande", mensaje);
 export const noSePuede = (mensaje) => new Fallo(422, "no_se_puede", mensaje);
+export const demasiadasConexiones = (mensaje) => new Fallo(429, "demasiadas_conexiones", mensaje);

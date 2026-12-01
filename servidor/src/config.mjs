@@ -59,6 +59,10 @@ export function cargarConfig(entorno = process.env) {
     maxEnlace: maxEnlaceMb * 1024 * 1024,
     /** Los días que se guarda lo borrado antes de purgarlo (§ del encargo: 30). */
     papeleraDias: entero(entorno, "ATENEA_ARCHIVOS_PAPELERA_DIAS", 30),
+    /** Cuánto se recuerdan las firmas aceptadas (§4.4: la ventana, 60 s), para que no se pueda repetir una petición. */
+    firmasVentanaMs: entero(entorno, "ATENEA_ARCHIVOS_FIRMAS_SEGUNDOS", 60) * 1000,
+    /** Cuántas conexiones de `/eventos` (SSE) se admiten a la vez por sujeto. */
+    eventosMaximos: entero(entorno, "ATENEA_ARCHIVOS_EVENTOS_MAXIMOS", 8),
     /** Cada cuánto se escanea la carpeta. 0 lo apaga (las pruebas lo apagan y llaman al escaneo a mano). */
     escaneoMs: entero(entorno, "ATENEA_ARCHIVOS_ESCANEO_SEGUNDOS", 300) * 1000,
     /** Cuánto dura una respuesta guardada por Idempotency-Key (§5: 24 h). */

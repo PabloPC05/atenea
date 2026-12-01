@@ -1,3 +1,7 @@
+// Atenea · Archivos — el servidor de archivos de Atenea.
+// Copyright (C) 2026 los autores de Atenea.
+// Licencia: AGPL-3.0 (ver LICENSE en la raíz del repositorio).
+//
 // El arranque del servidor de Archivos.
 //
 //   ATENEA_ARCHIVOS_RAIZ=/var/lib/atenea-archivos/archivos \
@@ -71,9 +75,22 @@ export async function arrancar({ entorno = process.env } = {}) {
   const idempotencia = setInterval(() => piezas.idempotencia.limpiar(), 3600 * 1000);
   idempotencia.unref?.();
 
+  // La papelera caduca aunque el escaneo esté apagado (`ATENEA_ARCHIVOS_ESCANEO_SEGUNDOS=0`): la purga también corre
+  // por su cuenta, que si no apagar el escaneo apagaba la caducidad de los 30 días.
+  const purga = setInterval(() => {
+    try {
+      const purgados = piezas.indice.purgar();
+      if (purgados > 0) console.log(`papelera: ${purgados} purgados`);
+    } catch (error) {
+      console.error("papelera: falló", error);
+    }
+  }, 3600 * 1000);
+  purga.unref?.();
+
   const cerrar = async () => {
     if (temporizador) clearInterval(temporizador);
     clearInterval(idempotencia);
+    clearInterval(purga);
     await piezas.servidor.cerrar();
     piezas.indice.cerrar();
   };

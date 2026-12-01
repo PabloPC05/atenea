@@ -5,9 +5,9 @@
 // - Se reclama de forma atómica al empezar a servir: si la descarga o la subida se corta a medias, se devuelve el uso y
 //   el enlace sigue valiendo mientras no caduque. Así «un solo uso» no se gasta con un corte de red.
 // - Caduca (7 días por defecto, 30 como mucho) y se puede revocar en cualquier momento; la siguiente petición ya no vale.
-// - Se sirven por la ruta pública `/publico/<token>`, donde el token es la única credencial: la puerta tiene que dejar
-//   pasar `/publico/` de Archivos sin firmar. Está contado en docs/API.md y en el PR, porque el contrato (§3) no dice
-//   todavía cómo se llega a una ruta pública de una app.
+// - Se sirven por la ruta pública `/compartido/<token>` (el nombre del contrato, §3), con `/publico/<token>` como alias,
+//   y el token es la única credencial: la puerta las pasa con `X-Atenea-Sujeto: anonimo` y sin permisos, y aquí se
+//   atienden antes de mirar la firma. Está contado en docs/API.md.
 
 import { createHash, randomBytes } from "node:crypto";
 import { conflicto, malPeticion, noEsta } from "./errores.mjs";
@@ -63,7 +63,7 @@ export function crearEnlaces({ indice, config }) {
   const COLUMNAS = "id, token_sha256, tipo, archivo_id, ruta, carpeta, nombre, creado, caduca, usos, usos_hechos, revocado, sujeto, usado, ip, bytes";
 
   /** La dirección pública de un enlace. */
-  const urlDe = (token) => `${config.urlPublica}/api/v1/archivos/publico/${token}`;
+  const urlDe = (token) => `${config.urlPublica}/api/v1/archivos/compartido/${token}`;
 
   /**
    * Crea un enlace. `tipo` es «descarga» (de un documento) o «subida» (a una carpeta, con un nombre). `caducaSegundos`

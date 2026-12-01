@@ -29,14 +29,24 @@ export function responderJson(res, estado, datos, cabeceras = {}) {
   res.end(cuerpo);
 }
 
+/**
+ * Los errores que provoca quien llama al cortar la conexión (cerró el navegador a mitad de una descarga, se fue la red):
+ * no son un fallo del servidor y no tienen que dejar una traza de 500 en el registro cada vez.
+ */
+const CORTES_DE_QUIEN_LLAMA = new Set(["ECONNRESET", "EPIPE", "ERR_STREAM_PREMATURE_CLOSE", "ABORT_ERR", "ERR_CANCELED"]);
+
 /** El error, con la forma del contrato: `{ error: { codigo, mensaje } }`. */
 export function responderFallo(res, fallo) {
   const conocido = fallo instanceof Fallo;
-  const estado = conocido ? fallo.estado : 500;
+  const corte = !conocido && CORTES_DE_QUIEN_LLAMA.has(fallo?.code);
+  const estado = conocido ? fallo.estado : corte ? 400 : 500;
   const cuerpo = conocido
     ? fallo.cuerpo()
-    : { error: { codigo: "error_interno", mensaje: "Algo ha fallado en el servidor. Está en su registro." } };
-  if (estado >= 500) console.error("[archivos]", fallo?.stack ?? fallo);
+    : corte
+      ? { error: { codigo: "peticion_cortada", mensaje: "La petición se cortó a medias." } }
+      : { error: { codigo: "error_interno", mensaje: "Algo ha fallado en el servidor. Está en su registro." } };
+  if (estado >= 500 && !corte) console.error("[archivos]", fallo?.stack ?? fallo);
+  // Si ya se habían enviado las cabeceras (una descarga a medias), no hay nada que contestar.
   responderJson(res, estado, cuerpo, estado === 401 ? { "www-authenticate": 'Atenea realm="archivos"' } : {});
 }
 
@@ -213,5 +223,7 @@ export function disposicion(nombre, { enLinea = false } = {}) {
   const tipo = enLinea ? "inline" : "attachment";
   const seguro = String(nombre).replace(/["\\\r\n]/g, "_");
   const ascii = seguro.replace(/[^\x20-\x7e]/g, "_");
-  return `${tipo}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(seguro)}`;
+  // `encodeURIComponent` deja pasar `'`, `(`, `)` y `*`, que no son `attr-char` en RFC 5987: se escapan a mano.
+  const rfc5987 = encodeURIComponent(seguro).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${tipo}; filename="${ascii}"; filename*=UTF-8''${rfc5987}`;
 }

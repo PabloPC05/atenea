@@ -1,19 +1,24 @@
+// Atenea · Archivos — el servidor de archivos de Atenea.
+// Copyright (C) 2026 los autores de Atenea.
+// Licencia: AGPL-3.0 (ver LICENSE en la raíz del repositorio).
+//
 // La API de Archivos (§5, §6, §7 y §8 del contrato), en su prefijo: `/api/v1/archivos/…`.
 //
 // Las rutas de aquí están ya sin el prefijo (la puerta lo quita, §3): `/buscar`, `/leer`, `/descargar`… El servidor
 // acepta las dos formas, con prefijo y sin él, para que valga detrás de la puerta y sola en las pruebas.
 
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { conflicto, malPeticion, noEsta, noSePuede } from "./errores.mjs";
+import { conflicto, demasiadasConexiones, malPeticion, noEsta, noSePuede } from "./errores.mjs";
 import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
 import { exigirPermiso } from "./puerta.mjs";
 import { METADATOS, absolutaDe, limpiarRuta, nombreDe } from "./rutas.mjs";
 import { SinTexto, extraerTexto, podeLeerTexto, trozoAlrededor } from "./texto.mjs";
 import { ahoraIso, msAIso, plano } from "./tiempo.mjs";
 
-/** Lo más grande que se lee de una carpeta de una vez al listar (una carpeta con 100 000 cosas se pagina igual). */
+/** Lo más que se lista de una carpeta de una vez; si hay más, la respuesta lo dice con `truncado: true`. */
 const MAX_ENTRADAS_CARPETA = 20000;
 /** Cuántos documentos se abren para buscar dentro de su texto en una búsqueda: es lo caro de la búsqueda. */
 const MAX_DOCUMENTOS_CONTENIDO = 200;
@@ -71,6 +76,8 @@ function paginar(elementos, { limite, despues, clave = (e) => e.ruta }) {
 export function crearApi({ config, indice, operaciones, enlaces, version }) {
   const rutas = [];
   const ruta = (metodo, patron, permiso, hacer, opciones = {}) => rutas.push({ metodo, patron, permiso, hacer, ...opciones });
+  /** Los flujos de eventos abiertos de cada sujeto (para el tope de `ATENEA_ARCHIVOS_EVENTOS_MAXIMOS`). */
+  const flujosAbiertos = new Map();
 
   // --- ayudar ----------------------------------------------------------------------------------------------
 
@@ -136,12 +143,14 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       total++;
       if (total >= MAX_ENTRADAS_CARPETA) break;
     }
+    // Un tope hay; lo que no puede es callarse.
+    const truncado = total >= MAX_ENTRADAS_CARPETA;
     elementos.sort((a, b) => {
       if (a.tipo !== b.tipo) return a.tipo === "carpeta" ? -1 : 1;
       return a.titulo.localeCompare(b.titulo, "es", { numeric: true });
     });
     const pagina = paginar(elementos, { limite, despues });
-    return { carpeta, total: elementos.length, elementos: pagina.elementos, siguiente: pagina.siguiente };
+    return { carpeta, total: elementos.length, truncado, elementos: pagina.elementos, siguiente: pagina.siguiente };
   }
 
   /** GET /buscar: por nombre y por el texto de los documentos (§7). Devuelve la forma del contrato. */
@@ -358,6 +367,8 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   // Las subidas por trozos: se puede cortar y seguir donde se quedó.
 
   const unaSubida = (id) => {
+    // La id viene de fuera: si no tiene la forma que se da (s_ y letras y números), no hay subida que mirar.
+    if (!/^s_[a-z0-9]+$/.test(String(id ?? ""))) return null;
     const fila = indice.bd.prepare("SELECT id, carpeta, nombre, bytes, recibidos, creada, caduca, cerrada, archivo_id, sujeto FROM subidas WHERE id = ?").get(id);
     return fila ? { ...fila, recibidos: Number(fila.recibidos), bytes: fila.bytes === null ? null : Number(fila.bytes) } : null;
   };
@@ -374,11 +385,11 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     if (bytes !== null && bytes > config.maxSubida) {
       throw noSePuede(`Esa subida pasa del límite de ${Math.round(config.maxSubida / 1024 / 1024)} MB.`);
     }
-    const id = `s_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    const id = `s_${Date.now().toString(36)}${randomBytes(4).toString("hex")}`;
     indice.bd.prepare("INSERT INTO subidas (id, carpeta, nombre, bytes, recibidos, creada, caduca, cerrada, archivo_id, sujeto) VALUES (?, ?, ?, ?, 0, ?, ?, NULL, NULL, ?)")
       .run(id, destino.carpeta, destino.nombre, bytes, ahoraIso(), msAIso(Date.now() + 24 * 3600 * 1000), sujeto ?? null);
     mkdirSync(indice.carpetaSubidas, { recursive: true });
-    writeFileSync(parteDe(id), Buffer.alloc(0));
+    writeFileSync(parteDe(id), Buffer.alloc(0), { flag: "wx" });
     return { id, carpeta: destino.carpeta, nombre: destino.nombre, bytes, recibidos: 0, caduca: unaSubida(id).caduca };
   }
 
@@ -494,7 +505,15 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
    * GET /eventos: los eventos en flujo (Server-Sent Events), con `Last-Event-ID` para no perder ninguno al reconectar.
    * Cada evento es `{ tipo, id, fecha, datos }`; el `id:` de SSE es la secuencia, que sirve de `Last-Event-ID`.
    */
-  function eventos({ req, res }) {
+  function eventos({ req, res, sujeto }) {
+    // Un tope de flujos abiertos por sujeto: una conexión SSE no se cierra sola, y sin tope un cliente con un bucle
+    // deja el servidor con las que quiera.
+    const abiertos = flujosAbiertos.get(sujeto) ?? 0;
+    if (abiertos >= config.eventosMaximos) {
+      throw demasiadasConexiones(`Ya hay ${abiertos} conexiones de eventos abiertas para ${sujeto}: cierra alguna (o sube ATENEA_ARCHIVOS_EVENTOS_MAXIMOS).`);
+    }
+    flujosAbiertos.set(sujeto, abiertos + 1);
+
     const ultimo = Number(req.headers["last-event-id"] ?? 0);
     res.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -517,9 +536,15 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     }, 25000);
     latido.unref?.();
 
+    let cerrado = false;
     const cerrar = () => {
+      if (cerrado) return;
+      cerrado = true;
       clearInterval(latido);
       indice.emisor.off("evento", enviar);
+      const cuantos = (flujosAbiertos.get(sujeto) ?? 1) - 1;
+      if (cuantos > 0) flujosAbiertos.set(sujeto, cuantos);
+      else flujosAbiertos.delete(sujeto);
     };
     req.on("close", cerrar);
     req.on("error", cerrar);

@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+// Atenea · Archivos — el servidor de archivos de Atenea.
+// Copyright (C) 2026 los autores de Atenea.
+// Licencia: AGPL-3.0 (ver LICENSE en la raíz del repositorio).
+//
 // Adoptar el índice del sistema anterior en el de Archivos, sin cambiar ningún ID.
 //
 //   node bin/adoptar-indice.mjs --desde /var/lib/instalacion-anterior/indice/index.sqlite \
@@ -56,15 +60,18 @@ async function principal() {
   }
 
   const config = cargarConfig();
+  // Con `--simular` el índice de destino no se abre: abrirlo crea el fichero y su carpeta, y simular no escribe nada.
+  // Una base en memoria tiene el mismo esquema y se va con el proceso.
+  const destino = opciones.simular ? ":memory:" : (opciones.indice ?? config.indice);
   const indice = abrirIndice({
-    rutaBd: opciones.indice ?? config.indice,
+    rutaBd: destino,
     raiz: opciones.raiz ?? config.raiz,
     papeleraDias: config.papeleraDias,
   });
 
   try {
     console.log(`adoptar-indice: de ${opciones.desde}`);
-    console.log(`               a ${opciones.indice ?? config.indice}`);
+    console.log(`               a ${opciones.simular ? "una base en memoria (simulación)" : destino}`);
     if (opciones.simular) console.log("               (simulación: no se escribe nada)");
     const informe = adoptar(indice, { desde: opciones.desde, simular: opciones.simular === true });
     console.log("");

@@ -5,8 +5,10 @@
 // único parcial, `meta` y `doc_refs`), y sus filas se rellenan con inodos, tamaños y fechas de archivos de verdad.
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { adoptar } from "../src/indice/adopcion.mjs";
@@ -311,4 +313,31 @@ test("el informe cuenta los IDs que no acaban en el mismo estado, no solo si la 
     assert.equal(informe.idsCambiados, 1, "antes siempre decía 0: ahora se mira la ruta y el estado");
     assert.deepEqual(informe.conflictos, []);
   });
+});
+
+test("--simular no crea el índice de destino (la CLI de verdad)", async () => {
+  // `--simular` abría el índice de destino, y abrirlo hace `mkdirSync` y crea el fichero: la documentación decía «simular
+  // no escribe». Ahora la simulación va sobre una base en memoria.
+  const servidor = dirname(dirname(fileURLToPath(import.meta.url)));
+  const carpeta = carpetaTemporal();
+  const raiz = join(carpeta, "archivos");
+  const rutaVieja = join(carpeta, "viejo", "index.sqlite");
+  const destino = join(carpeta, "nuevo", "index.sqlite");
+  try {
+    escribir(raiz, "notas.txt", "unas notas");
+    crearIndiceViejo(rutaVieja, raiz, [{ id: "f_0tt4v9zw", path: "notas.txt" }]);
+
+    const entorno = { ...process.env };
+    delete entorno.LD_LIBRARY_PATH; // el del sistema aquí rompe `node`
+    const salida = execFileSync(
+      process.execPath,
+      ["--disable-warning=ExperimentalWarning", join("bin", "adoptar-indice.mjs"), "--desde", rutaVieja, "--indice", destino, "--raiz", raiz, "--simular"],
+      { cwd: servidor, encoding: "utf8", env: entorno },
+    );
+    assert.match(salida, /simulación: no se escribe nada/);
+    assert.match(salida, /archivos adoptados: +1/);
+    assert.equal(existsSync(destino), false, "simular no puede crear el fichero del índice");
+  } finally {
+    borrarCarpeta(carpeta);
+  }
 });
