@@ -173,29 +173,52 @@ test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () =
   assert.equal(escritura.status, 404);
 });
 
-test("un enlace se enseña en el navegador y los bytes se quedan para quien pide bytes", async () => {
-  const pagina = await pedir("/publico/tok-vivo", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "text/html,application/xhtml+xml" });
-  assert.equal(pagina.status, 200);
-  assert.equal(pagina.headers.get("content-disposition"), null, "la página no es la descarga");
-  const html = await pagina.text();
-  assert.match(html, /tasa\.pdf/, "el nombre del documento");
-  assert.match(html, /18 B|B/, "el tamaño");
-  assert.match(html, /href="\?descargar=1"/, "el botón de descargar");
-  assert.match(html, /href="\.\/compartido\.css"/, "la hoja de la suite, que también se ve sin sesión");
+test("la página de un enlace se enseña en su ruta canónica, /compartido/<token>", async () => {
+  // La canónica es la que da la API al crear el enlace (`/api/v1/archivos/compartido/<token>`), así que el navegador
+  // llega aquí por `/compartido/<token>` y, entrada por la web, por `/archivos/compartido/<token>`.
+  for (const [ruta, original] of [
+    ["/compartido/tok-vivo", "/api/v1/archivos/compartido/tok-vivo"],
+    ["/compartido/tok-vivo", "/archivos/compartido/tok-vivo"],
+  ]) {
+    const pagina = await pedir(ruta, { rutaOriginal: original, acepta: "text/html,application/xhtml+xml" });
+    assert.equal(pagina.status, 200, `${original} tiene que dar la página`);
+    assert.equal(pagina.headers.get("content-disposition"), null, "la página no es la descarga");
+    const html = await pagina.text();
+    assert.match(html, /<h1>tasa\.pdf<\/h1>/, `el nombre del documento (${original})`);
+    assert.match(html, /B · un archivo compartido contigo/, "el tamaño");
+    assert.match(html, /href="\?descargar=1"/, "el botón de descargar");
+    assert.match(html, /href="\.\/compartido\.css"/, "la hoja de la suite, que también se ve sin sesión");
+    assert.ok(!html.includes("<base href"), "la página pública no es el index.html de la web");
+  }
 
-  // Quien pide bytes (curl, la app) sigue recibiendo los bytes: eso lo hace la API, que aquí contesta su 404.
-  const bytes = await pedir("/publico/tok-vivo", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "*/*" });
-  assert.equal(bytes.status, 404);
-  assert.equal((await bytes.json()).error.codigo, "ruta_desconocida");
+  // El alias de la primera versión sigue valiendo.
+  const alias = await pedir("/publico/tok-vivo", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "text/html" });
+  assert.equal(alias.status, 200);
+  assert.match(await alias.text(), /<h1>tasa\.pdf<\/h1>/);
+});
+
+test("la web no se come lo público: sin querer la página, los bytes los da el servidor", async () => {
+  // Quien pide bytes (curl, la app, el previsualizador de un enlace) sigue recibiendo los bytes: la web se aparta y
+  // contesta la API. Aquí el que hace de servidor es el 404 de `montarServidor`, y lo que se mira es que **no** sea el
+  // index.html de la web (que es lo que pasaba con el prefijo canónico).
+  for (const [ruta, original] of [
+    ["/compartido/tok-vivo", "/api/v1/archivos/compartido/tok-vivo"],
+    ["/compartido/tok-vivo", "/archivos/compartido/tok-vivo"],
+    ["/publico/tok-vivo", "/api/v1/archivos/publico/tok-vivo"],
+  ]) {
+    const bytes = await pedir(ruta, { rutaOriginal: original, acepta: "*/*" });
+    assert.equal(bytes.status, 404, `«${original}» no la contesta la web`);
+    assert.equal((await bytes.json()).error.codigo, "ruta_desconocida");
+  }
 
   // Y con `?descargar=1` (el botón, desde el navegador) tampoco es la página: la descarga la hace la API.
-  const descarga = await pedir("/publico/tok-vivo?descargar=1", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "text/html" });
+  const descarga = await pedir("/compartido/tok-vivo?descargar=1", { rutaOriginal: "/api/v1/archivos/compartido/tok-vivo", acepta: "text/html" });
   assert.equal(descarga.status, 404);
 });
 
 test("un enlace que no vale es un 404 con su página, sin contar nada de más", async () => {
   for (const token of ["tok-caducado", "tok-gastado", "tok-revocado", "tok-que-no-existe"]) {
-    const respuesta = await pedir(`/publico/${token}`, { rutaOriginal: `/api/v1/archivos/publico/${token}`, acepta: "text/html" });
+    const respuesta = await pedir(`/compartido/${token}`, { rutaOriginal: `/api/v1/archivos/compartido/${token}`, acepta: "text/html" });
     assert.equal(respuesta.status, 404, `«${token}» no vale`);
     const html = await respuesta.text();
     assert.match(html, /Este enlace no vale/);
@@ -204,7 +227,7 @@ test("un enlace que no vale es un 404 con su página, sin contar nada de más", 
 });
 
 test("un enlace de subida lo dice, y no promete un formulario que no hay", async () => {
-  const respuesta = await pedir("/publico/tok-subida", { rutaOriginal: "/api/v1/archivos/publico/tok-subida", acepta: "text/html" });
+  const respuesta = await pedir("/compartido/tok-subida", { rutaOriginal: "/api/v1/archivos/compartido/tok-subida", acepta: "text/html" });
   assert.equal(respuesta.status, 200);
   const html = await respuesta.text();
   assert.match(html, /matricula\.pdf/);
@@ -235,11 +258,14 @@ test("la vista previa sirve el PDF en línea y no deja ver lo que ejecuta", asyn
 });
 
 test("la hoja de la página pública se sirve sin sesión y es la de la suite", async () => {
-  const respuesta = await pedir("/publico/compartido.css", { rutaOriginal: "/api/v1/archivos/publico/compartido.css", acepta: "text/css,*/*" });
-  assert.equal(respuesta.status, 200);
-  assert.equal(respuesta.headers.get("content-type"), "text/css; charset=utf-8");
-  const css = await respuesta.text();
-  assert.match(css, /--acento: #2d5f4f/, "las variables de la puerta, tal cual");
+  // La página la pide en su mismo prefijo (`./compartido.css`): tiene que estar donde el navegador la va a buscar.
+  for (const ruta of ["/compartido/compartido.css", "/publico/compartido.css"]) {
+    const respuesta = await pedir(ruta, { rutaOriginal: `/api/v1/archivos${ruta}`, acepta: "text/css,*/*" });
+    assert.equal(respuesta.status, 200, `«${ruta}» es la hoja`);
+    assert.equal(respuesta.headers.get("content-type"), "text/css; charset=utf-8");
+    const css = await respuesta.text();
+    assert.match(css, /--acento: #2d5f4f/, "las variables de la puerta, tal cual");
+  }
 });
 
 test("si la web no está construida, se dice, en vez de un 404 raro", async () => {

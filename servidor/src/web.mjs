@@ -7,9 +7,12 @@
 // nunca sabe su dominio: todo va en rutas relativas, y el `<base href>` que se pone aquí las deja bien también desde
 // una ruta honda como `/archivos/Universidad/tasa.pdf`.
 //
-// Esta parte no lleva la firma del §4.4: por la web entra el dueño con su sesión, en su navegador, y los estáticos no
-// se firman. Lo que sí se mira es que el documento de una vista previa exista y no esté en la papelera, y solo se
-// sirve en línea lo que el navegador puede enseñar sin ejecutar nada (PDF, imágenes y texto).
+// Lo público no lleva la firma del §4.4: la página de un enlace (en su ruta canónica, `/compartido/<token>`) y la hoja
+// de esa página se ven sin sesión, porque el token es la credencial. Los estáticos de la web tampoco se firman: los pide
+// el navegador para pintar la app. La vista previa (`/ver/<id>`) sí va firmada, como el resto de la API, y la comprueba
+// `servidor.mjs` —aquí solo se pinta—, porque el documento de otro no se enseña por llevar una cabecera cualquiera.
+//
+// Y solo se sirve en línea lo que el navegador puede enseñar sin ejecutar nada (PDF, imágenes y texto).
 
 import { createReadStream, readFileSync, statSync } from "node:fs";
 import { extname, join, sep } from "node:path";
@@ -48,6 +51,15 @@ const TIPOS_WEB = {
  * en el mismo origen serían un script con la sesión abierta del dueño (el SVG queda fuera a propósito).
  */
 const EN_LINEA = new Set(["application/pdf", "text/plain; charset=utf-8", "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
+
+/**
+ * La ruta de un enlace para compartir. La canónica es `/compartido/<token>` (la que da la API al crearlo); `/publico/`
+ * se mantiene como alias de la primera versión y `/publico/<token>` es lo mismo.
+ */
+const ENLACE_PUBLICO = /^\/(?:compartido|publico)\/([^/]+)$/;
+
+/** La hoja de la página pública: viaja con la página, en el mismo prefijo, porque la pide quien no tiene sesión. */
+const HOJAS_PUBLICAS = new Set(["/compartido/compartido.css", "/publico/compartido.css"]);
 
 /** La cabecera de la suite para los estáticos con huella: no cambian nunca, así que se guardan un año. */
 const CACHE_ESTATICO = "public, max-age=31536000, immutable";
@@ -367,11 +379,17 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
   async function atender(req, res, { metodo, ruta, url }) {
     if (metodo !== "GET" && metodo !== "HEAD") return false;
 
-    // Lo público se ve sin sesión: la hoja de la página del enlace y la página en sí.
-    if (ruta === "/publico/compartido.css") return servirHoja(req, res);
-    const enlace = /^\/publico\/([^/]+)$/.exec(ruta);
-    if (enlace && cabecera(req, "accept").includes("text/html") && url.searchParams.get("descargar") !== "1") {
-      return paginaDeEnlace(res, decodeURIComponent(enlace[1]));
+    // Lo público se ve sin sesión y antes que nada: la hoja de la página del enlace y la página en sí. Va primero por
+    // dos cosas: no lleva firma, y su prefijo canónico no lo puede contestar el `index.html` de la web.
+    if (HOJAS_PUBLICAS.has(ruta)) return servirHoja(req, res);
+    const enlace = ENLACE_PUBLICO.exec(ruta);
+    if (enlace !== null) {
+      if (cabecera(req, "accept").includes("text/html") && url.searchParams.get("descargar") !== "1") {
+        return paginaDeEnlace(res, decodeURIComponent(enlace[1]));
+      }
+      // Ni página ni bytes aquí: los bytes (y el `PUT` de un enlace de subida) los sirve el servidor, que es quien
+      // sabe de enlaces. Lo que no puede pasar es que esta ruta acabe en el `index.html` de la web.
+      return false;
     }
 
     const prefijo = prefijoDeWeb(req, ruta);

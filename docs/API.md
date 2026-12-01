@@ -133,7 +133,7 @@ X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
 
 | Acción | Permiso |
 |---|---|
-| Listar, buscar, leer, descargar, `id`, `ruta`, `resolver`, `usos`, `eventos`, ver la papelera | `leer` |
+| Listar, buscar, leer, descargar, `id`, `ruta`, `resolver`, `usos`, `eventos`, ver la papelera, la vista previa (`/ver/<id>`) | `leer` |
 | Crear carpetas, subir (suelto o por trozos), mover, copiar, tirar a la papelera, recuperar | `gestionar` |
 | Crear enlaces para compartir, verlos y revocarlos (compartir es «enviar» en Archivos) | `enviar` |
 
@@ -341,15 +341,21 @@ de valer.
 
 ### La página del enlace, la vista previa y la web
 
-Lo que se ve en el navegador lo sirve este mismo proceso, en el mismo puerto, y **no lleva la firma del §4.4**: quien
-entra por la web es el dueño con su sesión, y la puerta es la que decide si pasa. Por eso lo primero que se mira en una
-petición es de quién es:
+Lo que se ve en el navegador lo sirve este mismo proceso, en el mismo puerto. Lo que es de la **web** —los estáticos, el
+`index.html` de cualquier ruta y la página de un enlace público— **no lleva la firma del §4.4**: quien entra por la web es
+el dueño con su sesión, y la puerta es la que decide si pasa. La **vista previa** es la excepción: va firmada como el
+resto de la API y pide el permiso `leer`, porque un documento no se enseña por su ID porque lo diga una cabecera que la
+puerta no firma. Por eso lo primero que se mira en una petición es de quién es:
 
-- `GET /publico/<token>` con `Accept: text/html` y **sin** `?descargar=1` → una página HTML con el nombre, el tamaño y el
-  botón de descargar, con la hoja común (`GET /publico/compartido.css`). Los bytes siguen yendo por el mismo `/publico/<token>`
-  de siempre: `?descargar=1` (o un cliente que no pide HTML) recibe el archivo, no la página.
-- `GET /ver/<id>` → la vista previa de un documento **en línea**: PDF, imágenes y texto. SVG y HTML no (**415**): se
-  ejecutarían en el origen de la suite. Si el documento no existe o está en la papelera, 404.
+- `GET /compartido/<token>` con `Accept: text/html` y **sin** `?descargar=1` → una página HTML con el nombre, el tamaño y
+  el botón de descargar, con la hoja común (`GET /compartido/compartido.css`). Los bytes siguen yendo por el mismo
+  `/compartido/<token>` de siempre: `?descargar=1` (o un cliente que no pide HTML) recibe el archivo, no la página. La
+  web no contesta estas rutas cuando no son la página: se aparta y las sirve el §6, para que un `index.html` no se las
+  coma. `/publico/<token>` y `/publico/compartido.css` hacen lo mismo: son el nombre de la primera versión del servidor.
+- `GET /ver/<id>` → la vista previa de un documento **en línea**: PDF, imágenes y texto. Va **firmada** y con el permiso
+  `leer`, igual que `GET /descargar`; la pinta la web (es una página) pero la firma se comprueba donde se comprueban
+  todas. SVG y HTML no (**415**): se ejecutarían en el origen de la suite. Si el documento no existe o está en la
+  papelera, 404.
 - La **web** (`/archivos/…`): la puerta quita el prefijo y deja `X-Atenea-Ruta-Original: /archivos/…`. Por esa cabecera el
   servidor sabe que la petición es de la web y contesta los estáticos (con su tipo y su caché), el `index.html` para
   cualquier otra ruta —así un enlace directo a una carpeta o a un archivo se puede recargar y la web decide qué enseñar— o

@@ -244,13 +244,20 @@ test.describe('compartir', () => {
     const campo = dialogo.getByLabel('El enlace para compartir');
     await expect(campo).toBeVisible();
     const url = await campo.inputValue();
-    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:18790\/api\/v1\/archivos\/publico\/[A-Za-z0-9_-]+$/);
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:18790\/api\/v1\/archivos\/compartido\/[A-Za-z0-9_-]+$/);
 
-    // Quien lo recibe no tiene sesión: la página es del servidor, con el nombre y el botón de descargar.
+    // Quien lo recibe no tiene sesión: la página es del servidor, con el nombre y el botón de descargar. El enlace es
+    // de un solo uso, así que la descarga va al final: mirar la página no gasta el uso.
     const otro = await context.newPage();
     await otro.goto(url);
     await expect(otro.getByRole('heading', { name: 'tasa.pdf' })).toBeVisible();
     await expect(otro.locator('a.boton', { hasText: 'Descargar' })).toBeVisible();
+
+    // Y por donde la abre la puerta —`/archivos/compartido/<token>`, que es lo que su ejemplo declara público— sale la
+    // misma página, no el index.html de la web.
+    const token = new URL(url).pathname.split('/').pop() as string;
+    await otro.goto(`/archivos/compartido/${token}`);
+    await expect(otro.getByRole('heading', { name: 'tasa.pdf' })).toBeVisible();
     const descarga = otro.waitForEvent('download');
     await otro.locator('a.boton', { hasText: 'Descargar' }).click();
     expect((await descarga).suggestedFilename()).toBe('tasa.pdf');

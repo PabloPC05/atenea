@@ -78,13 +78,19 @@ export async function crearPuertaJuguete({ host = '127.0.0.1', puertoDestino, cl
       return;
     }
 
+    // Lo que la puerta da por público (su ejemplo declara `/archivos/compartido/*`): el token es la credencial, así
+    // que esas peticiones le llegan a la app sin firmar, igual que en la puerta de verdad.
+    const esPublica = (rutaApp) =>
+      rutaApp.startsWith('/compartido/') || rutaApp.startsWith('/publico/') || rutaApp === '/salud';
+
     let rutaApp = null;
     let publica = false;
     if (url.pathname === prefijoApi || url.pathname.startsWith(`${prefijoApi}/`)) {
       rutaApp = url.pathname.slice(prefijoApi.length) || '/';
-      publica = rutaApp.startsWith('/publico/') || rutaApp === '/salud';
+      publica = esPublica(rutaApp);
     } else if (url.pathname === prefijoWeb || url.pathname.startsWith(`${prefijoWeb}/`)) {
       rutaApp = url.pathname.slice(prefijoWeb.length) || '/';
+      publica = esPublica(rutaApp);
     }
 
     if (rutaApp === null) {
