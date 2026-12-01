@@ -20,6 +20,7 @@ juguete y sin ningún proveedor), y saca un informe como este:
   §4.4      sin firma no se pasa                                          pasa
   §4.4      una firma de otra clave no se pasa                            pasa
   §4.4      más de 30 s de diferencia no se pasa                          pasa
+  §4.4      una firma que ya se aceptó no se pasa dos veces (v0.2)        pasa
   §4.4      el permiso manda: sin gestionar no se escribe                 pasa
   §5        los errores son { error: { codigo, mensaje } } con su estado  pasa
   §5        paginación con limite y despues, y el cursor es opaco         pasa
@@ -55,7 +56,7 @@ batería: aquí no se inventa.
 
 Para que no haya sorpresas, esto es lo que el servidor espera de una instalación de juguete:
 
-- una **clave de la puerta** (`ATENEA_CORREO_CLAVE_PUERTA` o el archivo `clave-puerta` en la carpeta de secretos);
+- una **clave de la puerta** (`ATENEA_CLAVE_PUERTA`, o el archivo `clave-puerta` en la carpeta de secretos);
 - una **cuenta** de juguete (IMAP/SMTP en `127.0.0.1` con contraseña de aplicación, o Gmail/Microsoft con su OAuth de juguete);
 - la carpeta de datos (`ATENEA_CORREO_DATOS`) y la de secretos (`ATENEA_CORREO_SECRETOS`) en un directorio temporal;
 - el modo **solo lectura** apagado para las pruebas que escriben, y encendido para las que comprueban que no se escribe.

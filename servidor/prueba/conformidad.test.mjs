@@ -93,6 +93,17 @@ const CLAUSULAS = [
         }
     },
     {
+        clausula: "§4.4", que: "una firma que ya se aceptó no se pasa dos veces (v0.2)", hacer: async ({ api }) => {
+            const hora = Date.now();
+            const una = await api.pedir("GET", "/api/v1/correo/correos", { hora });
+            assert.equal(una.estado, 200, `de control: la primera tenía que pasar: ${JSON.stringify(una.json)}`);
+            // La misma petición, con la misma firma (mismo método, ruta, sujeto, permisos, hora y cuerpo).
+            const otra = await api.pedir("GET", "/api/v1/correo/correos", { hora });
+            assert.equal(otra.estado, 401, `la misma firma se aceptó dos veces: ${JSON.stringify(otra.json)}`);
+            assert.equal(otra.json?.error?.codigo, "firma_repetida");
+        }
+    },
+    {
         clausula: "§4.4", que: "el permiso manda: sin gestionar no se escribe", hacer: async ({ api, escrituras }) => {
             const antes = escrituras.length;
             const no = await api.pedir("POST", "/api/v1/correo/marcar", {

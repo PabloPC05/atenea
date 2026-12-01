@@ -26,6 +26,7 @@ import { crearConectores } from "../conectores.mjs";
 import { crearCuentasApi } from "../cuentas-api.mjs";
 import { crearMotor } from "../motor.mjs";
 import { crearSincronizador } from "../sincronizador.mjs";
+import * as puerta from "../puerta.mjs";
 import { firmar } from "../puerta.mjs";
 import { levantarApiDeJuguete, CLAVE_PUERTA } from "./api-juguete.mjs";
 import { levantarImapJuguete } from "./imap-juguete.mjs";
@@ -361,3 +362,86 @@ test("1.3: un state caducado no vale, y el de una cuenta distinta tampoco", asyn
         s.cerrar();
     }
 });
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* Contrato v0.2 (§4.4): una firma que ya se aceptó no vale dos veces                                                  */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("v0.2: por HTTP, la misma firma dos veces contesta 401 la segunda", async () => {
+    const llamadas = [];
+    const api = await levantarApiDeJuguete({
+        llamar: async (accion) => { llamadas.push(accion); return { ok: true }; },
+        salud: async () => ({ cola: 0 })
+    });
+    try {
+        const hora = Date.now();
+        const una = await api.pedir("GET", "/api/v1/correo/salud", { hora });
+        assert.equal(una.estado, 200, JSON.stringify(una.json));
+        // La misma petición otra vez (misma firma: mismo método, ruta, sujeto, permisos, hora y cuerpo).
+        const otra = await api.pedir("GET", "/api/v1/correo/salud", { hora });
+        assert.equal(otra.estado, 401, `la misma firma se aceptó dos veces: ${JSON.stringify(otra.json)}`);
+        assert.equal(otra.json.error.codigo, "firma_repetida");
+        // Y una de al lado (1 ms después) sí vale: la firma es otra.
+        assert.equal((await api.pedir("GET", "/api/v1/correo/salud", { hora: hora + 1 })).estado, 200);
+    } finally {
+        api.cerrar();
+    }
+});
+
+test("v0.2: la memoria de firmas dura un minuto, tiene techo y solo apunta las que se aceptan", () => {
+    const { FirmasVistas, RETENCION_FIRMAS_MS, firmar } = puerta;
+    assert.equal(RETENCION_FIRMAS_MS, 60_000, "la ventana del contrato son 60 s");
+    const base = 1764000000000;
+    const una = { metodo: "GET", ruta: "/buscar", sujeto: "agente:pruebas", permisos: "leer", hora: base, cuerpo: Buffer.alloc(0) };
+    const firma = firmar(CLAVE_PUERTA, una);
+    const memoria = new FirmasVistas({ maximo: 3 });
+    const verificar = (f, ahora) => {
+        try {
+            puerta.verificarPeticion({
+                cabeceras: {
+                    "x-atenea-sujeto": una.sujeto, "x-atenea-permisos": una.permisos,
+                    "x-atenea-hora": String(una.hora), "x-atenea-firma": f
+                },
+                metodo: una.metodo, ruta: una.ruta, cuerpo: una.cuerpo, clave: CLAVE_PUERTA,
+                ahora: () => ahora, repetidas: memoria
+            });
+            return "pasa";
+        } catch (e) {
+            return e.codigo;
+        }
+    };
+    // Se acepta una vez y, dentro de la ventana, ya no vale otra vez.
+    assert.equal(verificar(firma, base), "pasa");
+    assert.equal(verificar(firma, base + 25_000), "firma_repetida");
+    assert.equal(verificar(firma, base + 30_000), "firma_repetida");
+    // Y la memoria la suelta pasada la retención (el doble de la ventana). Justo en el borde todavía se acuerda.
+    assert.equal(memoria.repetida(firma, base + RETENCION_FIRMAS_MS), true, "en el borde todavía se recuerda");
+    assert.equal(memoria.repetida(firma, base + RETENCION_FIRMAS_MS + 1), false, "pasada la retención, no");
+    // Una firma mala no se apunta.
+    const memoria2 = new FirmasVistas();
+    assert.equal(verificarMala(memoria2), "firma_mal");
+    assert.equal(memoria2.tamano, 0, "una firma mala no se apunta");
+    // El techo: con tres plazas, la cuarta se lleva la más vieja.
+    const memoria3 = new FirmasVistas({ maximo: 3 });
+    for (let i = 0; i < 3; i += 1) memoria3.apuntar(`${i}`.padStart(64, "a"), base + i);
+    memoria3.apuntar("f".repeat(64), base + 3);
+    assert.equal(memoria3.tamano, 3, "la memoria no crece sin fin");
+    assert.equal(memoria3.repetida(`${0}`.padStart(64, "a"), base + 4), false, "la primera se fue");
+});
+
+/** Una petición con una firma mala: la memoria no puede apuntarla (y devuelve el motivo). */
+function verificarMala(memoria) {
+    const base = 1764000000000;
+    try {
+        puerta.verificarPeticion({
+            cabeceras: {
+                "x-atenea-sujeto": "agente:pruebas", "x-atenea-permisos": "leer", "x-atenea-hora": String(base),
+                "x-atenea-firma": "1".repeat(64)
+            },
+            metodo: "GET", ruta: "/buscar", cuerpo: Buffer.alloc(0), clave: CLAVE_PUERTA, ahora: () => base, repetidas: memoria
+        });
+        return "pasa";
+    } catch (e) {
+        return e.codigo;
+    }
+}

@@ -23,6 +23,11 @@ import { readFileSync, statSync } from "node:fs";
 
 /** Lo máximo que se acepta de diferencia entre la hora de la puerta y la de este servidor (contrato, §4.4). */
 export const DERIVA_MAXIMA_MS = 30_000;
+/**
+ * Cuánto se acuerda este servidor de las firmas que ya aceptó (contrato §4.4, desde la **v0.2**): el doble de la ventana, para que
+ * una firma que todavía se podría reenviar siga en la memoria y una petición capturada no se pueda repetir.
+ */
+export const RETENCION_FIRMAS_MS = 60_000;
 /** Las cabeceras de la puerta. */
 export const CABECERAS = {
     sujeto: "x-atenea-sujeto",
@@ -57,6 +62,60 @@ export function firmar(clave, datos) {
 export function leerPermisos(valor) {
     return [...new Set(String(valor ?? "").split(",").map(x => x.trim().toLowerCase()).filter(Boolean))];
 }
+
+/**
+ * Las firmas que ya se aceptaron, para que una petición capturada no valga dos veces (contrato §4.4, v0.2).
+ *
+ * La clave es la firma: dos peticiones con la misma firma son la misma petición (mismo método, ruta, sujeto, permisos, hora y
+ * cuerpo). Se guardan `retencionMs` y nunca más de `maximo`, así que la memoria tiene techo y no se puede llenar desde fuera.
+ */
+export class FirmasVistas {
+    constructor({ retencionMs = RETENCION_FIRMAS_MS, maximo = 1000 } = {}) {
+        this.vistas = new Map();
+        this.retencionMs = retencionMs;
+        this.maximo = Math.max(1, maximo);
+        this.ultimaLimpieza = 0;
+    }
+
+    /** ¿Esta firma ya se aceptó hace menos de la retención? */
+    repetida(firma, ahora) {
+        const vista = this.vistas.get(firma);
+        if (vista === undefined) return false;
+        if (ahora - vista > this.retencionMs) {
+            this.vistas.delete(firma);
+            return false;
+        }
+        return true;
+    }
+
+    /** Apunta una firma aceptada. Si la memoria está llena, se va la más vieja. */
+    apuntar(firma, ahora) {
+        this.limpiar(ahora);
+        if (!this.vistas.has(firma) && this.vistas.size >= this.maximo) {
+            const masVieja = this.vistas.keys().next();
+            if (!masVieja.done) this.vistas.delete(masVieja.value);
+        }
+        this.vistas.set(firma, ahora);
+    }
+
+    /** Cuántas firmas se recuerdan ahora mismo. */
+    get tamano() {
+        return this.vistas.size;
+    }
+
+    limpiar(ahora) {
+        if (this.vistas.size === 0) return;
+        // No hace falta recorrer la memoria en cada petición: seis veces por ventana basta.
+        if (ahora - this.ultimaLimpieza < this.retencionMs / 6) return;
+        this.ultimaLimpieza = ahora;
+        for (const [firma, vista] of this.vistas) {
+            if (ahora - vista > this.retencionMs) this.vistas.delete(firma);
+        }
+    }
+}
+
+/** La memoria de firmas de este servidor: la comparten todas las peticiones de la API (una app, un proceso). */
+export const firmasDeEsteServidor = new FirmasVistas();
 
 /** Un error de la puerta, con su código HTTP y el código corto del contrato (§5). */
 export class FalloPuerta extends Error {
@@ -106,7 +165,9 @@ export function claveDePuerta(ruta, log = () => {}) {
  *
  * `clave` es la clave compartida (o `null`, y entonces no entra nada). `ahora` se inyecta en las pruebas.
  */
-export function verificarPeticion({ cabeceras, metodo, ruta, cuerpo = Buffer.alloc(0), clave, ahora = () => Date.now() }) {
+export function verificarPeticion({
+    cabeceras, metodo, ruta, cuerpo = Buffer.alloc(0), clave, ahora = () => Date.now(), repetidas = firmasDeEsteServidor
+}) {
     if (!clave) throw new FalloPuerta("sin_clave", "el servidor no tiene la clave de la puerta: no puede comprobar firmas", 503);
     const sujeto = String(cabeceras[CABECERAS.sujeto] ?? "").trim();
     const permisosCabecera = String(cabeceras[CABECERAS.permisos] ?? "").trim();
@@ -124,10 +185,16 @@ export function verificarPeticion({ cabeceras, metodo, ruta, cuerpo = Buffer.all
     const a = Buffer.from(esperada, "hex");
     const b = Buffer.from(firma, "hex");
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw new FalloPuerta("firma_mal", "la firma de la puerta no cuadra");
+    // Una firma que ya se aceptó, repetida dentro de la ventana (contrato §4.4, v0.2): es una petición capturada que se reenvía.
+    // Se apunta solo lo que se acepta: una firma mala no gasta sitio ni se puede «gastar» desde fuera.
+    if (repetidas?.repetida(firma, ahora())) {
+        throw new FalloPuerta("firma_repetida", "esa firma ya se aceptó hace menos de un minuto: no se acepta dos veces (§4.4)");
+    }
     // `anonimo` también vale: es el sujeto de una ruta pública (contrato §3). Una petición así trae la firma de la puerta y ningún
     // permiso; lo que la proteja tiene que ser suyo (un enlace con token, un `state` de un solo uso…).
     if (sujeto !== "anonimo" && !/^(sesion|dispositivo|agente):[^\s:]+$/.test(sujeto)) {
         throw new FalloPuerta("sujeto_mal", `el sujeto «${sujeto}» no tiene la forma del contrato (§4.4)`, 403);
     }
+    repetidas?.apuntar(firma, ahora());
     return { sujeto, permisos: leerPermisos(permisosCabecera) };
 }
