@@ -11,9 +11,12 @@ export const DE_LECTURA = new Set([
     "cuentas", "buscar", "correos", "leer", "hilo", "adjunto", "carpetas", "borradores", "leer_borrador", "preparar", "reglas",
     "sin_confirmar", "salud", "eventos", "resolver", "usos", "envios"
 ]);
-/** Las que mandan correo (o lo dejan preparado para mandarlo). */
+/** Las que mandan correo (o lo dejan preparado para mandarlo, o deciden sobre uno que pudo salir). */
 export const DE_ENVIO = new Set([
-    "enviar", "responder", "reenviar", "guardar_borrador", "enviar_borrador", "borrar_borrador", "deshacer_envio"
+    "enviar", "responder", "reenviar", "guardar_borrador", "enviar_borrador", "borrar_borrador", "deshacer_envio",
+    // Las dos decisiones del dueño sobre un envío dudoso: reenviarlo manda, y descartarlo cierra el asunto de un correo que pudo
+    // salir. Las dos son de quien puede enviar, no de quien solo gestiona el buzón.
+    "reenviar_envio", "descartar_envio"
 ]);
 /** Las que cambian el buzón, las carpetas o las reglas. */
 export const DE_GESTION = new Set([

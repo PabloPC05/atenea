@@ -14,8 +14,10 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
 - **Cuentas para cualquiera**: IMAP/SMTP con contraseña de aplicación (con presets para iCloud, Gmail y Microsoft), Gmail y Google
   Workspace por OAuth y Microsoft 365 por OAuth. Alta, prueba, autorización y baja por la API.
 - **Una copia local** de todo, con búsqueda, hilos, adjuntos y carpetas, para que la bandeja no dependa de que el proveedor conteste.
-- **Envíos con red**: retenidos unos segundos (configurable) para poder deshacerlos, y un envío dudoso se comprueba con el proveedor
-  por su `Message-ID` antes de reintentar. Nunca se manda dos veces a ciegas.
+- **Envíos con red**: retenidos unos segundos (configurable) para poder deshacerlos. Un envío que pudo llegar al proveedor **no se
+  reenvía nunca solo**: se busca en Enviados por su `Message-ID` (varias veces: la copia tarda) y, si no aparece, se queda dudoso
+  hasta que su dueño decide reenviarlo o descartarlo. El proveedor diciendo `250` se apunta antes de nada, así que una caída después
+  no lo manda otra vez.
 - **Borradores con versiones**: una edición vieja no pisa una nueva, y avisa si se envió o se borró en otro sitio.
 - **Los IDs del contrato** (`c_…`, del `Message-ID`, fijos), la búsqueda, los eventos y `resolver`/`usos`.
 - **La cuota de Gmail** con cuidado: se queda con una décima parte, espera cuando Google dice que pare y no vuelve a los 15 s. Si la

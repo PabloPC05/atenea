@@ -158,6 +158,8 @@ const ESCRIBEN = [
     ["al_dia", () => ({})],
     ["descartar_sin_confirmar", () => ({ id: 1 })],
     ["deshacer_envio", () => ({ id: "cualquiera" })],
+    ["reenviar_envio", () => ({ id: "cualquiera" })],
+    ["descartar_envio", () => ({ id: "cualquiera" })],
     ["leer con marcar_leido", c => ({ id: c.id, marcar_leido: true })]
 ];
 

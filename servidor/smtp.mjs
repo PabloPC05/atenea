@@ -274,15 +274,20 @@ export class ClienteSmtp {
     /**
      * `de` y cada destinatario pueden ser «Ana <ana@x>» o `{ nombre, correo }`; solo se usa la dirección.
      * `fuente` es el mensaje ya montado (Buffer o texto, con los saltos que sea: aquí se pasan a CRLF).
+     *
+     * `alAceptar` se llama **en cuanto el servidor dice `250`** al mensaje, antes de volver: es lo que deja apuntar que el
+     * proveedor ya lo tiene y que, pase lo que pase después, ese correo no se vuelva a mandar (comprobación del PR #2, 2.1).
+     * Si la copia en Enviados o la respuesta se pierden luego, ya está apuntado. Si `alAceptar` lanza, se propaga: el mensaje
+     * salió y quien llama tiene que enterarse.
      */
-    enviar({ de, para = [], fuente } = {}) {
-        const turno = this.cola.then(() => this.enviarYa({ de, para, fuente }));
+    enviar({ de, para = [], fuente, alAceptar = null } = {}) {
+        const turno = this.cola.then(() => this.enviarYa({ de, para, fuente, alAceptar }));
         // La cola no se queda rota porque un envío falle: el error es para quien llama, y el siguiente vuelve a probar.
         this.cola = turno.then(NADA, NADA);
         return turno;
     }
 
-    async enviarYa({ de, para, fuente }) {
+    async enviarYa({ de, para, fuente, alAceptar = null }) {
         const remitente = direccionSobre(de);
         const destinatarios = [...new Set((Array.isArray(para) ? para : [para]).map(direccionSobre))];
         if (destinatarios.length === 0) throw fallo("El envío no lleva ningún destinatario", { temporal: false });
@@ -325,6 +330,9 @@ export class ClienteSmtp {
             const fin = await this.lector.respuesta(this.tiempoMs);
             this.log(`SMTP: < ${this.textoRespuesta(fin)}`);
             this.exigir(fin, 250, "El servidor SMTP no ha aceptado el mensaje");
+            // A partir de aquí el proveedor **ya tiene el mensaje**: lo que pase después (la copia en Enviados, la respuesta que se
+            // pierda, un `kill -9`) no convierte el envío en dudoso.
+            if (typeof alAceptar === "function") await alAceptar({ aceptados, rechazados, respuesta: fin.texto });
             return { aceptados, rechazados, respuesta: fin.texto };
         } catch (error) {
             // Lo que deja la conexión inservible (red, cierre, TLS o protocolo roto) no se intenta aprovechar.

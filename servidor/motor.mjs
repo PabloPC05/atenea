@@ -55,6 +55,11 @@ export function sinCco(fuente) {
 const MAX_ADJUNTO = 10 * 1024 * 1024;
 /** Lo que se reintenta una escritura antes de rendirse y contarlo. */
 const MAX_INTENTOS = 12;
+/**
+ * Lo que se espera a que el dueño decida con un envío dudoso: `retiene_hasta` muy lejos, para que el reloj no lo vuelva a coger
+ * nunca. Un envío que pudo llegar al proveedor no se reenvía solo (comprobación del PR #2, punto 3): lo decide su dueño.
+ */
+const ESPERA_AL_DUENO = 8.64e15;
 
 /**
  * Las acciones que no cambian NADA fuera de la copia local: las únicas que pasan con el modo solo lectura. Es una lista blanca y
@@ -169,7 +174,11 @@ export function crearMotor({
     almacen, conectores, sincronizador = null, motor = null, log = () => {}, ahora = () => Date.now(), soloLectura = false,
     // Los segundos que se retiene un envío antes de mandarlo de verdad (se puede deshacer), y lo que se usa para comprobar con el
     // proveedor si un envío dudoso llegó a salir (buscar en Enviados por su `Message-ID`).
-    retencionMs = 0, memoria = null
+    retencionMs = 0, memoria = null,
+    // El latido de un envío en marcha y el silencio que se tolera antes de darlo por muerto (el margen es varias veces el latido:
+    // mide el silencio del proceso, no lo que tarde el proveedor), y cada cuánto y cuántas veces se busca un dudoso en Enviados
+    // antes de dejarlo para que su dueño decida.
+    latidoMs = 15_000, margenAtascoMs = 60_000, esperaMiradasMs = 30_000, miradas = 3, miradasSinPoder = 6
 } = {}) {
     if (!almacen) throw new Error("crearMotor: falta el almacén");
     if (!conectores) throw new Error("crearMotor: faltan los conectores");
@@ -234,10 +243,20 @@ export function crearMotor({
     /** La cuenta de un mensaje de la copia (o `null`). */
     const cuentaDeMensaje = fila => almacen.cuentas().find(c => c.id === fila.cuenta) ?? null;
 
-    /** Un mensaje de la copia por id, o un error que diga qué hacer. */
-    const exigirMensaje = id => {
-        const m = almacen.mensaje(id);
-        if (!m) throw new FalloApi(`no hay el correo ${id} en la copia. Búscalo con «correo buscar» (o el id es de una cuenta que aún no se ha sincronizado)`, 1);
+    /**
+     * Un mensaje de la copia por id, o un error que diga qué hacer. `{ cuenta }` resuelve el `c_` en esa cuenta (el mismo correo
+     * puede estar en dos buzones) y `{ copia }` elige entre dos copias del mismo `c_` dentro de una cuenta (el sustituto del §6
+     * se lo pone igual a dos correos del mismo segundo). Sin ellas manda la primera en el tiempo, que es lo que hacía antes.
+     */
+    const exigirMensaje = (id, { cuenta = null, copia = null } = {}) => {
+        const m = almacen.mensaje(id, { ...(cuenta ? { cuenta: cuentaDe(cuenta)?.id ?? null } : {}), ...(copia ? { copia } : {}) });
+        if (!m) {
+            const donde = cuenta ? `en la cuenta «${cuenta}»` : "en la copia";
+            throw new FalloApi(
+                `no hay el correo ${id} ${donde}${copia ? ` (copia ${copia})` : ""}. Búscalo con «correo buscar» (o el id es de una cuenta que aún no se ha sincronizado)`,
+                1
+            );
+        }
         return m;
     };
 
@@ -306,11 +325,12 @@ export function crearMotor({
     const carpetaDe = (fila, cuenta) => fila.ruta ?? almacen.rutaDeUso(cuenta.id, "entrada") ?? "INBOX";
 
     /** Los UID de los mensajes de una lista que van por IMAP, agrupados por carpeta. */
-    function porCarpetaYCuenta(ids) {
+    function porCarpetaYCuenta(ids, { cuenta: pedida = null, copia = null } = {}) {
         const grupos = new Map();
+        const soloDe = pedida ? cuentaDe(pedida)?.id ?? null : null;
         for (const id of ids) {
-            const fila = almacen.mensaje(id);
-            if (!fila) throw new FalloApi(`no hay el correo ${id} en la copia`, 1);
+            const fila = almacen.mensaje(id, { ...(soloDe ? { cuenta: soloDe } : {}), ...(copia ? { copia } : {}) });
+            if (!fila) throw new FalloApi(`no hay el correo ${id} en la copia${pedida ? ` de la cuenta «${pedida}»` : ""}`, 1);
             const cuenta = cuentaDeMensaje(fila);
             if (!cuenta) throw new FalloApi(`no hay la cuenta del correo ${id}`, 1);
             const clave = `${cuenta.id}\u0000${fila.ruta ?? ""}`;
@@ -341,13 +361,17 @@ export function crearMotor({
      * Un mensaje en la forma que devuelven `buscar` y `borradores`: **el id es el `c_` del contrato** (§6) y el `id_c` lo repite
      * (para quien lo busque por su nombre). El id interno (el que sabe volver al proveedor) no sale de aquí.
      */
-    function filaParaAgente(f) {
+    function filaParaAgente(f, repetidos = null) {
         const cuenta = cuentaDeMensaje(f);
         const id = f.id_c ?? f.id;
         return {
             id,
             id_c: id,
             cuenta: cuenta?.correo ?? f.cuenta,
+            // Solamente cuando el `c_` está repetido dentro de la cuenta: dos correos distintos que el §6 llama igual (o dos
+            // buzones). Entonces la entrada dice cuál es por su copia, que es lo que se pasa en `{ copia }` para leerla, marcarla
+            // o moverla. Sin repetidos no sale: lo que sale son los `c_` del contrato.
+            ...(repetidos?.has(id) ? { copia: f.id } : {}),
             fecha: new Date(f.fecha).toISOString(),
             de: f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo,
             para: direccionesDe(f.para).join(", "),
@@ -405,7 +429,9 @@ export function crearMotor({
         }
         // El mismo orden que la SQL (`fecha DESC, id DESC`): el id desempata, para que dos mezclas den lo mismo.
         salida.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
-        const correos = salida.slice(0, limite).map(filaParaAgente);
+        const repetidos = new Set();
+        for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
+        const correos = salida.slice(0, limite).map(f => filaParaAgente(f, repetidos));
         if (a.detalle_adjuntos) for (const c of correos) if (c.adjuntos) c.lista_adjuntos = c.adjuntos;
         if (!a.con_total) return correos;
         return { total, mostrando: correos.length, correos };
@@ -431,12 +457,14 @@ export function crearMotor({
             if (pagina.siguiente) siguiente = pagina.siguiente;
         }
         correos.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
-        return { correos: correos.slice(0, limite).map(filaParaAgente), siguiente };
+        const repetidos = new Set();
+        for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
+        return { correos: correos.slice(0, limite).map(f => filaParaAgente(f, repetidos)), siguiente };
     }
 
     /** `leer`: el correo entero, bajando el cuerpo si no está en la copia. */
-    async function leerUno(id, { marcarLeido = false } = {}) {
-        const f = exigirMensaje(id);
+    async function leerUno(id, { marcarLeido = false, cuenta: deLaCuenta = null, copia = null } = {}) {
+        const f = exigirMensaje(id, { cuenta: deLaCuenta, copia });
         const f2 = await asegurarCuerpo(f);
         const cuenta = cuentaDeMensaje(f2);
         if (marcarLeido && !f2.leido) await marcar({ ids: [f2.id], leido: true }).catch(e => log("no pude marcar como leído", { id, error: e.message }));
@@ -503,7 +531,7 @@ export function crearMotor({
         const salida = [];
         for (const id of ids.slice(0, 20)) {
             try {
-                salida.push(await leerUno(id, { marcarLeido }));
+                salida.push(await leerUno(id, { marcarLeido, cuenta: a.cuenta ?? null, copia: a.copia ?? null }));
             } catch (e) {
                 salida.push({ id, error: String(e.message || e) });
             }
@@ -514,7 +542,7 @@ export function crearMotor({
     /** `hilo`: la conversación entera, del más viejo al más nuevo. */
     async function hilo(a = {}) {
         if (!a.id) throw new FalloApi("falta id", 2);
-        const f = exigirMensaje(a.id);
+        const f = exigirMensaje(a.id, { cuenta: a.cuenta, copia: a.copia });
         // `almacen.hilo` da las filas enteras (con `gid`, `ruta`, `uid` y `cuerpo_ok`): las de lista no valen para bajar cuerpos,
         // y con ellas se pedía `/messages/undefined` en un hilo de Gmail (revisión del PR #82, punto 4).
         const mensajes = almacen.hilo(f.hilo).slice(-25);
@@ -575,7 +603,7 @@ export function crearMotor({
 
     /** `adjunto`: un adjunto por la API (texto o base64), como hoy. */
     async function adjunto(a = {}) {
-        const f = exigirMensaje(a.id);
+        const f = exigirMensaje(a.id, { cuenta: a.cuenta, copia: a.copia });
         const { ficha, contenido } = await contenidoAdjunto(f, a.indice);
         if (/^text\/|json|xml|csv|calendar/.test(ficha.tipo)) return { nombre: ficha.nombre, tipo: ficha.tipo, texto: contenido.toString("utf8") };
         return { nombre: ficha.nombre, tipo: ficha.tipo, tamano: contenido.length, base64: contenido.toString("base64") };
@@ -587,7 +615,7 @@ export function crearMotor({
      * sobre las notas ni sobre el disco de la casa.
      */
     async function guardarAdjunto(a = {}) {
-        const f = exigirMensaje(a.id);
+        const f = exigirMensaje(a.id, { cuenta: a.cuenta, copia: a.copia });
         const { ficha, contenido } = await contenidoAdjunto(f, a.indice);
         return {
             nombre: nombreSeguro(a.nombre ?? ficha.nombre),
@@ -609,7 +637,7 @@ export function crearMotor({
         const hechos = [];
         const errores = [];
         const pendientes = [];
-        for (const grupo of porCarpetaYCuenta(ids)) {
+        for (const grupo of porCarpetaYCuenta(ids, { cuenta: a.cuenta ?? null, copia: a.copia ?? null })) {
             for (const f of grupo.filas) {
                 try {
                     const r = await escribir(grupo.cuenta, "marcar", { ids: [f.id], leido: a.leido, destacado: a.destacado }, async () => {
@@ -649,14 +677,28 @@ export function crearMotor({
     }
 
     /** `mover`, `archivar`, `papelera` y `etiquetar`: una sola acción sobre ids de cualquier cuenta. */
-    async function accionAccion(ids, cuentaReferencia, { accion, destino, quitar = false } = {}) {
+    async function accionAccion(ids, cuentaReferencia, { accion, destino, quitar = false, copia = null } = {}) {
         const hechos = [];
         const errores = [];
         const pendientes = [];
-        const filas = ids.map(id => exigirMensaje(id));
-        for (const f of filas) {
+        // La cuenta se resuelve por su id o por su dirección, y se pasa a la resolución: es lo que hace que `mover` con un `c_` que
+        // está en dos buzones mueva el de la cuenta que se pide y no siempre el primero (comprobación del PR #2, 2.7).
+        const soloDe = cuentaReferencia ? cuentaDe(cuentaReferencia)?.id ?? null : null;
+        if (cuentaReferencia && !soloDe) throw new FalloApi(`no hay la cuenta «${cuentaReferencia}»`, 2);
+        for (const id of ids) {
+            let f;
+            try {
+                f = exigirMensaje(id, { cuenta: soloDe, copia });
+            } catch (e) {
+                // Un id que no está en la copia se dice, en vez de contestar 200 con `hechos: []` y dejarlo pasar por hecho.
+                errores.push({ id, error: String(e.message || e) });
+                continue;
+            }
             const cuenta = cuentaDeMensaje(f);
-            if (cuentaReferencia && cuenta?.id !== cuentaReferencia) continue;
+            if (soloDe && cuenta?.id !== soloDe) {
+                errores.push({ id, error: `ese correo no es de la cuenta «${cuentaReferencia}»` });
+                continue;
+            }
             try {
                 let movido = null;
                 const r = await escribir(cuenta, "accion", { ids: [f.id], accion, destino, quitar }, async () => {
@@ -775,15 +817,15 @@ export function crearMotor({
         const destino = String(a.destino ?? "").trim();
         if (!ids.length || !destino) throw new FalloApi("faltan ids o destino", 2);
         const uso = USOS_MOVER[destino.toLowerCase()];
-        if (uso) return accionAccion(ids, a.cuenta, { accion: uso });
-        return accionAccion(ids, a.cuenta, { accion: "mover", destino });
+        if (uso) return accionAccion(ids, a.cuenta, { accion: uso, copia: a.copia ?? null });
+        return accionAccion(ids, a.cuenta, { accion: "mover", destino, copia: a.copia ?? null });
     }
 
     /** `etiquetar`: añade (o quita) una carpeta o etiqueta. */
     async function etiquetar(a = {}) {
         const ids = lista(a.ids);
         if (!ids.length || !a.carpeta) throw new FalloApi("faltan ids o carpeta", 2);
-        return accionAccion(ids, a.cuenta, { accion: "etiquetar", destino: a.carpeta, quitar: !!a.quitar });
+        return accionAccion(ids, a.cuenta, { accion: "etiquetar", destino: a.carpeta, quitar: !!a.quitar, copia: a.copia ?? null });
     }
 
     /** Las carpetas de una cuenta (o de todas), con sus no leídos. */
@@ -912,16 +954,21 @@ export function crearMotor({
      * - **Un rechazo parcial no pierde nada**: si el servidor acepta el mensaje y rechaza a algún destinatario, se guarda la copia
      *   en Enviados y se dice quién no lo recibió; antes se lanzaba el error después de enviar y **sin** guardar la copia (punto
      *   11).
+     * - **`alAceptar` se llama en cuanto el proveedor dice que sí** (el `250` del SMTP, el 200 de la API): la fila del envío lo
+     *   apunta antes de seguir, así que un corte después de ese punto —hasta un `kill -9`— no deja un envío que se crea que no
+     *   salió. La copia en Enviados va **después** del `250`, así que no sirve como prueba de que salió (comprobación del PR #2,
+     *   2.1 y 2.2).
      */
-    async function enviarPorProveedor(cuenta, { fuente, de, para, hilo }) {
+    async function enviarPorProveedor(cuenta, { fuente, de, para, hilo, alAceptar = null }) {
         if (cuenta.tipo === "gmail") {
             const r = await conectores.gmail(cuenta).enviarMime(fuente, hilo);
+            await alAceptar?.();
             return { proveedorId: r?.id ?? null, rechazados: [] };
         }
         const smtp = await conectores.smtp(cuenta);
         let rechazados = [];
         try {
-            const r = await smtp.enviar({ de, para, fuente: sinCco(fuente) });
+            const r = await smtp.enviar({ de, para, fuente: sinCco(fuente), alAceptar });
             rechazados = (r?.rechazados ?? []).map(x => x?.correo ?? x).filter(Boolean);
         } finally {
             await smtp.cerrar?.();
@@ -1019,8 +1066,12 @@ export function crearMotor({
     }
 
     /**
-     * Manda un envío que ya estaba retenido (o comprueba uno dudoso). Nada de reintentos a ciegas: si el proveedor no dice
-     * claramente que no lo aceptó, el envío pasa a **dudoso** y se comprueba buscándolo en Enviados por su `Message-ID`.
+     * Manda un envío retenido. Nada de reintentos a ciegas: si el proveedor pudo aceptarlo y la respuesta se perdió, el envío
+     * pasa a **dudoso** y ya no se manda solo nunca más; se busca en Enviados por su `Message-ID` y, si no aparece, espera a que
+     * su dueño decida (`reenviar_envio` o `descartar_envio`).
+     *
+     * Mientras habla con el proveedor, un latido refresca la fila: así el reloj de los envíos no confunde «el proveedor tarda»
+     * con «el proceso se murió» (comprobación del PR #2, 2.2).
      */
     async function mandarDeVerdad(envio) {
         const cuenta = almacen.cuentas().find(c => c.id === envio.cuenta) ?? null;
@@ -1028,44 +1079,60 @@ export function crearMotor({
             almacen.guardarEnvio({ ...envio, estado: "fallido", error: "no hay esa cuenta" });
             return { estado: "fallido", error: "no hay esa cuenta" };
         }
-        // Un envío dudoso no se manda: se comprueba primero (si está en Enviados, salió; si no, se puede mandar sin duplicar).
-        let actual = envio;
-        if (actual.estado === "dudoso") {
-            const esta = await buscarEnEnviadosPorMessageId(cuenta, actual.message_id);
-            if (esta === true) {
-                almacen.guardarEnvio({ ...actual, estado: "enviado", error: null, comprobado: true });
-                almacen.borrarMimeEnvio(actual.id);
-                log("un envío dudoso sí había salido: se da por enviado", { cuenta: cuenta.id, envio: actual.id });
-                return { estado: "enviado", comprobado: true };
-            }
-            if (esta === null) {
-                // No se pudo comprobar: se vuelve a mirar en un minuto, sin mandar nada.
-                almacen.guardarEnvio({ ...actual, estado: "dudoso", retiene_hasta: ahora() + 60_000, intentos: (actual.intentos ?? 0) + 1 });
-                return { estado: "dudoso" };
-            }
-            log("un envío dudoso no había salido: se manda ahora", { cuenta: cuenta.id, envio: actual.id });
-            actual = { ...actual, estado: "retenido" };
+        if (envio.estado === "dudoso") {
+            // Un dudoso no se manda: se mira en Enviados. Nunca se reenvía solo, aunque no aparezca (comprobación del PR #2, 2.1).
+            return mirarDudoso(envio);
         }
-        const fuente = almacen.leerMimeEnvio(actual.id);
+        const fuente = almacen.leerMimeEnvio(envio.id);
         if (!fuente) {
-            almacen.guardarEnvio({ ...actual, estado: "fallido", error: "no está el mensaje retenido (¿se borró la carpeta de envíos?)" });
+            almacen.guardarEnvio({ ...envio, estado: "fallido", error: "no está el mensaje retenido (¿se borró la carpeta de envíos?)" });
             return { estado: "fallido", error: "no está el mensaje retenido" };
         }
-        const datos = actual.datos ?? {};
-        // Se apunta «enviando» **antes** de hablar con el proveedor: si el proceso se muere aquí, queda dudoso y se comprueba.
-        almacen.guardarEnvio({ ...actual, estado: "enviando" });
+        const datos = envio.datos ?? {};
+        // Se apunta «enviando» **antes** de hablar con el proveedor, y se late mientras se habla: si el proceso se muere aquí, la
+        // fila deja de latir y el reloj la rescata como dudoso (o como enviado, si el proveedor llegó a aceptarla).
+        const actual = almacen.guardarEnvio({ ...envio, estado: "enviando", aceptado: false, error: null });
+        const latido = setInterval(() => {
+            try {
+                almacen.tocarEnvio(envio.id, { ahora: ahora() });
+            } catch {
+                // Un latido que falla no puede tumbar el envío: el reloj tiene margen de sobra.
+            }
+        }, Math.max(Number(latidoMs) || 15_000, 50));
+        latido.unref?.();
         try {
             const r = await enviarPorProveedor(cuenta, {
-                fuente, de: datos.de ?? cuenta.correo, para: datos.para ?? [], hilo: datos.hilo ?? null
+                fuente, de: datos.de ?? cuenta.correo, para: datos.para ?? [], hilo: datos.hilo ?? null,
+                // El proveedor **ya lo tiene**: se apunta antes de la copia en Enviados y antes de volver. Si el proceso se muere
+                // justo aquí, al rescatarlo se da por enviado y no se manda otra vez.
+                alAceptar: async () => {
+                    try {
+                        almacen.guardarEnvio({ ...actual, estado: "enviando", aceptado: true });
+                    } catch (e) {
+                        // Si no se puede apuntar, el envío es dudoso: mejor buscarlo en Enviados que mandarlo dos veces.
+                        log("no pude apuntar que el proveedor aceptó un envío", { cuenta: cuenta.id, envio: envio.id, error: e.message });
+                    }
+                }
             });
-            almacen.guardarEnvio({ ...actual, estado: "enviado", error: null });
-            almacen.borrarMimeEnvio(actual.id);
+            almacen.guardarEnvio({ ...actual, estado: "enviado", aceptado: true, error: null, comprobado: false });
+            almacen.borrarMimeEnvio(envio.id);
             indexarEnviado(cuenta, { idC: actual.id_c, messageId: actual.message_id, fuente, destinatarios: datos.para ?? [] });
             log("envío mandado", { cuenta: cuenta.id, envio: actual.id, ...(r.rechazados.length ? { rechazados: r.rechazados.length } : {}) });
             return { estado: "enviado", rechazados: r.rechazados };
         } catch (e) {
             const noSalio = seguroQueNoSalio(e);
             const intentos = (actual.intentos ?? 0) + 1;
+            // Lo que se sabe de la fila: si el proveedor llegó a aceptarla, es que salió, diga lo que diga el error de después.
+            const aceptado = Boolean(almacen.envio(envio.id)?.aceptado);
+            if (aceptado) {
+                almacen.guardarEnvio({ ...actual, estado: "enviado", aceptado: true, error: null });
+                almacen.borrarMimeEnvio(envio.id);
+                indexarEnviado(cuenta, { idC: actual.id_c, messageId: actual.message_id, fuente, destinatarios: datos.para ?? [] });
+                log("el proveedor aceptó el envío y falló lo de después: se da por enviado", {
+                    cuenta: cuenta.id, envio: envio.id, error: String(e.message || e)
+                });
+                return { estado: "enviado" };
+            }
             if (noSalio && intentos < MAX_INTENTOS) {
                 // No salió y se puede reintentar: se queda retenido con espera creciente.
                 almacen.guardarEnvio({
@@ -1080,21 +1147,113 @@ export function crearMotor({
                 almacen.borrarMimeEnvio(actual.id);
                 return { estado: "fallido", error: String(e.message || e) };
             }
-            // Pudo salir: **dudoso**, y la comprobación con el proveedor decide (aquí mismo y, si no, en la próxima vuelta).
+            // Pudo salir: **dudoso**, y la comprobación con el proveedor solo sirve para darlo por enviado. Si no está, se queda
+            // esperando a su dueño: un envío que pudo llegar al proveedor no se reenvía nunca solo.
             almacen.guardarEnvio({
-                ...actual, estado: "dudoso", error: String(e.message || e), intentos, retiene_hasta: ahora() + 30_000
+                ...actual, estado: "dudoso", error: String(e.message || e), intentos, retiene_hasta: ahora(), miradas: 0
             });
             log("un envío quedó dudoso: se comprueba en Enviados por su Message-ID", {
                 cuenta: cuenta.id, envio: actual.id, error: e.message
             });
-            const esta = await buscarEnEnviadosPorMessageId(cuenta, actual.message_id);
-            if (esta === true) {
-                almacen.guardarEnvio({ ...actual, estado: "enviado", error: null, comprobado: true, intentos });
-                almacen.borrarMimeEnvio(actual.id);
-                return { estado: "enviado", comprobado: true };
-            }
-            return { estado: "dudoso", error: String(e.message || e) };
+            return mirarDudoso(almacen.envio(envio.id));
+        } finally {
+            clearInterval(latido);
         }
+    }
+
+    /**
+     * Mira un envío dudoso en Enviados, por su `Message-ID`, **varias veces**: la copia tarda en aparecer (en IMAP la escribe este
+     * mismo servidor después del `250`, y en Gmail su índice va por detrás). Si aparece, salió y se da por enviado. Si no aparece
+     * tras varias miradas, se queda **dudoso esperando a su dueño**, con dos acciones para decidir: `reenviar_envio` y
+     * `descartar_envio`. Nunca se manda solo (comprobación del PR #2, punto 3).
+     *
+     * Si el proveedor no deja comprobarlo (un IMAP sin `HEADER`, una red caída), se reintenta unas cuantas veces y se deja de
+     * insistir: la fila se queda dudosa y se cuenta en `/salud`, en vez de dar vueltas para siempre (2.5).
+     */
+    async function mirarDudoso(envio) {
+        const cuenta = almacen.cuentas().find(c => c.id === envio.cuenta) ?? null;
+        if (!cuenta) return { estado: "dudoso", error: "no hay esa cuenta" };
+        const miradasHechas = Number(envio.miradas ?? 0) + 1;
+        const esta = await buscarEnEnviadosPorMessageId(cuenta, envio.message_id);
+        if (esta === true) {
+            almacen.guardarEnvio({ ...envio, estado: "enviado", error: null, comprobado: true, miradas: miradasHechas, retiene_hasta: 0 });
+            almacen.borrarMimeEnvio(envio.id);
+            log("un envío dudoso sí había salido: se da por enviado", { cuenta: cuenta.id, envio: envio.id });
+            return { estado: "enviado", comprobado: true };
+        }
+        // `null` = no se pudo comprobar; `false` = se miró y no está. Las dos cosas se reintentan, con topes distintos: no
+        // encontrarlo puede ser que Enviados aún no lo tenga, y no poder mirarlo puede ser un proveedor que no sabe buscar.
+        const horma = esta === null ? miradasSinPoder : miradas;
+        if (miradasHechas < horma) {
+            almacen.guardarEnvio({
+                ...envio, estado: "dudoso", miradas: miradasHechas, retiene_hasta: ahora() + esperaMiradasMs,
+                error: esta === null
+                    ? "no se pudo comprobar con el proveedor si salió: se vuelve a mirar"
+                    : "aún no está en Enviados: se vuelve a mirar"
+            });
+            return { estado: "dudoso" };
+        }
+        // Ya está mirado lo que se podía: **no se manda**. Espera a que su dueño decida, y así se queda (retiene_hasta lejos).
+        almacen.guardarEnvio({
+            ...envio, estado: "dudoso", miradas: miradasHechas, retiene_hasta: ESPERA_AL_DUENO,
+            error: esta === null
+                ? `no se pudo comprobar con el proveedor si salió (${miradasHechas} intentos): decide si reenviarlo o descartarlo`
+                : `no está en Enviados (${miradasHechas} miradas): decide si reenviarlo o descartarlo`,
+            datos: { ...(envio.datos ?? {}), espera_al_dueno: true }
+        });
+        log("un envío dudoso espera a su dueño: no se reenvía solo", { cuenta: cuenta.id, envio: envio.id, miradas: miradasHechas });
+        return { estado: "dudoso" };
+    }
+
+    /**
+     * `reenviar_envio`: lo que decide el dueño cuando ya sabe que el correo no salió (o quiere asumir la copia de más). Solo vale
+     * sobre un envío **dudoso**, y es la única forma de que un envío dudoso se vuelva a mandar. Si el mensaje ya no está en la
+     * carpeta de envíos, se dice: no se inventa un envío vacío.
+     */
+    async function reenviarEnvio(a = {}) {
+        const id = String(a.id ?? a.envio ?? "").trim();
+        if (!id) throw new FalloApi("falta el id del envío dudoso", 2);
+        const envio = almacen.envio(id);
+        if (!envio) throw new FalloApi(`no hay el envío ${id}`, 1, { http: 404, codigoTexto: "no_esta" });
+        if (envio.estado !== "dudoso") {
+            throw new FalloApi(`ese envío no está dudoso (está ${envio.estado}): no hay nada que decidir`, 1, { http: 409, codigoTexto: "no_esta_dudoso" });
+        }
+        if (!almacen.leerMimeEnvio(envio.id)) {
+            throw new FalloApi(
+                `no está el mensaje del envío ${id} (¿se borró la carpeta de envíos?): no se puede reenviar, solo descartarlo`,
+                1, { http: 409, codigoTexto: "sin_mensaje" }
+            );
+        }
+        // Vuelve a la cola como recién hecho: se manda ahora, con su `aceptado` a cero (esta vez el proveedor no lo ha visto) y sin la
+        // marca de «esperando al dueño», que ya no tiene sentido.
+        const listo = almacen.guardarEnvio({
+            ...envio, estado: "retenido", retiene_hasta: 0, aceptado: false, miradas: 0, error: null, intentos: 0,
+            datos: { ...(envio.datos ?? {}), espera_al_dueno: false }
+        });
+        log("el dueño decidió reenviar un envío dudoso", { cuenta: envio.cuenta, envio: envio.id });
+        const r = await mandarDeVerdad(listo);
+        return {
+            envio: envio.id, id: envio.id_c ?? null, estado: r.estado,
+            ...(r.estado === "dudoso" ? { aviso: "el proveedor vuelve a no confirmar: se comprueba en Enviados y, si no está, se queda esperando otra decisión" } : {}),
+            ...(r.estado === "retenido" ? { aviso: "se reintenta solo: el proveedor no llegó a aceptarlo" } : {}),
+            ...(r.estado === "fallido" ? { error: r.error } : {})
+        };
+    }
+
+    /** `descartar_envio`: lo que decide el dueño cuando el correo sí salió (o ya no le importa). Se apunta y se tira el mensaje
+     *  guardado; la fila se queda para saber qué pasó con él. */
+    function descartarEnvio(a = {}) {
+        const id = String(a.id ?? a.envio ?? "").trim();
+        if (!id) throw new FalloApi("falta el id del envío dudoso", 2);
+        const envio = almacen.envio(id);
+        if (!envio) throw new FalloApi(`no hay el envío ${id}`, 1, { http: 404, codigoTexto: "no_esta" });
+        if (envio.estado !== "dudoso") {
+            throw new FalloApi(`ese envío no está dudoso (está ${envio.estado}): no hay nada que descartar`, 1, { http: 409, codigoTexto: "no_esta_dudoso" });
+        }
+        almacen.guardarEnvio({ ...envio, estado: "descartado", error: null, retiene_hasta: 0 });
+        almacen.borrarMimeEnvio(envio.id);
+        log("el dueño decidió descartar un envío dudoso", { cuenta: envio.cuenta, envio: envio.id });
+        return { descartado: true, envio: envio.id, id: envio.id_c ?? null, estado: "descartado" };
     }
 
     /** `enviar`: manda un correo nuevo. Si la instalación retiene los envíos, se queda unos segundos y se puede deshacer. */
@@ -1160,7 +1319,11 @@ export function crearMotor({
         if (r.estado === "dudoso") {
             return {
                 id: idC, id_c: idC, envio: id, estado: "dudoso", de: remitente.correo, para,
-                aviso: "el proveedor no confirmó: se comprueba en Enviados por su Message-ID antes de reintentar, no se manda dos veces"
+                // Un envío dudoso **no se reenvía nunca solo**: se busca en Enviados para saber si salió y, si no aparece, espera la
+                // decisión de su dueño (comprobación del PR #2, punto 3).
+                aviso: "el proveedor no confirmó si lo recibió: se busca en Enviados por su Message-ID y, si no está, se queda dudoso hasta que decidas reenviarlo o descartarlo",
+                reenviar: `/api/v1/correo/envios/${id}/reenviar`,
+                descartar: `/api/v1/correo/envios/${id}/descartar`
             };
         }
         throw new FalloApi(`no se pudo enviar: ${r.error ?? "el proveedor lo rechazó"}`, 1, { http: 502, codigoTexto: "envio_fallido" });
@@ -1197,13 +1360,16 @@ export function crearMotor({
         }));
     };
 
-    /** El reloj de los envíos: manda los que ya tocaban y comprueba los dudosos. Lo llama el servicio cada pocos segundos. */
+    /**
+     * El reloj de los envíos: manda los retenidos a los que se les acabó la espera y mira en Enviados los dudosos. Lo llama el
+     * servicio cada pocos segundos.
+     */
     async function procesarEnvios({ limite = 10 } = {}) {
         if (soloLectura) return { mandados: 0, mirados: 0 };
-        // Un envío que se quedó en «enviando» (el proceso se murió ahí) no se mira nunca si no se rescata: pasa a dudoso y lo
-        // resuelve la comprobación con el proveedor (auditoría del PR #2, punto 2.2).
-        const atascados = almacen.reviveEnviosAtascados({ ahora: ahora() });
-        if (atascados) log("envíos que se quedaron en «enviando»: se comprueban con el proveedor", { atascados });
+        // Los que se quedaron en «enviando» sin latir (el proceso se murió ahí). Si el proveedor ya los había aceptado, **salieron**
+        // y se dan por enviados (nunca se vuelven a mandar); si no, pasan a dudoso, que solo se mira, nunca se reenvía solo
+        // (comprobación del PR #2, 2.1 y 2.2).
+        const rescatados = await rescatarEnviosSinLatido();
         const tocan = almacen.enviosQueTocan(ahora(), limite);
         let mandados = 0;
         for (const e of tocan) {
@@ -1214,7 +1380,71 @@ export function crearMotor({
                 log("un envío retenido falló al mandarse", { envio: e.id, error: err.message });
             }
         }
-        return { mandados, mirados: tocan.length, atascados };
+        const dudosos = almacen.enviosDudososQueTocan(ahora(), limite);
+        for (const e of dudosos) {
+            try {
+                await mirarDudoso(e);
+            } catch (err) {
+                log("no pude mirar un envío dudoso en Enviados", { envio: e.id, error: err.message });
+            }
+        }
+        return { mandados, mirados: tocan.length + dudosos.length, dudosos: dudosos.length, ...rescatados };
+    }
+
+    /**
+     * Los envíos que dejaron de latir. El que el proveedor ya había aceptado es un correo que **salió**: se da por enviado, se
+     * intenta dejar la copia en Enviados (que es lo que se quedó a medias) y no se manda nunca más. El que no, es dudoso.
+     */
+    async function rescatarEnviosSinLatido() {
+        const sinLatido = almacen.enviosSinLatido({ ahora: ahora(), margenMs: Math.max(Number(margenAtascoMs) || 60_000, 2 * latidoMs) });
+        let enviados = 0;
+        let dudosos = 0;
+        for (const e of sinLatido) {
+            if (e.aceptado) {
+                almacen.guardarEnvio({ ...e, estado: "enviado", error: null });
+                await completarCopiaEnEnviados(e);
+                almacen.borrarMimeEnvio(e.id);
+                enviados += 1;
+                log("un envío que el proveedor había aceptado se quedó sin terminar: se da por enviado", { envio: e.id, cuenta: e.cuenta });
+                continue;
+            }
+            almacen.guardarEnvio({
+                ...e, estado: "dudoso", retiene_hasta: ahora(), miradas: 0,
+                error: e.error ?? "se quedó en «enviando»: no se sabe si salió"
+            });
+            dudosos += 1;
+            log("un envío se quedó en «enviando» sin decir si salió: se busca en Enviados", { envio: e.id, cuenta: e.cuenta });
+        }
+        if (sinLatido.length) log("envíos rescatados de «enviando»", { enviados, dudosos });
+        return { rescatados: sinLatido.length, recuperados: enviados, rescatadosDudosos: dudosos };
+    }
+
+    /**
+     * Deja en Enviados la copia del envío que se quedó a medias, si no está ya. No manda nada: es solo la copia, que en IMAP escribe
+     * este servidor y que un `kill -9` justo después del `250` dejó sin escribir. Si ya está, o si el proveedor no deja mirarlo, no
+     * se toca nada (una copia de más en el propio buzón es inofensiva; un correo de más, no).
+     */
+    async function completarCopiaEnEnviados(envio) {
+        const cuenta = almacen.cuentas().find(c => c.id === envio.cuenta) ?? null;
+        const fuente = almacen.leerMimeEnvio(envio.id);
+        const enviados = cuenta && almacen.rutaDeUso(cuenta.id, "enviados");
+        if (!cuenta || !fuente || !enviados || cuenta.config?.copia === false) return false;
+        try {
+            if (await buscarEnEnviadosPorMessageId(cuenta, envio.message_id)) return true;
+            const imap = await conectores.imap(cuenta);
+            try {
+                await imap.anadir(enviados, fuente, ["\\Seen"]);
+            } finally {
+                await imap.cerrar();
+            }
+            indexarEnviado(cuenta, {
+                idC: envio.id_c, messageId: envio.message_id, fuente, destinatarios: envio.datos?.para ?? []
+            });
+            return true;
+        } catch (e) {
+            log("no pude dejar la copia en Enviados de un envío que ya había salido", { envio: envio.id, error: e.message });
+            return false;
+        }
     }
 
     /** Lo que el servicio cuenta de los envíos en `/salud`: los retenidos, los dudosos y los que están «enviando» ahora. */
@@ -1616,7 +1846,7 @@ export function crearMotor({
     function resolver(a = {}) {
         const id = String(a.id ?? "").trim();
         if (!id) throw new FalloApi("falta el id", 2);
-        const f = almacen.mensaje(id);
+        const f = almacen.mensaje(id, { ...(a.cuenta ? { cuenta: cuentaDe(a.cuenta)?.id ?? null } : {}), ...(a.copia ? { copia: a.copia } : {}) });
         if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
         const cuenta = cuentaDeMensaje(f);
         const idC = f.id_c ?? f.id;
@@ -1640,7 +1870,7 @@ export function crearMotor({
     function usos(a = {}) {
         const id = String(a.id ?? "").trim();
         if (!id) throw new FalloApi("falta el id", 2);
-        const f = almacen.mensaje(id);
+        const f = almacen.mensaje(id, { ...(a.cuenta ? { cuenta: cuentaDe(a.cuenta)?.id ?? null } : {}), ...(a.copia ? { copia: a.copia } : {}) });
         if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
         const idC = f.id_c ?? f.id;
         if (!memoria) {
@@ -1717,6 +1947,10 @@ export function crearMotor({
         envios,
         /** `deshacer_envio`: deshace un envío que todavía está retenido. */
         deshacer_envio: deshacerEnvio,
+        /** `reenviar_envio` y `descartar_envio`: las dos decisiones del dueño sobre un envío **dudoso** (si salió o no se sabe, no
+         *  se manda solo: lo decide él). */
+        reenviar_envio: reenviarEnvio,
+        descartar_envio: descartarEnvio,
         /** `borradores`: los que hay en la carpeta de borradores. */
         borradores: (a = {}) => {
             const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();

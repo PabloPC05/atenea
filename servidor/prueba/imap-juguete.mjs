@@ -4,7 +4,7 @@
  * Habla el protocolo de verdad (una prueba con el cliente real es la que vale): literales con `{n}` y `+`,
  * `CAPABILITY`, `LOGIN`, `AUTHENTICATE XOAUTH2`, `LIST`, `SELECT`/`EXAMINE` con `UIDVALIDITY`/`UIDNEXT` y
  * `HIGHESTMODSEQ`/`QRESYNC`, `SEARCH` (`ALL`, `SINCE`, `BEFORE`, `ON`, `UID`, `SEEN`/`UNSEEN`, `DELETED`, `FLAGGED`,
- * `SUBJECT`), `FETCH` (`UID`, `FLAGS`, `RFC822.SIZE`, `INTERNALDATE`, `MODSEQ`, `ENVELOPE`, `BODY[…]`, `BODY.PEEK[…]`,
+ * `SUBJECT`, `HEADER`), `FETCH` (`UID`, `FLAGS`, `RFC822.SIZE`, `INTERNALDATE`, `MODSEQ`, `ENVELOPE`, `BODY[…]`, `BODY.PEEK[…]`,
  * `RFC822*`), `UID STORE`, `UID COPY`, `UID MOVE`, `APPEND`, `EXPUNGE`/`UID EXPUNGE`, `IDLE`/`DONE` y `LOGOUT`. Nada
  * sale de `127.0.0.1` y el puerto lo da el sistema (`puerto: 0`).
  *
@@ -600,6 +600,16 @@ export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidade
                 const buscado = String(tokens[i + 1] ?? "").toLowerCase();
                 i += 1;
                 pruebas.push(mensaje => (cabecerasDeFuente(mensaje.fuente).subject ?? "").toLowerCase().includes(buscado));
+                continue;
+            }
+            // `HEADER <campo> <texto>`: es lo que usa el servidor para saber si un envío dudoso está en Enviados, buscándolo por su
+            // `Message-ID`. El juguete no lo sabía y la prueba de la comprobación tenía que falsear el conector (comprobación del
+            // PR #2, 2.1).
+            if (token === "HEADER") {
+                const campo = String(tokens[i + 1] ?? "").toLowerCase();
+                const buscado = String(tokens[i + 2] ?? "").replace(/^"|"$/g, "").toLowerCase();
+                i += 2;
+                pruebas.push(mensaje => String(cabecerasDeFuente(mensaje.fuente)[campo] ?? "").toLowerCase().includes(buscado));
                 continue;
             }
             if (/^[\d,:*]+$/.test(token)) {

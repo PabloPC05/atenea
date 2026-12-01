@@ -23,7 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { idDeCorreo } from "./ids.mjs";
+import { esIdCorreo, idDeCorreo, normalizarMessageId } from "./ids.mjs";
 
 /** Los usos de carpeta que entiende la API (los mismos nombres que hoy en la CLI). */
 export const USOS = {
@@ -190,10 +190,15 @@ const ESQUEMA = `
     );
     CREATE INDEX IF NOT EXISTS idempotencia_creada ON idempotencia(creada);
     -- Los envíos con su retención (para poder deshacerlos) y su comprobación con el proveedor cuando el resultado es dudoso.
+    -- «aceptado» es el proveedor diciendo que sí (el 250 del SMTP, el 200 de la API de Gmail): en cuanto vale 1, ese envío
+    -- **salió** y no se vuelve a mandar nunca, pase lo que pase con la copia en Enviados (comprobación del PR #2, 2.1).
+    -- «miradas» cuenta las veces que se ha buscado en Enviados un envío dudoso: son las que deciden si ya se puede dar por
+    -- «no está» y dejarlo para que el dueño decida, o si el proveedor no deja comprobarlo y hay que dejar de insistir (2.5).
     CREATE TABLE IF NOT EXISTS envios (
         id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, id_c TEXT, version INTEGER, message_id TEXT, estado TEXT NOT NULL,
         retiene_hasta INTEGER NOT NULL DEFAULT 0, creado INTEGER NOT NULL, actualizado INTEGER NOT NULL,
-        intentos INTEGER NOT NULL DEFAULT 0, error TEXT, comprobado INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}'
+        intentos INTEGER NOT NULL DEFAULT 0, error TEXT, comprobado INTEGER NOT NULL DEFAULT 0,
+        aceptado INTEGER NOT NULL DEFAULT 0, miradas INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}'
     );
     CREATE INDEX IF NOT EXISTS envios_estado ON envios(estado, retiene_hasta);
     -- Las versiones de un borrador: una edición vieja no pisa una nueva, y se sabe qué pasó con las demás.
@@ -286,6 +291,48 @@ const MIGRACIONES = [
             )`);
         }
         db.exec("CREATE UNIQUE INDEX IF NOT EXISTS mensajes_cuenta_id_c ON mensajes(cuenta, id_c)");
+    },
+    // 5 → 6: el envío apunta que el proveedor **ya lo aceptó** (el `250`) y cuántas veces se ha mirado en Enviados. Sin eso, un
+    // proceso que se muere entre el `250` y la copia en Enviados dejaba un envío que se creía «dudoso» y se volvía a mandar
+    // (comprobación del PR #2, 2.1 y 2.2). Los envíos que ya estaban se quedan en `aceptado = 0`: no se puede saber.
+    db => {
+        const columnas = new Set(db.prepare("PRAGMA table_info(envios)").all().map(c => c.name));
+        if (!columnas.has("aceptado")) db.exec("ALTER TABLE envios ADD COLUMN aceptado INTEGER NOT NULL DEFAULT 0");
+        if (!columnas.has("miradas")) db.exec("ALTER TABLE envios ADD COLUMN miradas INTEGER NOT NULL DEFAULT 0");
+    },
+    // 6 → 7: los dos rincones del `c_` que la comprobación del PR #2 dejó a la vista (2.4 y 2.8).
+    //
+    // - **El alfabeto**: una base creada por una compilación de antes de pasar al base32 de Crockford tiene `c_` con letras que
+    //   el contrato no admite (`i`, `l`, `o`, `u`). Se recalculan con la derivación del §6 (por su `Message-ID`, o por el
+    //   sustituto si no lo tiene), que es la misma que les habría tocado naciendo hoy. Si dos filas de la misma cuenta acaban
+    //   con el mismo `c_` (dos copias del mismo correo), se queda la última: la que ve el índice.
+    // - **Un `c_` puede repetirse dentro de una cuenta**: el sustituto del §6 (cuenta + fecha + remitente + asunto) hace que dos
+    //   correos distintos caídos en el mismo segundo sean «el mismo id». Antes el índice único obligaba a borrar uno de los dos
+    //   —se perdía un correo—; ahora se quedan los dos, con el `c_` que les da el contrato, y la API dice cuál es cuál por su
+    //   copia. El índice pasa a no ser único, que es lo que hacía de verdugo.
+    db => {
+        db.exec("DROP INDEX IF EXISTS mensajes_id_c");
+        db.exec("DROP INDEX IF EXISTS mensajes_cuenta_id_c");
+        const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        // Una base muy vieja (la del prototipo) no tiene columnas ni `c_`: no hay nada que recalcular.
+        const paraRecalcular = ["id", "cuenta", "id_c", "message_id", "fecha", "de_correo", "asunto"];
+        if (paraRecalcular.every(c => columnas.has(c))) {
+            const filas = db.prepare("SELECT rowid AS fila, id, cuenta, id_c, message_id, fecha, de_correo, asunto FROM mensajes").all();
+            const poner = db.prepare("UPDATE mensajes SET id_c = ? WHERE rowid = ?");
+            for (const f of filas) {
+                if (esIdCorreo(f.id_c)) continue;
+                poner.run(
+                    idDeCorreo({ messageId: f.message_id, cuenta: f.cuenta, fecha: f.fecha, de: f.de_correo, asunto: f.asunto }),
+                    f.fila
+                );
+            }
+            // Si al recalcular dos filas de la misma cuenta acaban con el mismo `c_` (el mismo correo bajado dos veces, una con
+            // el id viejo), se queda la última: son la misma copia y no hay que enseñarla dos veces.
+            db.exec(`DELETE FROM mensajes WHERE id_c IS NOT NULL AND rowid NOT IN (
+                SELECT MAX(rowid) FROM mensajes WHERE id_c IS NOT NULL GROUP BY cuenta, id_c
+            )`);
+        }
+        db.exec("CREATE INDEX IF NOT EXISTS mensajes_cuenta_id_c ON mensajes(cuenta, id_c)");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -518,6 +565,20 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     });
 
     /**
+     * ¿Son la misma copia del mismo correo? Solo se puede afirmar por su `Message-ID` (o, en Gmail, por su id de dentro): un
+     * `c_` igual no basta, porque el sustituto del §6 se lo pone igual a dos correos distintos del mismo segundo (comprobación
+     * del PR #2, 2.8). Con eso, mover de carpeta o volver a bajar un correo sigue dejando una sola fila, y dos correos distintos
+     * que caigan en el mismo `c_` no se borran el uno al otro.
+     */
+    function mismoCorreo(a, b) {
+        const idA = normalizarMessageId(a?.message_id);
+        const idB = normalizarMessageId(b?.message_id);
+        if (idA && idB) return idA === idB;
+        if (a?.gid && b?.gid) return String(a.gid) === String(b.gid);
+        return false;
+    }
+
+    /**
      * Guarda un mensaje (nuevo o actualizado: el id manda). Devuelve `{ nuevo, cambiado }` para que el sincronizador sepa si hay
      * que avisar de correo nuevo y el motor si tiene que escribir en el proveedor.
      */
@@ -551,9 +612,15 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             // vuelva luego desde el proveedor con otro id de dentro: se adopta el asiento nuevo y se va el viejo, con el `c_`
             // intacto. Entre cuentas **no** se adopta: el mismo `Message-ID` en dos buzones son dos copias, y una no puede borrar a
             // la otra (auditoría del PR #2, punto 2.1).
-            const igual = sql("SELECT id, rowid AS fila FROM mensajes WHERE id_c = ? AND cuenta = ? AND id <> ?")
-                .get(fila.id_c, fila.cuenta, m.id);
-            if (igual) {
+            //
+            // Dentro de una cuenta solo se adopta **cuando es el mismo correo**: mismo `Message-ID` (o el mismo id de Gmail), que es
+            // lo que pasa al mover de carpeta o al volver a bajarlo. Antes se adoptaba por el `c_` a secas, y como el sustituto del
+            // §6 (cuenta + fecha + remitente + asunto) da el mismo id a dos correos distintos del mismo segundo, el segundo **borraba**
+            // el primero (comprobación del PR #2, 2.8). Ahora se quedan los dos: el `c_` no cambia —lo fija el contrato— y cada copia
+            // se distingue por su `id` de dentro.
+            for (const igual of sql("SELECT id, rowid AS fila, message_id, gid, id_c FROM mensajes WHERE id_c = ? AND cuenta = ? AND id <> ?")
+                .all(fila.id_c, fila.cuenta, m.id)) {
+                if (!mismoCorreo(igual, { ...fila, id: m.id })) continue;
                 borrarIndice(igual.fila);
                 sql("DELETE FROM mensajes WHERE id = ?").run(igual.id);
             }
@@ -566,9 +633,21 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     /**
      * El id de dentro (`<cuenta>.g.<gid>` o `<cuenta>.<corto>.<uid>`) a partir de cualquiera de los dos: el de siempre o el `c_`
      * del contrato. Así la API y las acciones del prototipo aceptan los dos sin duplicar código.
+     *
+     * `{ copia }` elige entre varias copias del mismo `c_` dentro de la misma cuenta (dos correos distintos que el sustituto del
+     * §6 hace «el mismo»): es el id de dentro que da la lista. Con `{ cuenta }` se queda la de esa cuenta, que es lo que hace
+     * falta cuando el mismo correo está en dos buzones.
      */
-    const internoDe = (id, { cuenta = null } = {}) => {
+    const internoDe = (id, { cuenta = null, copia = null } = {}) => {
         const texto = String(id ?? "");
+        const suCopia = String(copia ?? "").trim();
+        if (suCopia) {
+            const f = sql("SELECT id, id_c FROM mensajes WHERE id = ?").get(suCopia);
+            if (!f) return null;
+            if (cuenta && !sql("SELECT 1 AS hay FROM mensajes WHERE id = ? AND cuenta = ?").get(suCopia, cuenta)) return null;
+            if (texto && f.id_c && f.id_c !== texto) return null;
+            return f.id;
+        }
         if (!texto) return null;
         const interno = sql("SELECT 1 AS hay FROM mensajes WHERE id = ?").get(texto);
         if (interno && !cuenta) return texto;
@@ -580,6 +659,21 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             : sql("SELECT id FROM mensajes WHERE id_c = ? ORDER BY fecha, id LIMIT 1").all(texto);
         return filas[0]?.id ?? null;
     };
+
+    /** Los `c_` que están repetidos dentro de una cuenta (dos correos distintos que el contrato llama igual, o dos buzones). La
+     * lista los marca para que cada copia se pueda pedir por su `id` de dentro y no se elija una en silencio. */
+    const idCsRepetidos = (cuenta = null) =>
+        new Set((cuenta
+            ? sql("SELECT id_c FROM mensajes WHERE id_c IS NOT NULL AND cuenta = ? GROUP BY id_c HAVING count(*) > 1").all(String(cuenta))
+            : sql("SELECT id_c FROM mensajes WHERE id_c IS NOT NULL GROUP BY cuenta, id_c HAVING count(*) > 1").all())
+            .map(f => f.id_c));
+
+    /** Todas las copias de un `c_` (con `{ cuenta }`, las de su cuenta): dos correos distintos pueden compartir id (§6), y dos
+     * buzones también. La API lo usa para decir cuál es cuál en vez de elegir una y callarse la otra. */
+    const copiasDe = (idC, { cuenta = null } = {}) =>
+        (cuenta
+            ? sql("SELECT id, cuenta, id_c, fecha, asunto FROM mensajes WHERE id_c = ? AND cuenta = ? ORDER BY fecha, id").all(String(idC ?? ""), cuenta)
+            : sql("SELECT id, cuenta, id_c, fecha, asunto FROM mensajes WHERE id_c = ? ORDER BY fecha, id").all(String(idC ?? "")))
 
     /**
      * La fila entera de un mensaje, con lo que va en JSON ya leído. `null` si no está. Acepta el id de siempre o el `c_`; con
@@ -975,43 +1069,60 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     const guardarEnvio = e => {
         const ahora = Date.now();
         sql(
-            `INSERT INTO envios (id, cuenta, id_c, version, message_id, estado, retiene_hasta, creado, actualizado, intentos, error, comprobado, datos)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO envios (id, cuenta, id_c, version, message_id, estado, retiene_hasta, creado, actualizado, intentos, error, comprobado, aceptado, miradas, datos)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET estado = excluded.estado, retiene_hasta = excluded.retiene_hasta, id_c = excluded.id_c,
                  actualizado = excluded.actualizado, intentos = excluded.intentos, error = excluded.error,
-                 comprobado = excluded.comprobado, datos = excluded.datos`
+                 comprobado = excluded.comprobado, aceptado = excluded.aceptado, miradas = excluded.miradas, datos = excluded.datos`
         ).run(
             String(e.id), String(e.cuenta), e.id_c ?? null, e.version ?? null, e.message_id ?? null, String(e.estado ?? "retenido"),
             Number(e.retiene_hasta ?? 0), e.creado ?? ahora, ahora, Number(e.intentos ?? 0), e.error ?? null,
-            e.comprobado ? 1 : 0, JSON.stringify(e.datos ?? {})
+            e.comprobado ? 1 : 0, e.aceptado ? 1 : 0, Number(e.miradas ?? 0), JSON.stringify(e.datos ?? {})
         );
         return envio(e.id);
     };
 
     const envio = id => {
         const f = sql("SELECT * FROM envios WHERE id = ?").get(String(id ?? ""));
-        return f ? { ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) } : null;
+        return f ? { ...f, comprobado: !!f.comprobado, aceptado: !!f.aceptado, datos: leerJson(f.datos, {}) } : null;
     };
 
     const enviosDe = ({ estado = null, cuenta = null, limite = 50 } = {}) =>
         sql(
             `SELECT * FROM envios WHERE 1 ${estado ? "AND estado = ?" : ""} ${cuenta ? "AND cuenta = ?" : ""} ORDER BY creado DESC LIMIT ?`
         ).all(...[...(estado ? [estado] : []), ...(cuenta ? [cuenta] : []), Math.min(Number(limite) || 50, 200)])
-            .map(f => ({ ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) }));
+            .map(f => ({ ...f, comprobado: !!f.comprobado, aceptado: !!f.aceptado, datos: leerJson(f.datos, {}) }));
 
     /**
-     * Los envíos que se quedaron en `enviando` porque el proceso se murió entre apuntarlo y hablar con el proveedor (un reinicio, un
-     * OOM). Se pasan a `dudoso`, que es lo que sabe resolverlos: se comprueba con el proveedor por su `Message-ID` antes de
-     * reenviar nada (auditoría del PR #2, punto 2.2). Devuelve cuántos.
+     * El latido de un envío que se está mandando: mientras el proceso vive, la fila se refresca cada pocos segundos. Así el
+     * margen del rescate mide **el silencio del proceso** y no lo que tarde el proveedor: un envío lento sigue latiendo y el
+     * reloj no lo da por muerto (comprobación del PR #2, 2.2). Solo toca la fila si sigue en `enviando`: si ya terminó, no
+     * hay nada que mantener vivo.
      */
-    const reviveEnviosAtascados = ({ ahora = Date.now(), margenMs = 5 * 60_000 } = {}) =>
-        sql("UPDATE envios SET estado = 'dudoso', actualizado = ?, error = COALESCE(error, 'se quedó en «enviando»') WHERE estado = 'enviando' AND actualizado < ?")
-            .run(ahora, ahora - margenMs).changes;
+    const tocarEnvio = (id, { ahora = Date.now() } = {}) =>
+        sql("UPDATE envios SET actualizado = ? WHERE id = ? AND estado = 'enviando'").run(ahora, String(id)).changes > 0;
 
-    /** Los envíos que ya toca mandar (o comprobar): los retenidos a los que se les acabó la espera y los dudosos. */
+    /**
+     * Los envíos que se quedaron en `enviando` sin latido: el proceso se murió entre apuntarlo y hablar con el proveedor (un
+     * reinicio, un OOM, un `kill -9`). Se devuelven para que el motor decida qué hacer con cada uno, que no es lo mismo para
+     * todos: si el proveedor ya había aceptado (`aceptado`), el correo **salió** y no se vuelve a mandar; si no, es dudoso y
+     * toca buscarlo en Enviados antes de nada (comprobación del PR #2, 2.1 y 2.2).
+     *
+     * El margen es corto a propósito: lo normal es latir cada 15 s, así que un minuto de silencio ya es un proceso muerto.
+     */
+    const enviosSinLatido = ({ ahora = Date.now(), margenMs = 60_000 } = {}) =>
+        sql("SELECT * FROM envios WHERE estado = 'enviando' AND actualizado < ? ORDER BY creado")
+            .all(ahora - margenMs).map(f => ({ ...f, aceptado: !!f.aceptado, datos: leerJson(f.datos, {}) }));
+
+    /** Los envíos que ya toca mandar: los retenidos a los que se les acabó la espera (un dudoso no se manda nunca solo). */
     const enviosQueTocan = (ahora = Date.now(), limite = 20) =>
-        sql("SELECT * FROM envios WHERE estado IN ('retenido', 'dudoso') AND retiene_hasta <= ? ORDER BY retiene_hasta LIMIT ?")
-            .all(ahora, limite).map(f => ({ ...f, comprobado: !!f.comprobado, datos: leerJson(f.datos, {}) }));
+        sql("SELECT * FROM envios WHERE estado = 'retenido' AND retiene_hasta <= ? ORDER BY retiene_hasta LIMIT ?")
+            .all(ahora, limite).map(f => ({ ...f, comprobado: !!f.comprobado, aceptado: !!f.aceptado, datos: leerJson(f.datos, {}) }));
+
+    /** Los dudosos a los que ya toca mirar en Enviados (los que esperan a su dueño llevan `retiene_hasta` muy lejos). */
+    const enviosDudososQueTocan = (ahora = Date.now(), limite = 20) =>
+        sql("SELECT * FROM envios WHERE estado = 'dudoso' AND retiene_hasta <= ? ORDER BY retiene_hasta LIMIT ?")
+            .all(ahora, limite).map(f => ({ ...f, comprobado: !!f.comprobado, aceptado: !!f.aceptado, datos: leerJson(f.datos, {}) }));
 
     /** La carpeta de los mensajes retenidos: al lado de la base, 0600. */
     const dirEnvios = () => ruta.replace(/\.db$/, "") + "-envios";
@@ -1189,13 +1300,13 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         db, ruta, hayFts: fts,
         cuentas, guardarCuenta, borrarCuenta,
         carpetas, guardarCarpeta, borrarCarpeta, rutaDeUso,
-        guardarMensaje, mensaje, mensajePorC, internoDe, actualizarMensaje, borrarMensaje, hilo, enHilo, listar, listarPagina, contar,
+        guardarMensaje, mensaje, mensajePorC, internoDe, copiasDe, idCsRepetidos, actualizarMensaje, borrarMensaje, hilo, enHilo, listar, listarPagina, contar,
         sinCuerpo, idsDeCarpeta, porRutaUid,
         guardarContenido, leerContenido, dirAdjuntos,
         reglas, guardarRegla, borrarRegla,
         encolar, pendientes, cerrarCola, reintentarCola, colaPendiente, colaSinConfirmar, colaSinConfirmarFilas, descartarSinConfirmar,
         idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia,
-        guardarEnvio, envio, enviosDe, enviosQueTocan, reviveEnviosAtascados, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
+        guardarEnvio, envio, enviosDe, enviosQueTocan, enviosDudososQueTocan, enviosSinLatido, tocarEnvio, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
         borrador, guardarBorradorVersion, reservarVersionBorrador, soltarVersionBorrador, marcarBorrador,
         anotarEvento, escuchar, eventos, limpiarEventos,
         estado, ponerEstado, crearEstadoOAuth, usarEstadoOAuth,
