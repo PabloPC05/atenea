@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import AteneaKitJuguete
 
 @testable import AteneaKit
 
@@ -22,8 +23,15 @@ struct PruebasEmparejar {
         #expect(CodigoEmparejamiento("ABCD234!") == nil)
     }
 
-    @Test("El QR puede traer la dirección y el código, en URL o en JSON")
+    @Test("El QR de la puerta trae el código y la dirección de la instalación")
     func invitaciones() throws {
+        // Lo que manda la puerta: `enlaceDeEmparejamiento` compone `atenea://emparejar?codigo=…&servidor=…`.
+        let delQR = try #require(
+            Invitacion(texto: "atenea://emparejar?codigo=ABCD2345&servidor=https%3A%2F%2Fejemplo.com")
+        )
+        #expect(delQR.codigo.valor == "ABCD2345")
+        #expect(delQR.servidor?.absoluteString == "https://ejemplo.com")
+
         let porURL = try #require(Invitacion(texto: "https://ejemplo.com/emparejar?codigo=ABCD2345"))
         #expect(porURL.codigo.valor == "ABCD2345")
         #expect(porURL.servidor?.host == "ejemplo.com")
@@ -32,22 +40,43 @@ struct PruebasEmparejar {
         #expect(porEsquema.codigo.valor == "ABCD2345")
         #expect(porEsquema.servidor == nil)
 
-        let porJSON = try #require(Invitacion(texto: #"{"codigo":"ABCD2345","servidor":"https://otro.ejemplo.com"}"#))
-        #expect(porJSON.codigo.valor == "ABCD2345")
-        #expect(porJSON.servidor?.host == "otro.ejemplo.com")
-
-        let suelta = try #require(Invitacion(texto: "ABCD2345"))
+        let suelta = try #require(Invitacion(texto: "ABCD-2345"))
         #expect(suelta.codigo.valor == "ABCD2345")
 
         #expect(Invitacion(texto: "") == nil)
         #expect(Invitacion(texto: "https://ejemplo.com/otra-cosa") == nil)
         #expect(Invitacion(texto: "zzzz") == nil)
+        #expect(Invitacion(texto: #"{"codigo":"ABCD2345"}"#) == nil)
+    }
+
+    @Test("Una dirección sin HTTPS solo vale en el propio aparato")
+    func direccionSegura() async throws {
+        #expect(SeguridadDeLaDireccion.vale(URL(string: "https://ejemplo.com")!))
+        #expect(SeguridadDeLaDireccion.vale(URL(string: "http://127.0.0.1:8799")!))
+        #expect(!SeguridadDeLaDireccion.vale(URL(string: "http://ejemplo.com")!))
+        #expect(!SeguridadDeLaDireccion.vale(URL(string: "ftp://ejemplo.com")!))
+
+        // Y el emparejamiento no manda una clave por texto claro a una instalación de fuera.
+        let puerta = try PuertaJuguete()
+        let invitacion = try #require(Invitacion(texto: "ABCD2345"))
+        do {
+            _ = try await Emparejador().emparejar(
+                invitacion: invitacion,
+                servidor: URL(string: "http://ejemplo.com")!,
+                nombre: "iPhone"
+            )
+            Issue.record("por HTTP a otro sitio no tenía que emparejar")
+        } catch let error as ErrorTransporte {
+            #expect(error.localizedDescription.contains("HTTPS"))
+        }
     }
 
     @Test("Emparejar devuelve la clave y los permisos, y la clave se guarda")
     func emparejar() async throws {
         let puerta = try PuertaJuguete()
-        let invitacion = try #require(Invitacion(texto: "\(puerta.base.absoluteString)/emparejar?codigo=ABCD2345"))
+        let invitacion = try #require(
+            Invitacion(texto: "atenea://emparejar?codigo=ABCD2345&servidor=\(puerta.base.absoluteString)")
+        )
         let credencial = try await Emparejador().emparejar(
             invitacion: invitacion,
             servidor: puerta.base,
@@ -78,9 +107,8 @@ struct PruebasEmparejar {
             _ = try await emparejador.emparejar(invitacion: invitacion, servidor: puerta.base, nombre: "Mac")
             Issue.record("el segundo aparato no tenía que entrar")
         } catch let error as ErrorAtenea {
-            #expect(error.estado == 400)
+            #expect(error.estado == 401)
             #expect(error.codigo == "codigo_usado")
-            #expect(error.mensaje == "ese código ya se usó para otro aparato")
         }
     }
 
@@ -92,7 +120,7 @@ struct PruebasEmparejar {
             _ = try await Emparejador().emparejar(invitacion: invitacion, servidor: puerta.base, nombre: "iPhone")
             Issue.record("ese código no tenía que valer")
         } catch let error as ErrorAtenea {
-            #expect(error.estado == 400)
+            #expect(error.estado == 401)
             #expect(error.codigo == "codigo_invalido")
         }
     }
@@ -105,20 +133,70 @@ struct PruebasEmparejar {
             _ = try await Emparejador().emparejar(invitacion: invitacion, servidor: puerta.base, nombre: "")
             Issue.record("sin nombre no tenía que entrar")
         } catch let error as ErrorAtenea {
-            #expect(error.estado == 422)
-            #expect(error.codigo == "falta_nombre")
+            #expect(error.estado == 400)
+            #expect(error.codigo == "peticion_invalida")
         }
     }
 }
 
 @Suite("Llavero")
 struct PruebasLlavero {
-    @Test("Cada instalación se apunta por su host y su puerto")
+    @Test("Cada instalación se apunta por su esquema, su host, su puerto y su ruta")
     func cuentas() {
-        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com")!) == "ejemplo.com")
-        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com:8443")!) == "ejemplo.com:8443")
-        #expect(Llavero.cuenta(de: URL(string: "https://EJEMPLO.com")!) == "ejemplo.com")
-        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com:443")!) == "ejemplo.com")
+        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com")!) == "https://ejemplo.com")
+        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com:8443")!) == "https://ejemplo.com:8443")
+        #expect(Llavero.cuenta(de: URL(string: "https://EJEMPLO.com")!) == "https://ejemplo.com")
+        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com:443")!) == "https://ejemplo.com")
+        // El esquema entra: por texto claro y por HTTPS son instalaciones distintas y no se pisan.
+        #expect(Llavero.cuenta(de: URL(string: "http://ejemplo.com")!) == "http://ejemplo.com")
+        #expect(Llavero.cuenta(de: URL(string: "https://ejemplo.com/atenea")!) == "https://ejemplo.com/atenea")
+    }
+
+    @Test("Emparejar por texto claro no pisa la credencial de HTTPS")
+    func elEsquemaSepara() throws {
+        let llavero = LlaveroEnMemoria()
+        let seguro = URL(string: "https://ejemplo.com")!
+        let claro = URL(string: "http://ejemplo.com")!
+        try llavero.guardar(
+            CredencialDispositivo(dispositivoID: "d_1", clave: "la-buena", servidor: seguro, nombre: "iPhone", permisos: .leer)
+        )
+        try llavero.guardar(
+            CredencialDispositivo(dispositivoID: "d_2", clave: "la-otra", servidor: claro, nombre: "iPhone", permisos: .leer)
+        )
+        #expect(try llavero.leer(servidor: seguro)?.clave == "la-buena")
+        #expect(try llavero.leer(servidor: claro)?.clave == "la-otra")
+    }
+
+    @Test("Una credencial que no se entiende se dice, no se esconde")
+    func credencialIlegible() throws {
+        let buena = try JSONEncoder().encode(
+            CredencialDispositivo(dispositivoID: "d_1", clave: "k", servidor: URL(string: "https://ejemplo.com")!, nombre: "iPhone", permisos: .leer)
+        )
+        #expect(try Llavero.decodificar([buena]).count == 1)
+        do {
+            _ = try Llavero.decodificar([buena, Data("no es una credencial".utf8)])
+            Issue.record("tenía que decir que no se entiende")
+        } catch let error as ErrorCredencialIlegible {
+            #expect(error.indice == 1)
+        }
+    }
+
+    @Test("La clave no sale al imprimir la credencial")
+    func laClaveNoSeImprime() {
+        let credencial = CredencialDispositivo(
+            dispositivoID: "d_1",
+            clave: "SECRETO-QUE-NO-DEBE-SALIR",
+            servidor: URL(string: "https://ejemplo.com")!,
+            nombre: "iPhone",
+            permisos: [.leer, .enviar]
+        )
+        for texto in ["\(credencial)", String(describing: credencial), String(reflecting: credencial), "\(String(describing: [credencial]))"] {
+            #expect(!texto.contains("SECRETO-QUE-NO-DEBE-SALIR"))
+            #expect(texto.contains("clave: \"…\""))
+        }
+        // La clave sigue estando donde tiene que estar.
+        #expect(credencial.clave == "SECRETO-QUE-NO-DEBE-SALIR")
+        #expect(credencial.configuracion.clave == "SECRETO-QUE-NO-DEBE-SALIR")
     }
 
     @Test("Guardar, leer y borrar en el Llavero de pruebas")

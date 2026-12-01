@@ -12,7 +12,9 @@ let paquete = Package(
         .iOS("26.0")
     ],
     products: [
-        .library(name: "AteneaKit", targets: ["AteneaKit"])
+        .library(name: "AteneaKit", targets: ["AteneaKit"]),
+        // Los juguetes de las pruebas, en un solo sitio para que las apps no repitan su copia.
+        .library(name: "AteneaKitJuguete", targets: ["AteneaKitJuguete"])
     ],
     targets: [
         .target(
@@ -20,9 +22,13 @@ let paquete = Package(
             path: "Fuentes/AteneaKit",
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
+        .target(
+            name: "AteneaKitJuguete",
+            path: "Fuentes/AteneaKitJuguete"
+        ),
         .testTarget(
             name: "AteneaKitPruebas",
-            dependencies: ["AteneaKit"],
+            dependencies: ["AteneaKit", "AteneaKitJuguete"],
             path: "Pruebas/AteneaKitPruebas"
         )
     ],

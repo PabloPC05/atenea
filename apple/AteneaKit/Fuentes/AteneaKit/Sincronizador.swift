@@ -86,7 +86,8 @@ public struct Sincronizador: Sendable {
         return resumen
     }
 
-    /// Manda lo que se escribió sin conexión, en orden. Lo que el servidor rechaza se queda en la cola.
+    /// Manda lo que se escribió sin conexión, en orden. Lo que el servidor rechaza se queda en la cola, con su intento apuntado; al
+    /// llegar a `CopiaLocal.intentosMaximos` se aparta y deja de reintentarse (se puede ver en `pendientesDescartados()`).
     @discardableResult
     public func subir(
         enviar: @Sendable (CambioPendiente) async throws -> Void
@@ -99,11 +100,18 @@ public struct Sincronizador: Sendable {
                 resumen.enviados += 1
             } catch {
                 resumen.fallidos += 1
+                try await copia.apuntarIntentoFallido(cambio.id, error: Self.textoDe(error))
                 // Un fallo de red corta la pasada (lo de detrás tampoco va a salir); un rechazo del servidor no.
-                if let error = error as? ErrorTransporte { _ = error; break }
+                if error is ErrorTransporte { break }
                 if let error = error as? ErrorAtenea, error.convieneReintentar { break }
             }
         }
         return resumen
+    }
+
+    /// Lo que se apunta del fallo, para poder mirarlo después.
+    static func textoDe(_ error: any Error) -> String {
+        if let error = error as? ErrorAtenea { return "\(error.codigo) (\(error.estado)): \(error.mensaje)" }
+        return error.localizedDescription
     }
 }

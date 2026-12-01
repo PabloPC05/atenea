@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import AteneaKitJuguete
 
 @testable import AteneaKit
 
@@ -157,5 +158,105 @@ struct PruebasCliente {
         #expect(salud.sujeto == "dispositivo:d_1")
         #expect(falso.peticiones.first?.ruta == "/salud")
         #expect(falso.peticiones.first?.cabeceras["Authorization"] == nil)
+    }
+
+    @Test("La clave de idempotencia no ensucia las lecturas")
+    func sinIdempotenciaEnLasLecturas() async throws {
+        let puerta = try PuertaJuguete()
+        _ = try await cliente(puerta).buscar("hola")
+        let recibida = try #require(puerta.recibidas.last)
+        #expect(recibida.metodo == "GET")
+        #expect(recibida.cabecera("Idempotency-Key") == nil)
+    }
+
+    @Test("El estado de salud se entiende con «estado: ok», que es lo que manda la puerta")
+    func saludComoLaPuerta() async throws {
+        let puerta = try PuertaJuguete()
+        let salud = try await ClienteAtenea(configuracion: ConfiguracionAtenea(servidor: puerta.base)).salud()
+        #expect(salud.ok)
+        #expect(salud.estado == "ok")
+        #expect(salud.version == "juguete-1")
+        #expect(salud.apps == ["correo"])
+
+        // Y con `ok: true`, que es lo que contestan otros servidores de la suite.
+        let falso = TransporteFalso { _ in Respuesta(estado: 200, cuerpo: Data(#"{"ok":true,"version":"2"}"#.utf8)) }
+        let otro = try await ClienteAtenea(
+            configuracion: ConfiguracionAtenea(servidor: URL(string: "https://ejemplo.com")!),
+            transporte: falso
+        ).salud()
+        #expect(otro.ok)
+        #expect(otro.version == "2")
+    }
+
+    @Test("Los usos se leen con «usos» o con «notas», que es lo que manda cada app")
+    func usosDeLasDosFormas() async throws {
+        let puerta = try PuertaJuguete()
+        #expect(try await cliente(puerta).usos(en: "correo", id: "c_3hq8z0v2k1ma") == ["Diario/2026-11-26.md"])
+        #expect(try await cliente(puerta).usos(en: "archivos", id: "f_7k2m9xqa") == ["Carpeta/nota.md"])
+
+        // Y una lista suelta, por si la app contesta así.
+        let falso = TransporteFalso { _ in Respuesta(estado: 200, cuerpo: Data(#"["Nota/una.md"]"#.utf8)) }
+        let otro = try await ClienteAtenea(
+            configuracion: ConfiguracionAtenea(servidor: URL(string: "https://ejemplo.com")!, clave: "k"),
+            transporte: falso
+        ).usos(en: "correo", id: "c_3hq8z0v2k1ma")
+        #expect(otro == ["Nota/una.md"])
+    }
+
+    @Test("Un ID del servidor no puede cambiar de ruta")
+    func escapesDeSegmentos() async throws {
+        #expect(Ruta.segmento("c_3hq8z0v2k1ma") == "c_3hq8z0v2k1ma")
+        #expect(!Ruta.segmento("c_1/../../dispositivos").contains("/"))
+        #expect(Ruta.segmento("a b") == "a%20b")
+
+        let falso = TransporteFalso { _ in Respuesta(estado: 200, cuerpo: Data(#"{"id":"x"}"#.utf8)) }
+        let cliente = ClienteAtenea(
+            configuracion: ConfiguracionAtenea(servidor: URL(string: "https://ejemplo.com")!, clave: "k"),
+            transporte: falso
+        )
+        _ = try await cliente.resolver(en: "correo", id: "c_1/../../dispositivos")
+        let ruta = try #require(falso.peticiones.first?.ruta)
+        #expect(ruta.hasPrefix("/api/v1/correo/resolver/"))
+        #expect(!ruta.contains("/../"))
+        #expect(ruta == "/api/v1/correo/resolver/c_1%2F..%2F..%2Fdispositivos")
+    }
+
+    @Test("El tiempo límite de la configuración es el que se espera")
+    func tiempoLimite() async throws {
+        let servidor = try ServidorJuguete { _ in
+            Thread.sleep(forTimeInterval: 1.5)
+            return .json(#"{"estado":"ok"}"#)
+        }
+        servidor.arrancar()
+        defer { servidor.parar() }
+
+        let cliente = ClienteAtenea(configuracion: ConfiguracionAtenea(servidor: servidor.base, tiempoLimite: 0.2))
+        let principio = Date()
+        do {
+            _ = try await cliente.salud()
+            Issue.record("con 0,2 s de plazo no tenía que llegar la respuesta")
+        } catch {
+            // Da igual el error exacto: lo que se comprueba es que no espera los 30 s de antes.
+        }
+        #expect(Date().timeIntervalSince(principio) < 1.0)
+    }
+
+    @Test("La búsqueda de la puerta trae la app de cada resultado y las que fallaron")
+    func busquedaDeLaPuerta() async throws {
+        let falso = TransporteFalso { _ in
+            Respuesta(estado: 200, cuerpo: Data(#"""
+            {"total":2,"resultados":[
+              {"id":"c_3hq8z0v2k1ma","tipo":"correo","titulo":"Uno","resumen":"","fecha":"2026-12-01T10:00:00Z","ruta_web":"/correo/1","app":"correo"},
+              {"id":"f_7k2m9xqa","tipo":"documento","titulo":"Dos","resumen":"","fecha":"2026-12-02T10:00:00Z","ruta_web":"/archivos/2","app":"archivos"}
+            ],"parciales":[{"app":"memoria","motivo":"caida","detalle":"contesta 502"}]}
+            """#.utf8))
+        }
+        let resultado = try await ClienteAtenea(
+            configuracion: ConfiguracionAtenea(servidor: URL(string: "https://ejemplo.com")!, clave: "k"),
+            transporte: falso
+        ).buscar("x")
+        #expect(resultado.total == 2)
+        #expect(resultado.resultados.map(\.app) == ["correo", "archivos"])
+        #expect(resultado.parciales.first?.app == "memoria")
     }
 }

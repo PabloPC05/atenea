@@ -29,34 +29,22 @@ public struct CodigoEmparejamiento: Hashable, Sendable, CustomStringConvertible 
 
 /// Lo que trae el QR de la puerta.
 ///
-/// La puerta manda en el QR la dirección y el código; aquí se aceptan las formas razonables (una URL con `codigo` y `servidor`,
-/// el JSON con las mismas claves, o el código a secas) porque quien lo escribe es otra pieza y el contrato fija el contenido, no
-/// la letra pequeña. Si el QR trae servidor, manda el del QR.
+/// La puerta manda `atenea://emparejar?codigo=ABCD2345&servidor=https://ejemplo.com` (§4.2): el código de ocho caracteres y la
+/// dirección de la instalación. Se acepta además el código a secas (cuando se dicta) y una URL `https://…/emparejar?codigo=…`, que
+/// es la misma información escrita a mano. El servidor del QR manda sobre el que se haya escrito en la pantalla.
 public struct Invitacion: Hashable, Sendable {
     public var codigo: CodigoEmparejamiento
     public var servidor: URL?
-    public var nombre: String?
 
-    public init(codigo: CodigoEmparejamiento, servidor: URL? = nil, nombre: String? = nil) {
+    public init(codigo: CodigoEmparejamiento, servidor: URL? = nil) {
         self.codigo = codigo
         self.servidor = servidor
-        self.nombre = nombre
     }
 
-    /// Lee lo que se ha escaneado o pegado.
+    /// Lee lo que se ha escaneado o pegado. Devuelve `nil` si no hay ni un código que valga.
     public init?(texto: String) {
         let limpio = texto.trimmingCharacters(in: .whitespacesAndNewlines)
         if limpio.isEmpty { return nil }
-
-        if let sobre = try? JSONSerialization.jsonObject(with: Data(limpio.utf8)) as? [String: Any] {
-            guard let codigo = Invitacion.codigoDe(sobre) else { return nil }
-            self.init(
-                codigo: codigo,
-                servidor: Invitacion.servidorDe(sobre["servidor"] ?? sobre["url"] ?? sobre["instalacion"]),
-                nombre: sobre["nombre"] as? String
-            )
-            return
-        }
 
         if let componentes = URLComponents(string: limpio), componentes.scheme != nil {
             var parametros: [String: String] = [:]
@@ -65,7 +53,10 @@ public struct Invitacion: Hashable, Sendable {
             }
             if let codigo = Invitacion.codigoDe(parametros) {
                 var servidor = Invitacion.servidorDe(parametros["servidor"] ?? parametros["url"])
-                if servidor == nil, componentes.scheme == "https" || componentes.scheme == "http" {
+                if servidor == nil,
+                   (componentes.scheme == "https" || componentes.scheme == "http"),
+                   componentes.host != nil
+                {
                     // `https://ejemplo.com/emparejar?codigo=…`: el servidor es la propia dirección.
                     var copia = componentes
                     copia.query = nil
@@ -73,11 +64,11 @@ public struct Invitacion: Hashable, Sendable {
                     copia.fragment = nil
                     servidor = copia.url
                 }
-                self.init(codigo: codigo, servidor: servidor, nombre: parametros["nombre"])
+                self.init(codigo: codigo, servidor: servidor)
                 return
             }
             // Una URL `atenea://ABCD2345`.
-            if let codigo = CodigoEmparejamiento(componentes.host ?? componentes.path) {
+            if let codigo = CodigoEmparejamiento(componentes.host ?? "") {
                 self.init(codigo: codigo)
                 return
             }
@@ -90,23 +81,50 @@ public struct Invitacion: Hashable, Sendable {
         return nil
     }
 
-    private static func codigoDe(_ valores: [String: Any]) -> CodigoEmparejamiento? {
-        for clave in ["codigo", "code", "emparejar", "emparejamiento"] {
-            if let texto = valores[clave] as? String, let codigo = CodigoEmparejamiento(texto) {
+    private static func codigoDe(_ valores: [String: String]) -> CodigoEmparejamiento? {
+        for clave in ["codigo", "code"] {
+            if let texto = valores[clave], let codigo = CodigoEmparejamiento(texto) {
                 return codigo
             }
         }
         return nil
     }
 
-    private static func servidorDe(_ valor: Any?) -> URL? {
-        guard let texto = valor as? String, let url = URL(string: texto), url.host != nil else { return nil }
+    private static func servidorDe(_ texto: String?) -> URL? {
+        guard let texto, let url = URL(string: texto), url.host != nil else { return nil }
         return url
     }
 }
 
+/// La dirección de una instalación sirve para mandarle una clave de dispositivo.
+///
+/// El §3 pide HTTPS; por HTTP solo se admite el propio aparato (`127.0.0.1`, `::1`, `localhost`), que es lo que usan las pruebas y
+/// los juguetes. Se comprueba al emparejar y al guardar la credencial, para no mandar una clave en claro sin querer.
+public enum SeguridadDeLaDireccion {
+    /// Si se puede hablar con esa instalación.
+    public static func vale(_ url: URL) -> Bool {
+        guard let esquema = url.scheme?.lowercased(), let host = url.host?.lowercased() else { return false }
+        switch esquema {
+        case "https":
+            return true
+        case "http":
+            return host == "127.0.0.1" || host == "::1" || host == "localhost"
+        default:
+            return false
+        }
+    }
+
+    /// Lo que se le dice a quien puso una dirección que no vale.
+    public static func motivo(_ url: URL) -> String {
+        "La dirección tiene que ser HTTPS (o HTTP en 127.0.0.1, para las pruebas): «\(url.absoluteString)» no vale."
+    }
+}
+
 /// La credencial que se guarda en el Llavero: una por instalación.
-public struct CredencialDispositivo: Hashable, Sendable, Codable {
+///
+/// La clave no sale en `print`, ni en `String(describing:)`, ni en un `dump`: se tapa. Lo único que la enseña es `clave`, que hay
+/// que pedir a propósito.
+public struct CredencialDispositivo: Hashable, Sendable, Codable, CustomStringConvertible, CustomDebugStringConvertible {
     public var dispositivoID: String
     /// La clave de 32 bytes en base64url; la puerta guarda solo su sha256.
     public var clave: String
@@ -131,6 +149,13 @@ public struct CredencialDispositivo: Hashable, Sendable, Codable {
         self.emparejado = emparejado
     }
 
+    /// Lo que se puede contar de una credencial sin enseñar la clave.
+    public var description: String {
+        "CredencialDispositivo(dispositivoID: \"\(dispositivoID)\", servidor: \"\(servidor.absoluteString)\", nombre: \"\(nombre)\", permisos: \"\(permisos.cadena)\", clave: \"…\")"
+    }
+
+    public var debugDescription: String { description }
+
     /// La configuración para hablar con la puerta con esta credencial.
     public var configuracion: ConfiguracionAtenea {
         ConfiguracionAtenea(servidor: servidor, clave: clave, agente: "Atenea/\(nombre)")
@@ -141,21 +166,14 @@ public struct CredencialDispositivo: Hashable, Sendable, Codable {
     }
 }
 
-/// Lo que contesta la puerta al emparejar.
-public struct ResultadoEmparejamiento: Hashable, Sendable {
-    public var credencial: CredencialDispositivo
-
-    public init(credencial: CredencialDispositivo) { self.credencial = credencial }
-}
-
 /// Quien empareja: manda el código y el nombre del aparato y se queda con la clave (§4.2).
+///
+/// El **tipo** (`dispositivo` o `agente`) no se manda aquí: lo elige el dueño cuando crea el código en la web
+/// (`POST /api/v1/dispositivos/parejas`), y la puerta lo usa al canjearlo. Mandarlo en esta petición no cambiaría nada.
 public struct Emparejador: Sendable {
-    /// Lo que se manda en `tipo`; la puerta distingue `dispositivo` y `agente` (§4.3).
-    public var tipo: String
     public var agente: String
 
-    public init(tipo: String = "dispositivo", agente: String = "AteneaKit") {
-        self.tipo = tipo
+    public init(agente: String = "AteneaKit") {
         self.agente = agente
     }
 
@@ -167,13 +185,15 @@ public struct Emparejador: Sendable {
         transporte: (any Transporte)? = nil
     ) async throws -> CredencialDispositivo {
         let destino = invitacion.servidor ?? servidor
+        guard SeguridadDeLaDireccion.vale(destino) else {
+            throw ErrorTransporte.direccionInvalida(SeguridadDeLaDireccion.motivo(destino))
+        }
         let configuracion = ConfiguracionAtenea(servidor: destino, agente: agente)
         let cliente = ClienteAtenea(configuracion: configuracion, transporte: transporte)
 
         struct Peticion: Encodable {
             let codigo: String
             let nombre: String
-            let tipo: String
         }
         struct Respuesta: Decodable {
             let dispositivoID: String
@@ -199,7 +219,7 @@ public struct Emparejador: Sendable {
         let respuesta: Respuesta = try await cliente.pedirAbsoluta(
             "POST",
             "/api/v1/dispositivos/emparejar",
-            cuerpo: Peticion(codigo: invitacion.codigo.valor, nombre: nombre, tipo: tipo),
+            cuerpo: Peticion(codigo: invitacion.codigo.valor, nombre: nombre),
             conClave: false
         )
         return CredencialDispositivo(

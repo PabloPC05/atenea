@@ -49,10 +49,13 @@ public protocol Transporte: Sendable {
 public final class TransporteURLSession: Transporte, @unchecked Sendable {
     private let sesion: URLSession
     private let base: URL
+    /// Cuánto se espera a cada petición: lo dice `ConfiguracionAtenea.tiempoLimite`, no el transporte por su cuenta.
+    private let tiempoLimite: TimeInterval
 
-    public init(base: URL, sesion: URLSession = .shared) {
+    public init(base: URL, sesion: URLSession = .shared, tiempoLimite: TimeInterval = 30) {
         self.base = base
         self.sesion = sesion
+        self.tiempoLimite = tiempoLimite
     }
 
     public func ejecutar(_ peticion: Peticion) async throws -> Respuesta {
@@ -116,7 +119,7 @@ public final class TransporteURLSession: Transporte, @unchecked Sendable {
         }
         var solicitud = URLRequest(url: url)
         solicitud.httpMethod = peticion.metodo
-        solicitud.timeoutInterval = 30
+        solicitud.timeoutInterval = tiempoLimite
         for (clave, valor) in peticion.cabeceras {
             solicitud.setValue(valor, forHTTPHeaderField: clave)
         }

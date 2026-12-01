@@ -154,6 +154,9 @@ public enum Sujeto: Hashable, Sendable, Codable {
 }
 
 /// Un resultado de búsqueda (§7), como lo devuelve cada app y la puerta.
+///
+/// La puerta junta los de todas las apps y añade `app` a cada uno; si alguna no pudo aportar lo suyo, lo dice en `parciales`. Las
+/// dos cosas son opcionales: la búsqueda de una sola app no las manda.
 public struct ResultadoBusqueda: Hashable, Sendable, Codable {
     public struct Elemento: Hashable, Sendable, Codable, Identifiable {
         public var id: String
@@ -162,6 +165,8 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
         public var resumen: String
         public var fecha: Date?
         public var rutaWeb: String?
+        /// La app de la que viene; solo la pone la puerta al juntarlas.
+        public var app: String?
 
         public init(
             id: String,
@@ -169,7 +174,8 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
             titulo: String,
             resumen: String = "",
             fecha: Date? = nil,
-            rutaWeb: String? = nil
+            rutaWeb: String? = nil,
+            app: String? = nil
         ) {
             self.id = id
             self.tipo = tipo
@@ -177,10 +183,11 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
             self.resumen = resumen
             self.fecha = fecha
             self.rutaWeb = rutaWeb
+            self.app = app
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, tipo, titulo, resumen, fecha
+            case id, tipo, titulo, resumen, fecha, app
             case rutaWeb = "ruta_web"
         }
 
@@ -191,9 +198,23 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
             titulo = try contenedor.decode(String.self, forKey: .titulo)
             resumen = try contenedor.decodeIfPresent(String.self, forKey: .resumen) ?? ""
             rutaWeb = try contenedor.decodeIfPresent(String.self, forKey: .rutaWeb)
+            app = try contenedor.decodeIfPresent(String.self, forKey: .app)
             if let texto = try contenedor.decodeIfPresent(String.self, forKey: .fecha) {
                 fecha = FormatoFecha.leerIso(texto)
             }
+        }
+    }
+
+    /// Una app que no pudo aportar todo lo suyo a la búsqueda de la puerta.
+    public struct Parcial: Hashable, Sendable, Codable {
+        public var app: String
+        public var motivo: String
+        public var detalle: String
+
+        public init(app: String, motivo: String, detalle: String) {
+            self.app = app
+            self.motivo = motivo
+            self.detalle = detalle
         }
     }
 
@@ -201,11 +222,14 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
     public var resultados: [Elemento]
     /// El cursor de la página siguiente, si la app la da (§5).
     public var siguiente: String?
+    /// Las apps que no contestaron o contestaron mal; solo lo pone la puerta.
+    public var parciales: [Parcial]
 
-    public init(total: Int, resultados: [Elemento], siguiente: String? = nil) {
+    public init(total: Int, resultados: [Elemento], siguiente: String? = nil, parciales: [Parcial] = []) {
         self.total = total
         self.resultados = resultados
         self.siguiente = siguiente
+        self.parciales = parciales
     }
 
     public init(from decoder: any Decoder) throws {
@@ -213,10 +237,11 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
         resultados = try contenedor.decodeIfPresent([Elemento].self, forKey: .resultados) ?? []
         total = try contenedor.decodeIfPresent(Int.self, forKey: .total) ?? resultados.count
         siguiente = try contenedor.decodeIfPresent(String.self, forKey: .siguiente)
+        parciales = try contenedor.decodeIfPresent([Parcial].self, forKey: .parciales) ?? []
     }
 
     enum CodingKeys: String, CodingKey {
-        case total, resultados, siguiente
+        case total, resultados, siguiente, parciales
     }
 }
 
@@ -254,15 +279,45 @@ public struct Evento: Hashable, Sendable, Codable, Identifiable {
 }
 
 /// Lo que cuenta `GET /salud`.
+///
+/// La puerta contesta `{ "estado": "ok", "hora": …, "version": …, "apps": [ … ] }`; otros servidores de la suite contestan con
+/// `ok: true`. Se aceptan las dos formas, que es lo que hace que `salud()` sirva para saber si la dirección es de una instalación de
+/// Atenea sin depender de quién esté detrás.
 public struct Salud: Hashable, Sendable, Codable {
+    /// Si el servidor dice que está bien.
     public var ok: Bool
     public var version: String?
     public var sujeto: String?
+    /// El estado tal cual lo dijo el servidor (`ok`, …), si lo dijo.
+    public var estado: String?
+    /// Las apps que la puerta reparte.
+    public var apps: [String]
 
-    public init(ok: Bool, version: String? = nil, sujeto: String? = nil) {
+    public init(
+        ok: Bool,
+        version: String? = nil,
+        sujeto: String? = nil,
+        estado: String? = nil,
+        apps: [String] = []
+    ) {
         self.ok = ok
         self.version = version
         self.sujeto = sujeto
+        self.estado = estado
+        self.apps = apps
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case ok, estado, version, sujeto, apps
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let contenedor = try decoder.container(keyedBy: CodingKeys.self)
+        estado = try contenedor.decodeIfPresent(String.self, forKey: .estado)
+        ok = try contenedor.decodeIfPresent(Bool.self, forKey: .ok) ?? (estado?.lowercased() == "ok")
+        version = try contenedor.decodeIfPresent(String.self, forKey: .version)
+        sujeto = try contenedor.decodeIfPresent(String.self, forKey: .sujeto)
+        apps = try contenedor.decodeIfPresent([String].self, forKey: .apps) ?? []
     }
 }
 
@@ -273,7 +328,10 @@ public struct Dispositivo: Hashable, Sendable, Codable, Identifiable {
     public var tipo: String
     public var permisos: Permisos
     public var creado: Date?
+    /// La última vez que se le vio usar su clave.
     public var ultimaVez: Date?
+    /// Cuándo se revocó, si se revocó.
+    public var revocado: Date?
 
     public init(
         id: String,
@@ -281,7 +339,8 @@ public struct Dispositivo: Hashable, Sendable, Codable, Identifiable {
         tipo: String,
         permisos: Permisos,
         creado: Date? = nil,
-        ultimaVez: Date? = nil
+        ultimaVez: Date? = nil,
+        revocado: Date? = nil
     ) {
         self.id = id
         self.nombre = nombre
@@ -289,5 +348,11 @@ public struct Dispositivo: Hashable, Sendable, Codable, Identifiable {
         self.permisos = permisos
         self.creado = creado
         self.ultimaVez = ultimaVez
+        self.revocado = revocado
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, nombre, tipo, permisos, creado, revocado
+        case ultimaVez = "ultimoUso"
     }
 }

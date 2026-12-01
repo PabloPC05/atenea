@@ -95,7 +95,10 @@ public final class PuertaJuguete: @unchecked Sendable {
         }
 
         let camino = solicitud.camino
-        if camino == "/salud" { return .json(#"{"ok":true,"version":"juguete-1","sujeto":"anonimo"}"#) }
+        if camino == "/salud" {
+            // La forma de la puerta de verdad: `estado`, no `ok` (y las apps que hay detrás).
+            return .json(#"{"estado":"ok","hora":"2026-12-01T14:05:00Z","version":"juguete-1","apps":["correo"]}"#)
+        }
 
         if camino == "/api/v1/dispositivos/emparejar", solicitud.metodo == "POST" {
             return emparejar(solicitud)
@@ -119,7 +122,12 @@ public final class PuertaJuguete: @unchecked Sendable {
             return .json(#"{"id":"c_3hq8z0v2k1ma","tipo":"correo","asunto":"Hola"}"#)
         }
         if camino == "/api/v1/correo/usos/c_3hq8z0v2k1ma" {
-            return .json(#"{"id":"c_3hq8z0v2k1ma","notas":["Diario/2026-11-26.md"]}"#)
+            // La forma del servidor de correo: `usos`, con su `cita`.
+            return .json(#"{"id":"c_3hq8z0v2k1ma","cita":"[correo: c_3hq8z0v2k1ma · 2026-11-26 · «Hola»]","usos":["Diario/2026-11-26.md"]}"#)
+        }
+        if camino == "/api/v1/archivos/usos/f_7k2m9xqa" {
+            // La forma del servidor de archivos: `notas`.
+            return .json(#"{"id":"f_7k2m9xqa","notas":["Carpeta/nota.md"]}"#)
         }
         return .error(404, "no_encontrado", "el juguete no tiene «\(camino)»")
     }
@@ -128,7 +136,7 @@ public final class PuertaJuguete: @unchecked Sendable {
         let cuerpo = solicitud.json
         let recibido = (cuerpo["codigo"] as? String)?.uppercased() ?? ""
         guard recibido == codigo else {
-            return .error(400, "codigo_invalido", "ese código no vale o ha caducado")
+            return .error(401, "codigo_invalido", "ese código no vale: pide otro en la web de la puerta")
         }
         let repetido = bloqueo.withLock { () -> Bool in
             if usados.contains(recibido) { return true }
@@ -136,14 +144,18 @@ public final class PuertaJuguete: @unchecked Sendable {
             return false
         }
         if repetido {
-            return .error(400, "codigo_usado", "ese código ya se usó para otro aparato")
+            return .error(401, "codigo_usado", "ese código ya se usó una vez: pide otro en la web de la puerta")
         }
         guard let nombre = cuerpo["nombre"] as? String, !nombre.isEmpty else {
-            return .error(422, "falta_nombre", "hace falta el nombre del aparato")
+            return .error(400, "peticion_invalida", "Falta el nombre del dispositivo o del agente.")
         }
-        return .json(#"""
-        {"dispositivo_id":"\#(identificadorDispositivo)","clave":"\#(clave)","permisos":["\#(permisos.replacingOccurrences(of: ",", with: "\",\""))"]}
-        """#)
+        // La forma de la puerta de verdad al emparejar (§4.2): `{ id, tipo, nombre, sujeto, permisos, clave, creado }`, y 201.
+        return ServidorJuguete.Respuesta(
+            estado: 201,
+            json: #"""
+            {"id":"\#(identificadorDispositivo)","tipo":"dispositivo","nombre":"\#(nombre)","sujeto":"dispositivo:\#(identificadorDispositivo)","permisos":"\#(permisos)","clave":"\#(clave)","creado":"2026-12-01T14:05:00Z"}
+            """#
+        )
     }
 
     private func buscar(_ solicitud: ServidorJuguete.Solicitud) -> ServidorJuguete.Respuesta {

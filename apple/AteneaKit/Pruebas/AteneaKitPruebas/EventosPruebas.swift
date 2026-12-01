@@ -3,6 +3,7 @@
 
 import Foundation
 import Testing
+import AteneaKitJuguete
 
 @testable import AteneaKit
 
@@ -102,5 +103,38 @@ struct PruebasEventos {
             for linea in lineas { continuacion.yield(linea) }
             continuacion.finish()
         }
+    }
+
+    @Test("Un flujo que sigue abierto se lee según llega, sin esperar a que se cierre")
+    func flujoAbierto() async throws {
+        let cuerpo = """
+        id: 1
+        event: correo_nuevo
+        data: {"tipo":"correo_nuevo","id":"1","datos":{"cuantos":1}}
+
+        id: 2
+        event: correo_nuevo
+        data: {"tipo":"correo_nuevo","id":"2","datos":{"cuantos":2}}
+
+        """
+        let servidor = try ServidorJuguete { _ in .eventosAbiertos(cuerpo, pausaMs: 100) }
+        servidor.arrancar()
+        defer { servidor.parar() }
+
+        let cliente = ClienteAtenea(configuracion: ConfiguracionAtenea(servidor: servidor.base, clave: "k", tiempoLimite: 30))
+        let principio = Date()
+        var primera: Date?
+        var recibidos: [String] = []
+        for try await evento in cliente.eventos() {
+            if primera == nil { primera = Date() }
+            recibidos.append(evento.id)
+        }
+        let total = Date().timeIntervalSince(principio)
+        let llegada = try #require(primera).timeIntervalSince(principio)
+
+        #expect(recibidos == ["1", "2"])
+        // El primer evento llega mucho antes de que el servidor acabe: se está leyendo mientras llega.
+        #expect(llegada < 0.6)
+        #expect(total > 0.7)
     }
 }

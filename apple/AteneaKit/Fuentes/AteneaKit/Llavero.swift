@@ -25,12 +25,20 @@ public struct Llavero: AlmacenCredenciales {
 
     public init() {}
 
-    /// La cuenta con la que se guarda una instalación: el host y el puerto, para poder tener varias.
+    /// La cuenta con la que se guarda una instalación: el esquema, el host, el puerto y la ruta, para poder tener varias.
+    ///
+    /// El esquema entra a propósito: `https://ejemplo.com` y `http://ejemplo.com` son instalaciones distintas, y sin él emparejar
+    /// por texto claro pisaría la credencial buena sin avisar.
     public static func cuenta(de servidor: URL) -> String {
-        var texto = servidor.host ?? servidor.absoluteString
-        if let puerto = servidor.port, puerto != 443, puerto != 80 {
+        var texto = "\(servidor.scheme ?? "https")://\(servidor.host ?? servidor.absoluteString)"
+        if let puerto = servidor.port,
+           !((servidor.scheme ?? "https") == "https" && puerto == 443),
+           !((servidor.scheme ?? "https") == "http" && puerto == 80)
+        {
             texto += ":\(puerto)"
         }
+        let ruta = servidor.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !ruta.isEmpty { texto += "/\(ruta)" }
         return texto.lowercased()
     }
 
@@ -83,7 +91,19 @@ public struct Llavero: AlmacenCredenciales {
         let estado = SecItemCopyMatching(consulta as CFDictionary, &salida)
         if estado == errSecItemNotFound { return [] }
         guard estado == errSecSuccess, let elementos = salida as? [Data] else { throw ErrorLlavero(estado: estado) }
-        return elementos.compactMap { try? JSONDecoder().decode(CredencialDispositivo.self, from: $0) }
+        return try Self.decodificar(elementos)
+    }
+
+    /// Lo que hay guardado, decodificado. Si un elemento no se entiende, se dice: una credencial que desaparece en silencio deja la
+    /// app sin saber por qué ya no puede hablar con la instalación.
+    static func decodificar(_ elementos: [Data]) throws -> [CredencialDispositivo] {
+        try elementos.enumerated().map { indice, datos in
+            do {
+                return try JSONDecoder().decode(CredencialDispositivo.self, from: datos)
+            } catch {
+                throw ErrorCredencialIlegible(indice: indice, detalle: String(describing: error))
+            }
+        }
     }
 
     public func borrar(servidor: URL) throws {
@@ -105,6 +125,21 @@ public struct ErrorLlavero: Error, Hashable, Sendable, LocalizedError {
 
     public var errorDescription: String? {
         "no he podido con el Llavero (código \(estado))"
+    }
+}
+
+/// Una credencial guardada que no se puede leer (un formato viejo, un elemento tocado a mano…). Se dice en vez de esconderla.
+public struct ErrorCredencialIlegible: Error, Hashable, Sendable, LocalizedError {
+    public let indice: Int
+    public let detalle: String
+
+    public init(indice: Int, detalle: String) {
+        self.indice = indice
+        self.detalle = detalle
+    }
+
+    public var errorDescription: String? {
+        "hay una credencial guardada que no se entiende (la \(indice + 1)ª): \(detalle)"
     }
 }
 

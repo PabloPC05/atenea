@@ -21,8 +21,12 @@ Swift Package, sin dependencias. Versiones mínimas: **iOS 26** y **macOS 26** (
 | `Modelos.swift` | `Permisos`, `Sujeto`, `ResultadoBusqueda`, `Evento`, `Salud`, `Dispositivo` y `ValorJSON` |
 | `Identificadores.swift` | `IdentificadorDocumento` (`f_` + 8), `IdentificadorCorreo` (`c_` + 12), `IdentificadorNota`, `Referencia` (las citas) y las fechas del contrato |
 | `Errores.swift` | `ErrorAtenea` con `codigo`, `mensaje` y `estado`; `Idempotencia` |
-| `CopiaLocal.swift` | la copia local en SQLite: elementos por colección, «el servidor manda», estado (cursores) y la cola de lo escrito sin conexión |
-| `Sincronizador.swift` | bajar por páginas y subir lo pendiente, con el cursor apuntado |
+| `CopiaLocal.swift` | la copia local en SQLite: elementos por colección, «el servidor manda», fechas en ISO 8601, estado (cursores) y la cola de lo escrito sin conexión, con sus intentos |
+| `Sincronizador.swift` | bajar por páginas y subir lo pendiente, con el cursor apuntado y los rechazos apartados |
+
+Además del paquete, hay un producto `AteneaKitJuguete` con los **juguetes de prueba** (`ServidorJuguete`: un HTTP/1.1 mínimo con
+sockets POSIX en `127.0.0.1`; `PuertaJuguete`: la puerta del contrato encima). Las apps lo usan en sus pruebas para no repetir la
+copia, que es lo que pasaba antes: dos archivos de 315 líneas que se iban a separar.
 
 ## Cómo se usa
 
@@ -69,28 +73,42 @@ try await sincronizador.bajar(coleccion: "mensajes") { cursor in
   un servidor de juguete en `127.0.0.1` (sin tocar nada de fuera).
 - **Las fechas van en ISO 8601 y se leen con dos formateadores** (con y sin fracciones de segundo) detrás de un cerrojo, porque
   `DateFormatter` no es `Sendable`. Las citas se escriben con el día en UTC.
+- **Las fechas de la copia van en ISO 8601**, como las de la API: una `Date` guardada con el codificador de serie se leía como
+  1970 (los modelos de las apps esperan texto), así que la copia usa su propio codificador y decodificador, y el decodificador
+  entiende además el número que escribían las copias de antes.
+- **Un cambio que el servidor rechaza siempre se aparta** tras `CopiaLocal.intentosMaximos` intentos, con el último error
+  apuntado: se puede mirar en `pendientesDescartados()` en vez de reintentarse en cada pasada para siempre.
 - **Los errores son del contrato**, no de cada app: `codigo`, `mensaje` y el estado HTTP, con dos atajos (`esDeSesion`,
   `esDePermiso`) para que la app sepa si mandar a emparejar o a pedir permisos.
-- **Toda escritura lleva `Idempotency-Key`**: si quien llama no da una, se genera una por petición; quien reintenta, repite la suya.
+- **Las escrituras llevan `Idempotency-Key`**, no las lecturas (§5): en un `GET` solo ensucia y estorba a las cachés. Si quien
+  llama da una, se manda la suya; quien reintenta, repite la misma.
 
-## Lo que el contrato deja abierto y aquí se ha tenido que decidir
+## Cómo encaja con la puerta (PR #3 de `atenea`)
 
-Está también en el PR, porque son acuerdos con las otras piezas:
+Lo que estaba abierto se ha cerrado leyendo la puerta, y es lo que se prueba aquí:
 
-1. **El contenido del QR** no está fijado. `Invitacion` acepta lo razonable (URL con `codigo` y `servidor`, JSON con las mismas
-   claves, o el código a secas) para no romperse con lo que decida la puerta.
-2. **La respuesta del emparejamiento**: se leen `dispositivo_id` (o `id`), `clave` y `permisos` (lista o cadena).
-3. **`GET /api/v1/eventos`** se da por hecho que manda un evento por bloque SSE, con `id`, `event` y un `data:` que es el evento del
-   §8. Si el `data:` no lo es, se entrega igual (no se pierde el hilo).
-4. **`usos/<id>`** se lee como `{ "id": …, "notas": ["ruta", …] }`.
+1. **El QR** es `atenea://emparejar?codigo=ABCD2345&servidor=https://ejemplo.com` (`enlaceDeEmparejamiento`). `Invitacion` lee
+   eso, una URL `https://…/emparejar?codigo=…` y el código a secas. El servidor del QR manda sobre el que se escriba a mano.
+2. **La respuesta del emparejamiento** es `{ id, tipo, nombre, sujeto, permisos, clave, creado }` con `201`; se sigue aceptando
+   `dispositivo_id` por si algún servidor de la suite lo manda así.
+3. **El cuerpo del emparejamiento** es `{ codigo, nombre }`: el tipo (`dispositivo` o `agente`) lo elige el dueño al crear el
+   código (`POST /api/v1/dispositivos/parejas`) y no se manda aquí.
+4. **`GET /salud`** contesta `{ estado: "ok", … }`; `Salud.ok` sale de ahí (`estado == "ok"`) y también entiende `ok: true`.
+5. **`GET /api/v1/eventos`** manda un evento por bloque SSE; la puerta añade `app` y el `id` viene como `correo:12`. Si el `data:`
+   no es un evento del §8, se entrega igual (no se pierde el hilo).
+6. **`usos/<id>`** se lee con `usos` (correo) o con `notas` (archivos), y también si llega como lista suelta.
+7. **La búsqueda de la puerta** añade `app` a cada resultado y `parciales` con las apps que fallaron; `ResultadoBusqueda` los
+   guarda.
+8. **Los IDs van escapados por segmento** (`Ruta.segmento`): un ID con `/` no puede cambiar de ruta. La puerta rechaza las rutas
+   con separadores codificados, así que un ID así contesta `400` en vez de ir a otro sitio.
 
 ## Pruebas
 
 ```sh
-swift test                       # macOS
-xcodebuild -scheme AteneaKit -destination 'generic/platform=iOS Simulator' build
+swift test                       # macOS (incluye los juguetes)
+xcodebuild -scheme AteneaKit -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-Cincuenta pruebas (Swift Testing) en nueve grupos, contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con sockets
-POSIX en `127.0.0.1`, en el propio repo (`Pruebas/AteneaKitPruebas/ServidorJuguete.swift`) y una puerta de mentira encima
-(`PuertaJuguete.swift`) que contesta como el contrato manda. No hace falta Node, ni internet, ni ninguna cuenta.
+66 pruebas (Swift Testing) en diez grupos, contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con sockets
+POSIX en `127.0.0.1`, en el propio repo (`Fuentes/AteneaKitJuguete/ServidorJuguete.swift`) y una puerta de mentira encima
+(`PuertaJuguete.swift`) que contesta como la puerta de verdad. No hace falta Node, ni internet, ni ninguna cuenta.

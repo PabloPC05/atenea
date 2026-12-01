@@ -112,4 +112,83 @@ struct PruebasCopiaLocal {
         #expect(try await una.cuantos("mensajes") == 1)
         #expect(try await otra.cuantos("mensajes") == 0)
     }
+
+    private struct ConFecha: Codable, Equatable {
+        var id: String
+        var fecha: Date
+        var asunto: String
+    }
+
+    @Test("Las fechas se guardan en ISO 8601 y vuelven enteras (no en 1970)")
+    func lasFechasVuelven() async throws {
+        let copia = try CopiaLocal(temporal: "fechas")
+        let cuando = fecha("2026-11-26T09:30:00Z")
+        let guardado = ConFecha(id: "c_000000000001", fecha: cuando, asunto: "Presupuesto")
+        try await copia.guardar(guardado, coleccion: "mensajes", id: guardado.id, fecha: cuando)
+
+        // Lo guardado es texto ISO 8601, que es lo que esperan los modelos de las apps.
+        let bruto = try #require(try await copia.elemento("mensajes", id: guardado.id))
+        #expect(String(decoding: bruto.datos, as: UTF8.self).contains("2026-11-26T09:30:00Z"))
+
+        #expect(try await copia.leer(ConFecha.self, coleccion: "mensajes", id: guardado.id) == guardado)
+        #expect(try await copia.leerTodos(ConFecha.self, coleccion: "mensajes") == [guardado])
+        #expect(try await copia.leer(ConFecha.self, coleccion: "mensajes", id: guardado.id)?.fecha != Date(timeIntervalSince1970: 0))
+    }
+
+    @Test("Una copia de antes (con la fecha en número) se sigue leyendo")
+    func copiasViejas() async throws {
+        let copia = try CopiaLocal(temporal: "vieja")
+        let cuando = fecha("2026-11-26T09:30:00Z")
+        // Lo que escribía la versión anterior: `timeIntervalSinceReferenceDate` como número.
+        let antiguo = Data(#"{"id":"c_000000000001","fecha":\#(cuando.timeIntervalSinceReferenceDate),"asunto":"Viejo"}"#.utf8)
+        try await copia.aplicar([ElementoLocal(coleccion: "mensajes", id: "c_000000000001", fecha: cuando, datos: antiguo)])
+        let leido = try #require(try await copia.leer(ConFecha.self, coleccion: "mensajes", id: "c_000000000001"))
+        #expect(abs(leido.fecha.timeIntervalSince(cuando)) < 0.001)
+    }
+
+    @Test("Aplicar cuenta lo que escribe, no lo que le llega")
+    func aplicarCuentaDeVerdad() async throws {
+        let copia = try CopiaLocal(temporal: "cuenta")
+        let nuevo = Mensaje(id: "c_000000000001", asunto: "Nuevo", leido: true)
+        let viejo = Mensaje(id: "c_000000000001", asunto: "Viejo", leido: false)
+        let elementoNuevo = ElementoLocal(
+            coleccion: "mensajes",
+            id: nuevo.id,
+            fecha: fecha("2026-11-02T10:00:00Z"),
+            datos: try JSONEncoder().encode(nuevo)
+        )
+        let elementoViejo = ElementoLocal(
+            coleccion: "mensajes",
+            id: viejo.id,
+            fecha: fecha("2026-11-01T10:00:00Z"),
+            datos: try JSONEncoder().encode(viejo)
+        )
+        #expect(try await copia.aplicar([elementoNuevo]) == 1)
+        // Lo mismo otra vez se escribe (la misma fecha pasa el `>=`): se cuenta lo que SQLite cambia de verdad.
+        #expect(try await copia.aplicar([elementoNuevo]) == 1)
+        // Y lo más viejo tampoco pisa: cero escrituras y la fila intacta.
+        #expect(try await copia.aplicar([elementoViejo]) == 0)
+        #expect(try await copia.leer(Mensaje.self, coleccion: "mensajes", id: nuevo.id) == nuevo)
+    }
+
+    @Test("Un cambio que el servidor rechaza siempre se aparta tras unos intentos")
+    func intentosYDescartes() async throws {
+        let copia = try CopiaLocal(temporal: "intentos")
+        try await copia.encolar(
+            CambioPendiente(id: "p1", coleccion: "mensajes", accion: "mover", datos: Data("{}".utf8))
+        )
+        #expect(try await copia.cuantosPendientes() == 1)
+        #expect(try await copia.cuantosDescartados() == 0)
+
+        for intento in 1 ... CopiaLocal.intentosMaximos {
+            let lleva = try await copia.apuntarIntentoFallido("p1", error: "400 (400): eso no se puede")
+            #expect(lleva == intento)
+        }
+        #expect(try await copia.pendientes().isEmpty)
+        #expect(try await copia.cuantosPendientes() == 0)
+        #expect(try await copia.cuantosDescartados() == 1)
+        let apartado = try #require(try await copia.pendientesDescartados().first)
+        #expect(apartado.ultimoError == "400 (400): eso no se puede")
+        #expect(apartado.intentos == CopiaLocal.intentosMaximos)
+    }
 }

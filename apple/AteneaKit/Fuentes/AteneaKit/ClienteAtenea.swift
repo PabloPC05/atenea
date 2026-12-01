@@ -29,7 +29,10 @@ public struct ClienteAtenea: Sendable {
 
     public init(configuracion: ConfiguracionAtenea, transporte: (any Transporte)? = nil) {
         self.configuracion = configuracion
-        self.transporte = transporte ?? TransporteURLSession(base: configuracion.servidor)
+        self.transporte = transporte ?? TransporteURLSession(
+            base: configuracion.servidor,
+            tiempoLimite: configuracion.tiempoLimite
+        )
     }
 
     // MARK: - Lo que da la puerta
@@ -64,21 +67,28 @@ public struct ClienteAtenea: Sendable {
 
     /// `GET /api/v1/<app>/resolver/<id>`: qué es un ID (§6).
     public func resolver(en app: String, id: String) async throws -> ValorJSON {
-        let ruta = "\(Ruta.app(app))/resolver/\(Ruta.escapes(id))"
+        let ruta = "\(Ruta.app(app))/resolver/\(Ruta.segmento(id))"
         let respuesta = try await enviar(Peticion(metodo: "GET", ruta: ruta, cabeceras: cabeceras()))
         return try decodificar(ValorJSON.self, de: respuesta)
     }
 
     /// `GET /api/v1/<app>/usos/<id>`: qué notas citan ese ID.
+    ///
+    /// El servidor del correo contesta `{ "id": …, "cita": …, "usos": [ … ] }` y el de archivos, `{ "id": …, "notas": [ … ] }`;
+    /// se aceptan las dos formas (y una lista suelta), como el resto del paquete.
     public func usos(en app: String, id: String) async throws -> [String] {
         struct Sobre: Decodable {
-            let notas: [String]
+            let notas: [String]?
             let usos: [String]?
         }
-        let ruta = "\(Ruta.app(app))/usos/\(Ruta.escapes(id))"
+        let ruta = "\(Ruta.app(app))/usos/\(Ruta.segmento(id))"
         let respuesta = try await enviar(Peticion(metodo: "GET", ruta: ruta, cabeceras: cabeceras()))
+        if let lista = try? Holgura.decodificador.decode([String].self, from: respuesta.cuerpo) {
+            try comprobar(respuesta)
+            return lista
+        }
         let sobre = try decodificar(Sobre.self, de: respuesta)
-        return sobre.notas
+        return sobre.usos ?? sobre.notas ?? []
     }
 
     /// `GET /api/v1/dispositivos`: los aparatos emparejados (§4.2).
@@ -97,7 +107,7 @@ public struct ClienteAtenea: Sendable {
         let respuesta = try await enviar(
             Peticion(
                 metodo: "DELETE",
-                ruta: "/api/v1/dispositivos/\(Ruta.escapes(id))",
+                ruta: "/api/v1/dispositivos/\(Ruta.segmento(id))",
                 cabeceras: cabeceras(idempotencia: Idempotencia.nueva())
             )
         )
@@ -204,7 +214,11 @@ public struct ClienteAtenea: Sendable {
         if cuerpo != nil {
             cabeceras["Content-Type"] = "application/json; charset=utf-8"
         }
-        cabeceras["Idempotency-Key"] = Idempotencia.elegir(idempotencia)
+        // §5: la clave de idempotencia es de las escrituras. En una lectura solo ensucia y estorba a las cachés; si quien llama
+        // la pide a propósito, se manda igual.
+        if cuerpo != nil || idempotencia != nil {
+            cabeceras["Idempotency-Key"] = Idempotencia.elegir(idempotencia)
+        }
         return cabeceras
     }
 
@@ -271,7 +285,7 @@ enum Holgura {
 public enum Ruta {
     /// El prefijo de una app: `/api/v1/correo`.
     public static func app(_ app: String) -> String {
-        "/api/v1/\(escapes(app))"
+        "/api/v1/\(segmento(app))"
     }
 
     /// La búsqueda en una app, o en todas: `/api/v1/buscar`.
@@ -291,10 +305,18 @@ public enum Ruta {
         return trozos.isEmpty ? "" : "?" + trozos.joined(separator: "&")
     }
 
-    /// Lo que se puede meter en una ruta o en una consulta.
+    /// Lo que se puede meter en una ruta o en una consulta: la barra sigue siendo la barra, que aquí es un separador.
     public static func escapes(_ texto: String) -> String {
         var permitidos = CharacterSet.urlPathAllowed
         permitidos.remove(charactersIn: "?#&=+ ")
+        return texto.addingPercentEncoding(withAllowedCharacters: permitidos) ?? texto
+    }
+
+    /// Un trozo de ruta: un ID, un nombre de app. La barra también se escapa, para que un ID del servidor no pueda cambiar de
+    /// ruta (`c_1/../../dispositivos` tiene que ir dentro del segmento, no partir la ruta en trozos).
+    public static func segmento(_ texto: String) -> String {
+        var permitidos = CharacterSet.urlPathAllowed
+        permitidos.remove(charactersIn: "?#&=+ /%")
         return texto.addingPercentEncoding(withAllowedCharacters: permitidos) ?? texto
     }
 }

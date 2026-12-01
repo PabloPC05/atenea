@@ -44,11 +44,15 @@ public final class ServidorJuguete: @unchecked Sendable {
         public var estado: Int
         public var cabeceras: [String: String]
         public var cuerpo: Data
+        /// Si es mayor que cero, el cuerpo se manda línea a línea, con esta pausa entre ellas, y sin `Content-Length`: así el
+        /// cliente ve los eventos mientras llegan, como en un flujo de verdad (§8), y la conexión sigue abierta hasta el final.
+        public var pausaMs: Int
 
-        public init(estado: Int = 200, cabeceras: [String: String] = [:], cuerpo: Data = Data()) {
+        public init(estado: Int = 200, cabeceras: [String: String] = [:], cuerpo: Data = Data(), pausaMs: Int = 0) {
             self.estado = estado
             self.cabeceras = cabeceras
             self.cuerpo = cuerpo
+            self.pausaMs = pausaMs
         }
 
         /// Un JSON, con el tipo bien puesto.
@@ -79,12 +83,23 @@ public final class ServidorJuguete: @unchecked Sendable {
             )
         }
 
-        /// Server-Sent Events, con sus líneas ya montadas.
+        /// Server-Sent Events, con sus líneas ya montadas. La conexión se cierra al acabar, como un servidor con plazo.
         public static func eventos(_ cuerpo: String) -> Respuesta {
             Respuesta(
                 estado: 200,
                 cabeceras: ["Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store"],
                 cuerpo: Data(cuerpo.utf8)
+            )
+        }
+
+        /// Server-Sent Events que llegan poco a poco y dejan la conexión abierta hasta el final: así se prueba que el cliente
+        /// entrega cada evento según llega y sigue escuchando.
+        public static func eventosAbiertos(_ cuerpo: String, pausaMs: Int = 50) -> Respuesta {
+            Respuesta(
+                estado: 200,
+                cabeceras: ["Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store"],
+                cuerpo: Data(cuerpo.utf8),
+                pausaMs: pausaMs
             )
         }
     }
@@ -264,16 +279,29 @@ public final class ServidorJuguete: @unchecked Sendable {
     private static func escribir(_ cliente: Int32, _ respuesta: Respuesta) {
         var cabecera = "HTTP/1.1 \(respuesta.estado) \(textoDelEstado(respuesta.estado))\r\n"
         var cabeceras = respuesta.cabeceras
-        cabeceras["Content-Length"] = String(respuesta.cuerpo.count)
+        // Un flujo abierto no lleva `Content-Length`: el cliente lee hasta que se cierre la conexión.
+        if respuesta.pausaMs <= 0 { cabeceras["Content-Length"] = String(respuesta.cuerpo.count) }
         cabeceras["Connection"] = "close"
         if cabeceras["Content-Type"] == nil { cabeceras["Content-Type"] = "application/json; charset=utf-8" }
         for (nombre, valor) in cabeceras.sorted(by: { $0.key < $1.key }) {
             cabecera += "\(nombre): \(valor)\r\n"
         }
         cabecera += "\r\n"
-        var datos = Data(cabecera.utf8)
-        datos.append(respuesta.cuerpo)
+        enviar(cliente, Data(cabecera.utf8))
 
+        if respuesta.pausaMs <= 0 {
+            enviar(cliente, respuesta.cuerpo)
+            return
+        }
+        // Línea a línea, con su pausa: lo que hace un servidor de eventos de verdad.
+        let texto = String(decoding: respuesta.cuerpo, as: UTF8.self)
+        for linea in texto.split(separator: "\n", omittingEmptySubsequences: false) {
+            enviar(cliente, Data("\(linea)\n".utf8))
+            usleep(useconds_t(respuesta.pausaMs * 1000))
+        }
+    }
+
+    private static func enviar(_ cliente: Int32, _ datos: Data) {
         datos.withUnsafeBytes { bruto in
             guard let principio = bruto.baseAddress else { return }
             var enviado = 0

@@ -52,6 +52,11 @@ final class BasedeDatos: @unchecked Sendable {
         }
     }
 
+    /// Cuántas filas ha cambiado la última orden (`sqlite3_changes`). Un `ON CONFLICT … WHERE` que no llega a escribir deja 0.
+    func cambios() -> Int {
+        Int(sqlite3_changes(conexion))
+    }
+
     /// Una orden con resultados: las filas, por nombre de columna.
     func filas(_ sql: String, _ parametros: [ValorSQL] = []) throws -> [[String: ValorSQL]] {
         let sentencia = try preparar(sql, parametros)
@@ -175,13 +180,27 @@ public struct CambioPendiente: Hashable, Sendable, Codable, Identifiable {
     public var accion: String
     public var datos: Data
     public var creado: Date
+    /// Cuántas veces se ha intentado mandar. Lo que el servidor rechaza siempre se aparta tras unos cuantos.
+    public var intentos: Int
+    /// Lo que dijo el servidor la última vez, para poder mirarlo.
+    public var ultimoError: String?
 
-    public init(id: String = Idempotencia.nueva(), coleccion: String, accion: String, datos: Data, creado: Date = Date()) {
+    public init(
+        id: String = Idempotencia.nueva(),
+        coleccion: String,
+        accion: String,
+        datos: Data,
+        creado: Date = Date(),
+        intentos: Int = 0,
+        ultimoError: String? = nil
+    ) {
         self.id = id
         self.coleccion = coleccion
         self.accion = accion
         self.datos = datos
         self.creado = creado
+        self.intentos = intentos
+        self.ultimoError = ultimoError
     }
 }
 
@@ -241,16 +260,30 @@ public actor CopiaLocal {
             coleccion TEXT NOT NULL,
             accion TEXT NOT NULL,
             datos BLOB NOT NULL,
-            creado INTEGER NOT NULL
+            creado INTEGER NOT NULL,
+            intentos INTEGER NOT NULL DEFAULT 0,
+            ultimo_error TEXT
         )
         """)
+        // Una copia de antes de esto no tiene las columnas de los intentos: se le añaden, que lo guardado vale.
+        let columnas = try base.filas("PRAGMA table_info(pendientes)").compactMap { fila -> String? in
+            if case let .texto(nombre) = fila["name"] ?? .nulo { return nombre }
+            return nil
+        }
+        if !columnas.contains("intentos") {
+            try base.ejecutar("ALTER TABLE pendientes ADD COLUMN intentos INTEGER NOT NULL DEFAULT 0")
+        }
+        if !columnas.contains("ultimo_error") {
+            try base.ejecutar("ALTER TABLE pendientes ADD COLUMN ultimo_error TEXT")
+        }
     }
 
     // MARK: - Lo que sigue al servidor
 
     /// Guarda lo que ha dado el servidor. Si lo que llega es más nuevo (o es el mismo), se queda lo suyo.
     ///
-    /// Devuelve cuántos elementos se han escrito, que es lo que cambia la pantalla.
+    /// Devuelve cuántos elementos se han escrito de verdad (lo dice SQLite, no la lista de entrada): un elemento que llega más viejo
+    /// que el guardado no cuenta, porque no cambia la pantalla.
     @discardableResult
     public func aplicar(_ elementos: [ElementoLocal]) throws -> Int {
         guard !elementos.isEmpty else { return 0 }
@@ -270,7 +303,7 @@ public actor CopiaLocal {
                         .datos(elemento.datos), .entero(elemento.borrado ? 1 : 0)
                     ]
                 )
-                escritos += 1
+                escritos += base.cambios()
             }
         }
         return escritos
@@ -370,35 +403,67 @@ public actor CopiaLocal {
 
     // MARK: - Lo escrito sin conexión
 
+    /// Cuántos intentos se le dan a un cambio antes de apartarlo. Un 400 o un 403 lo rechazan siempre: reintentarlo en cada pasada no
+    /// lo va a arreglar, y así se puede ver en `pendientesDescartados()` en vez de dar vueltas para siempre.
+    public static let intentosMaximos = 5
+
     /// Apunta un cambio para mandarlo cuando vuelva la conexión.
     public func encolar(_ cambio: CambioPendiente) throws {
         try base.ejecutar(
-            "INSERT OR REPLACE INTO pendientes (id, coleccion, accion, datos, creado) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO pendientes (id, coleccion, accion, datos, creado, intentos, ultimo_error) VALUES (?, ?, ?, ?, ?, ?, ?)",
             [
                 .texto(cambio.id), .texto(cambio.coleccion), .texto(cambio.accion), .datos(cambio.datos),
-                .entero(Int64(cambio.creado.timeIntervalSince1970 * 1000))
+                .entero(Int64(cambio.creado.timeIntervalSince1970 * 1000)),
+                .entero(Int64(cambio.intentos)),
+                cambio.ultimoError.map(ValorSQL.texto) ?? .nulo
             ]
         )
     }
 
-    /// Los cambios que esperan, del más viejo al más nuevo.
+    /// Los cambios que esperan, del más viejo al más nuevo, sin los que ya se han apartado.
     public func pendientes(limite: Int = 100) throws -> [CambioPendiente] {
-        try base.filas("SELECT * FROM pendientes ORDER BY creado ASC LIMIT ?", [.entero(Int64(limite))])
-            .compactMap { fila in
-                guard case let .texto(id) = fila["id"] ?? .nulo,
-                      case let .texto(coleccion) = fila["coleccion"] ?? .nulo,
-                      case let .texto(accion) = fila["accion"] ?? .nulo,
-                      case let .datos(datos) = fila["datos"] ?? .nulo,
-                      case let .entero(creado) = fila["creado"] ?? .nulo
-                else { return nil }
-                return CambioPendiente(
-                    id: id,
-                    coleccion: coleccion,
-                    accion: accion,
-                    datos: datos,
-                    creado: Date(timeIntervalSince1970: Double(creado) / 1000)
-                )
-            }
+        try leerPendientes("WHERE intentos < ? ORDER BY creado ASC LIMIT ?", [.entero(Int64(Self.intentosMaximos)), .entero(Int64(limite))])
+    }
+
+    /// Los que se han apartado tras fallar demasiadas veces: están para poder mirarlos, no se reintentan solos.
+    public func pendientesDescartados(limite: Int = 100) throws -> [CambioPendiente] {
+        try leerPendientes("WHERE intentos >= ? ORDER BY creado ASC LIMIT ?", [.entero(Int64(Self.intentosMaximos)), .entero(Int64(limite))])
+    }
+
+    private func leerPendientes(_ donde: String, _ parametros: [ValorSQL]) throws -> [CambioPendiente] {
+        try base.filas("SELECT * FROM pendientes \(donde)", parametros).compactMap { fila in
+            guard case let .texto(id) = fila["id"] ?? .nulo,
+                  case let .texto(coleccion) = fila["coleccion"] ?? .nulo,
+                  case let .texto(accion) = fila["accion"] ?? .nulo,
+                  case let .datos(datos) = fila["datos"] ?? .nulo,
+                  case let .entero(creado) = fila["creado"] ?? .nulo
+            else { return nil }
+            var intentos = 0
+            if case let .entero(valor) = fila["intentos"] ?? .nulo { intentos = Int(valor) }
+            var ultimoError: String?
+            if case let .texto(texto) = fila["ultimo_error"] ?? .nulo { ultimoError = texto }
+            return CambioPendiente(
+                id: id,
+                coleccion: coleccion,
+                accion: accion,
+                datos: datos,
+                creado: Date(timeIntervalSince1970: Double(creado) / 1000),
+                intentos: intentos,
+                ultimoError: ultimoError
+            )
+        }
+    }
+
+    /// Apunta un intento fallido y lo que dijo el servidor. Devuelve cuántos intentos lleva ya.
+    @discardableResult
+    public func apuntarIntentoFallido(_ id: String, error: String) throws -> Int {
+        try base.ejecutar(
+            "UPDATE pendientes SET intentos = intentos + 1, ultimo_error = ? WHERE id = ?",
+            [.texto(error), .texto(id)]
+        )
+        let filas = try base.filas("SELECT intentos FROM pendientes WHERE id = ?", [.texto(id)])
+        if case let .entero(intentos) = filas.first?["intentos"] ?? .nulo { return Int(intentos) }
+        return 0
     }
 
     /// Quita un cambio de la cola, hecho o descartado.
@@ -406,15 +471,32 @@ public actor CopiaLocal {
         try base.ejecutar("DELETE FROM pendientes WHERE id = ?", [.texto(id)])
     }
 
-    /// Cuántos cambios esperan (para el aviso de la app).
+    /// Cuántos cambios esperan, sin contar los apartados (para el aviso de la app).
     public func cuantosPendientes() throws -> Int {
-        let filas = try base.filas("SELECT COUNT(*) AS cuantos FROM pendientes")
+        let filas = try base.filas(
+            "SELECT COUNT(*) AS cuantos FROM pendientes WHERE intentos < ?",
+            [.entero(Int64(Self.intentosMaximos))]
+        )
+        if case let .entero(cuantos) = filas.first?["cuantos"] ?? .nulo { return Int(cuantos) }
+        return 0
+    }
+
+    /// Cuántos se han apartado por fallar siempre.
+    public func cuantosDescartados() throws -> Int {
+        let filas = try base.filas(
+            "SELECT COUNT(*) AS cuantos FROM pendientes WHERE intentos >= ?",
+            [.entero(Int64(Self.intentosMaximos))]
+        )
         if case let .entero(cuantos) = filas.first?["cuantos"] ?? .nulo { return Int(cuantos) }
         return 0
     }
 }
 
 /// Atajos para guardar y leer modelos `Codable` en la copia local, sin repetir el JSON en cada app.
+///
+/// Las fechas se guardan **en ISO 8601**, igual que las manda la API (§5): es lo que esperan los modelos de las apps cuando leen un
+/// campo de fecha, y así lo que se lee de la copia vale lo mismo que lo que llega del servidor. Con el codificador de serie, una
+/// `Date` se guardaba como número y al leerla se quedaba en 1970.
 public extension CopiaLocal {
     func guardar<T: Encodable>(
         _ valor: T,
@@ -423,18 +505,45 @@ public extension CopiaLocal {
         fecha: Date,
         borrado: Bool = false
     ) throws {
-        let datos = try JSONEncoder().encode(valor)
+        let datos = try CopiaLocal.codificador.encode(valor)
         try aplicar([ElementoLocal(coleccion: coleccion, id: id, fecha: fecha, datos: datos, borrado: borrado)])
     }
 
     func leer<T: Decodable>(_ tipo: T.Type, coleccion: String, id: String) throws -> T? {
         guard let elemento = try elemento(coleccion, id: id) else { return nil }
-        return try JSONDecoder().decode(T.self, from: elemento.datos)
+        return try CopiaLocal.decodificador.decode(T.self, from: elemento.datos)
     }
 
     func leerTodos<T: Decodable>(_ tipo: T.Type, coleccion: String, limite: Int = 200) throws -> [T] {
         try elementos(coleccion, limite: limite).compactMap { elemento in
-            try? JSONDecoder().decode(T.self, from: elemento.datos)
+            try? CopiaLocal.decodificador.decode(T.self, from: elemento.datos)
         }
+    }
+
+    /// El codificador de la copia: las fechas, en ISO 8601 con `FormatoFecha`, como en la API.
+    static var codificador: JSONEncoder {
+        let codificador = JSONEncoder()
+        codificador.dateEncodingStrategy = .custom { fecha, codificador in
+            var contenedor = codificador.singleValueContainer()
+            try contenedor.encode(FormatoFecha.iso(fecha))
+        }
+        return codificador
+    }
+
+    /// El decodificador de la copia: entiende el ISO 8601 de ahora y el número de las copias de antes, para no perder nada.
+    static var decodificador: JSONDecoder {
+        let decodificador = JSONDecoder()
+        decodificador.dateDecodingStrategy = .custom { decodificador in
+            let contenedor = try decodificador.singleValueContainer()
+            if let texto = try? contenedor.decode(String.self) {
+                guard let fecha = FormatoFecha.leerIso(texto) else {
+                    throw DecodingError.dataCorruptedError(in: contenedor, debugDescription: "no es una fecha ISO 8601: \(texto)")
+                }
+                return fecha
+            }
+            // Una copia escrita por una versión anterior guardaba `timeIntervalSinceReferenceDate`.
+            return Date(timeIntervalSinceReferenceDate: try contenedor.decode(Double.self))
+        }
+        return decodificador
     }
 }

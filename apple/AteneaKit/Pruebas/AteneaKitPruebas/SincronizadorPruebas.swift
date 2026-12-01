@@ -182,4 +182,60 @@ private final class CajaDeIds: @unchecked Sendable {
     var ids: [String] {
         bloqueo.withLock { lista }
     }
+
+    @Test("Lo que el servidor rechaza siempre se aparta en vez de reintentarse para siempre")
+    func intentos() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        try await copia.encolar(
+            CambioPendiente(id: "p1", coleccion: "mensajes", accion: "mover", datos: Data("{}".utf8))
+        )
+        let intentos = CajaDeNumeros()
+        for _ in 0 ..< CopiaLocal.intentosMaximos {
+            let resumen = try await sincronizador.subir { _ in
+                intentos.suma()
+                throw ErrorAtenea(codigo: "sin_permiso", mensaje: "esta clave no puede", estado: 403)
+            }
+            #expect(resumen.fallidos == 1)
+            #expect(resumen.enviados == 0)
+        }
+        #expect(intentos.valor == CopiaLocal.intentosMaximos)
+        #expect(try await copia.cuantosPendientes() == 0)
+        #expect(try await copia.cuantosDescartados() == 1)
+
+        // Una pasada más ya no lo intenta: está apartado, a la vista pero sin dar vueltas.
+        let otra = try await sincronizador.subir { _ in intentos.suma() }
+        #expect(otra.fallidos == 0)
+        #expect(intentos.valor == CopiaLocal.intentosMaximos)
+    }
+
+    @Test("Un fallo de red corta la pasada y no gasta intentos de los demás")
+    func falloDeRed() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        try await copia.encolar(CambioPendiente(id: "p1", coleccion: "mensajes", accion: "mover", datos: Data("{}".utf8)))
+        try await copia.encolar(CambioPendiente(id: "p2", coleccion: "mensajes", accion: "mover", datos: Data("{}".utf8)))
+        let visitados = CajaDeIds()
+        let resumen = try await sincronizador.subir { cambio in
+            visitados.apunta(cambio.id)
+            throw ErrorTransporte.sinConexion("sin red")
+        }
+        #expect(resumen.fallidos == 1)
+        #expect(visitados.ids == ["p1"])
+        #expect(try await copia.cuantosPendientes() == 2)
+    }
+}
+
+/// Cuenta cuántas veces se ha intentado.
+private final class CajaDeNumeros: @unchecked Sendable {
+    private let bloqueo = NSLock()
+    private var cuenta = 0
+
+    func suma() {
+        bloqueo.withLock { cuenta += 1 }
+    }
+
+    var valor: Int {
+        bloqueo.withLock { cuenta }
+    }
 }
