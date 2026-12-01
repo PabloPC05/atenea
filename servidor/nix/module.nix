@@ -8,7 +8,8 @@
 #
 # Lo que hace: un usuario del sistema, los datos en /var/lib/atenea-archivos (como pide el contrato, §9), la clave de la
 # puerta como credencial de systemd —nunca en una variable de entorno suelta— y el servicio endurecido. El servidor
-# escucha en 127.0.0.1: solo la puerta habla con él (§3).
+# escucha en 127.0.0.1: solo la puerta habla con él (§3). El paquete trae también la web, y su envoltorio deja puesta la
+# `ATENEA_ARCHIVOS_WEB`: el servidor sirve la web y la API en el mismo puerto.
 { config, lib, pkgs, ... }:
 
 let
@@ -23,7 +24,7 @@ in
       type = lib.types.package;
       default = import ./paquete.nix { inherit pkgs lib; };
       defaultText = lib.literalMD "el paquete de este repositorio";
-      description = "El paquete del servidor de Archivos.";
+      description = "El paquete del servidor de Archivos (trae el servidor y la web construida).";
     };
 
     puerto = lib.mkOption {

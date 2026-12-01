@@ -21,7 +21,8 @@ la puerta  ──/api/v1/archivos/… (firmado)──►  archivos :8792  ──
 ### Con Docker
 
 ```bash
-docker build -t atenea-archivos servidor/
+# Desde la raíz del repositorio: la imagen compila también la web (etapa aparte, con Vite).
+docker build -f servidor/Dockerfile -t atenea-archivos .
 docker run -d --name atenea-archivos \
   -p 127.0.0.1:8792:8792 \
   -v atenea-archivos-datos:/var/lib/atenea-archivos \
@@ -31,7 +32,8 @@ docker run -d --name atenea-archivos \
 
 Dentro del contenedor escucha en `0.0.0.0`, porque la puerta va en otro contenedor de la misma red de Docker; fuera solo
 se publica en `127.0.0.1` (o no se publica, si la puerta lo alcanza por la red interna). La imagen trae `pdftotext`
-(poppler-utils) y `unzip`, que es lo que hace falta para leer los documentos.
+(poppler-utils) y `unzip`, que es lo que hace falta para leer los documentos, y **la web ya construida** (la compila una
+etapa anterior de la imagen y queda en `/app/web`, que es lo que apunta `ATENEA_ARCHIVOS_WEB`).
 
 ### Con NixOS
 
@@ -48,7 +50,9 @@ se publica en `127.0.0.1` (o no se publica, si la puerta lo alcanza por la red i
 ```
 
 Crea el usuario `atenea-archivos`, los datos en `/var/lib/atenea-archivos` (§9) con setgid y grupo propio, y pasa la
-clave como **credencial de systemd** (`LoadCredential`), no como variable de entorno.
+clave como **credencial de systemd** (`LoadCredential`), no como variable de entorno. El paquete compila también la web
+(`buildNpmPackage` con las dependencias del `package-lock.json`, sin red en la construcción) y su envoltorio deja puesta
+la `ATENEA_ARCHIVOS_WEB`.
 
 ### A mano
 
@@ -78,6 +82,7 @@ Todo por variables `ATENEA_ARCHIVOS_*`. **Los secretos no van aquí: van en un a
 | `ATENEA_ARCHIVOS_ESCUCHA` | `127.0.0.1` | Dónde escucha. |
 | `ATENEA_ARCHIVOS_PUERTO` | `8792` | El puerto (§3). |
 | `ATENEA_ARCHIVOS_URL_PUBLICA` | `https://atenea.ejemplo.com` | La dirección pública de la suite, para armar las URLs de los enlaces. |
+| `ATENEA_ARCHIVOS_WEB` | `web/dist` del repositorio | Dónde están los estáticos de la web construida (la sirve este mismo proceso). Si no está, las rutas de la web contestan 503 con la explicación y la API sigue igual. |
 | `ATENEA_ARCHIVOS_MAX_SUBIDA_MB` | `10240` | Límite de una subida (10 GB). |
 | `ATENEA_ARCHIVOS_MAX_TROZO_MB` | `64` | Límite de un trozo de una subida por trozos. |
 | `ATENEA_ARCHIVOS_MAX_ENLACE_MB` | `100` | Límite de lo que se sube por un enlace público. |
@@ -128,6 +133,9 @@ X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
 - `GET /salud`: para el sistema que vigila el servicio. No dice nada de nadie (ni una ruta, ni un nombre).
 - `/publico/<token>`: los enlaces para compartir. **El token es la credencial** y no hay firma. La puerta tiene que dejar
   pasar ese prefijo sin firmar (ver §9, *lo que el contrato no dice todavía*).
+- La **web** (`/archivos/…`), la vista previa (`/ver/<id>`) y la hoja de las páginas públicas: son páginas para el
+  navegador, no llamadas de la API. La puerta es la que decide quién entra (tiene la sesión); el servidor solo mira que el
+  documento exista y que el estático esté (ver §6).
 
 ---
 
@@ -305,6 +313,28 @@ tokens). Los errores llevan la forma del contrato.
   enlace.
 - Un enlace de subida **solo** acepta `PUT` (o `POST`). Si es de descarga, `GET`; con otro método, 405.
 
+### La página del enlace, la vista previa y la web
+
+Lo que se ve en el navegador lo sirve este mismo proceso, en el mismo puerto, y **no lleva la firma del §4.4**: quien
+entra por la web es el dueño con su sesión, y la puerta es la que decide si pasa. Por eso lo primero que se mira en una
+petición es de quién es:
+
+- `GET /publico/<token>` con `Accept: text/html` y **sin** `?descargar=1` → una página HTML con el nombre, el tamaño y el
+  botón de descargar, con la hoja común (`GET /publico/compartido.css`). Los bytes siguen yendo por el mismo `/publico/<token>`
+  de siempre: `?descargar=1` (o un cliente que no pide HTML) recibe el archivo, no la página.
+- `GET /ver/<id>` → la vista previa de un documento **en línea**: PDF, imágenes y texto. SVG y HTML no (**415**): se
+  ejecutarían en el origen de la suite. Si el documento no existe o está en la papelera, 404.
+- La **web** (`/archivos/…`): la puerta quita el prefijo y deja `X-Atenea-Ruta-Original: /archivos/…`. Por esa cabecera el
+  servidor sabe que la petición es de la web y contesta los estáticos (con su tipo y su caché), el `index.html` para
+  cualquier otra ruta —así un enlace directo a una carpeta o a un archivo se puede recargar y la web decide qué enseñar— o
+  la vista previa. Sin esa cabecera, la petición es de la API y se firma como siempre.
+- Todo lo que sirve la web lleva la **CSP** de `web-comun.md`: `default-src 'self'; script-src 'self'; style-src 'self';
+  img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'`. Nada de fuera y nada en línea.
+
+La web se construye aparte (`web/`, con Vite) y sus estáticos se buscan en `ATENEA_ARCHIVOS_WEB` (por defecto, `web/dist`
+del repositorio; en la imagen de Docker y en el paquete de NixOS, la suya). Si no está construida, las rutas de la web
+contestan **503** con la explicación y la API sigue funcionando.
+
 ---
 
 ## 7. Búsqueda (§7)
@@ -454,7 +484,7 @@ Son huecos de verdad, no cosas raras de este servidor. Están dichos aquí y en 
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (89 pruebas)
+npm run pruebas            # node --test (106 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -473,6 +503,7 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad. |
 | `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8). |
+| `pruebas/web.test.mjs` | La web: los estáticos, el `<base>`, la vista previa (y que SVG y HTML no se sirven en línea), la página del enlace, la CSP y lo que no es de la web. |
 
 ---
 

@@ -1,8 +1,8 @@
 # Atenea · Archivos
 
 La aplicación de archivos de [Atenea](https://github.com/PabloPC05/atenea): tus archivos en tu servidor, como un Drive
-propio, con IDs fijos, búsqueda por el texto de los documentos, papelera y enlaces para compartir; app para iPhone, app
-para Mac tipo Drive (más adelante) y web.
+propio, con IDs fijos, búsqueda por el texto de los documentos, papelera y enlaces para compartir; con su web, y más
+adelante una app para iPhone y una para Mac tipo Drive.
 
 Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/main/docs/CONTRATO.md). Licencia: AGPL-3.0.
 
@@ -25,9 +25,26 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
 - **Dockerfile** y **módulo de NixOS** (`nixosModules.default`), con los datos en `/var/lib/atenea-archivos` y los
   secretos en archivos.
 
-Todo está contado en [`docs/API.md`](docs/API.md).
+**La web** (en `web/`, servida por el mismo servidor, en el mismo puerto):
 
-Lo que **no** hay todavía: la web, la app de iPhone y la de Mac. Este repositorio tiene de momento el servidor.
+- **Navegar** como en un Drive: barra lateral (raíz, Recientes, Compartidos, Papelera), migas de pan, lista y cuadrícula
+  con icono por tipo, y un enlace directo y recargable para cada carpeta y cada archivo. En el móvil, lo mismo.
+- **Buscar** por nombre y por el texto de los documentos, con los resultados en la misma vista.
+- **Subir** con el botón o arrastrando, varios a la vez y carpetas enteras, con progreso, cancelar y **por trozos
+  reanudables**: si se corta la red, sigue donde lo dejó.
+- **Organizar**: crear carpeta, renombrar, mover, copiar, a la papelera y recuperar, con selección múltiple y atajos.
+- **Ver** una vista previa de PDF, imágenes y texto; descargar; y **detalles** de cada archivo con su ID, su ruta, su
+  tamaño, sus fechas, su cita `[doc: f_… · ruta]` (con botón de copiar) y sus usos.
+- **Compartir**: crear un enlace con caducidad y, si se quiere, de un solo uso, copiarlo, ver los del archivo y revocarlos.
+- **En vivo**: la carpeta abierta se pone al día sola con los eventos del servidor, y también en claro y en oscuro.
+- La página del enlace (la que abre quien lo recibe, sin sesión) y la vista previa las sirve el servidor con una página
+  sencilla y la misma hoja de estilo.
+
+Cómo se construye y se prueba, en [`web/README.md`](web/README.md). Todo lo del servidor está contado en
+[`docs/API.md`](docs/API.md).
+
+Lo que **no** hay todavía: la app de iPhone y la de Mac. En la web faltan dos cosas que la API aún no tiene (Recientes y
+vaciar la papelera), y se dicen en la propia pantalla en vez de inventarlas.
 
 ## Probarlo
 
@@ -37,14 +54,24 @@ npm run pruebas
 ```
 
 Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro: el servidor no tiene dependencias de
-npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 89 pruebas.
+npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 106 pruebas (las dos del texto de un PDF se saltan si
+no hay `pdftotext`).
+
+La web:
+
+```bash
+cd web
+npm install
+npm run pruebas   # las piezas, con Vitest
+npm run e2e       # de punta a punta, con Playwright y una puerta de juguete en 127.0.0.1
+```
 
 ## Usarlo
 
-Con Docker:
+Con Docker (desde la raíz del repositorio: la imagen compila la web en una etapa aparte):
 
 ```bash
-docker build -t atenea-archivos servidor/
+docker build -f servidor/Dockerfile -t atenea-archivos .
 docker run -d --name atenea-archivos \
   -p 127.0.0.1:8792:8792 \
   -v atenea-archivos-datos:/var/lib/atenea-archivos \
@@ -68,7 +95,8 @@ Con NixOS:
 O a mano (`npm start`), con las variables de [`docs/API.md`](docs/API.md#2-configuración).
 
 El servidor escucha en `127.0.0.1:8792` y **solo atiende peticiones firmadas por la puerta**: delante va la puerta del
-repo `atenea`, que es lo único expuesto.
+repo `atenea`, que es lo único expuesto. La web va servida por el mismo proceso: la puerta le pasa las peticiones de
+`/archivos/…` con la cabecera `X-Atenea-Ruta-Original`, y el servidor contesta con la web o con la API según la ruta.
 
 ## Para pasar el índice del sistema anterior
 
@@ -85,6 +113,10 @@ Sin `--simular`, lo adopta de verdad: los IDs no cambian, las citas no se pierde
 - `servidor/src/api.mjs` — las rutas.
 - `servidor/src/puerta.mjs` — la firma y los permisos.
 - `servidor/src/enlaces.mjs`, `operaciones.mjs`, `texto.mjs` — compartir, lo que se hace con los archivos y leerlos.
+- `servidor/src/web.mjs` — la web y las páginas públicas: los estáticos, el `<base>` de la web, la vista previa (`/ver/…`)
+  y la página de un enlace para compartir.
 - `servidor/pruebas/` — las pruebas, y `pruebas/conformidad.mjs` para pasar la batería de la puerta cuando exista.
+- `web/` — la web (Preact y Vite): las vistas, el cliente de la API, las subidas por trozos y la hoja de estilos. Su
+  [`README`](web/README.md) cuenta cómo se construye y cómo se prueba, y `web/capturas/` enseña cómo se ve.
 
 En español todo lo propio (código, comentarios, documentación y mensajes), como pide el contrato.
