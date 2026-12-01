@@ -118,8 +118,8 @@ export function crearGuardaDeFirmas({ ventanaMs = VENTANA_FIRMAS_MS, tope = 10_0
     const instante = ahora();
     olvidarLoViejo(instante);
     if (aceptadas.has(firma)) return false;
-    // Con tope: si hay muchísimas a la vez, se van las más viejas (y una firma olvidada simplemente se vuelve a
-    // aceptar, que con 30 s de ventana es lo mismo que no recordarla).
+    // Con tope: si hay muchísimas a la vez, se van las más viejas. Olvidar una firma es volver a aceptarla, y eso no
+    // abre nada: pasado el desfase de 30 s del reloj, esa firma ya no vale por su hora. Lo que no puede es crecer sin fin.
     while (aceptadas.size >= tope) aceptadas.delete(aceptadas.keys().next().value);
     aceptadas.set(firma, instante);
     return true;
