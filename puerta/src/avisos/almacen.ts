@@ -19,11 +19,32 @@ export function tokenValido(token: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(limpio) || /^[0-9a-fA-F]+$/.test(limpio);
 }
 
-/** Apunta (o refresca) el token de un dispositivo. El mismo token no se guarda dos veces. */
+/**
+ * Apunta (o refresca) el token de un dispositivo. El mismo token no se guarda dos veces.
+ *
+ * Un token que ya es de otro dispositivo **no se le quita**: el token viaja y se reenvía, y quedárselo dejaría
+ * al primero sin avisos sin enterarse. Solo se puede reasignar si estaba revocado (un aparato reinstalado).
+ */
+export type ResultadoToken = 'guardado' | 'ajeno';
+
 export function guardarTokenAvisos(
   base: BaseDeDatos,
   datos: { token: string; dispositivoId: string; entorno: EntornoAvisos; ahoraMs: number },
-): void {
+): ResultadoToken {
+  const existente = base.consultarUno<FilaTokenAvisos>(
+    'SELECT * FROM tokens_avisos WHERE token = ?',
+    datos.token,
+  );
+  if (existente) {
+    if (existente.dispositivo_id !== datos.dispositivoId && existente.revocado_en === null) return 'ajeno';
+    base.ejecutar(
+      'UPDATE tokens_avisos SET dispositivo_id = ?, entorno = ?, revocado_en = NULL WHERE token = ?',
+      datos.dispositivoId,
+      datos.entorno,
+      datos.token,
+    );
+    return 'guardado';
+  }
   base.ejecutar(
     `INSERT INTO tokens_avisos (token, dispositivo_id, entorno, creado_en)
      VALUES (?, ?, ?, ?)
@@ -36,6 +57,7 @@ export function guardarTokenAvisos(
     datos.entorno,
     datos.ahoraMs,
   );
+  return 'guardado';
 }
 
 /** Los tokens que se pueden usar ahora mismo. */

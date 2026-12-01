@@ -63,7 +63,9 @@ export type Config = {
   plazoAppMs: number;
   /** Tamaño máximo de cuerpo por defecto. */
   tamanoMaximo: number;
-  /** Si se hace caso a `X-Forwarded-For` para los límites (solo detrás de un proxy de confianza). */
+  /** Cuántas peticiones a la vez se reenvían a las apps (cada una lleva su cuerpo en memoria). */
+  peticionesSimultaneas: number;
+  /** Si se hace caso a `X-Forwarded-For` para los límites (solo si el proxy de casa es quien llama). */
   confiarProxy: boolean;
   apps: AppConfig[];
   avisos: ConfigAvisos | null;
@@ -123,7 +125,8 @@ function numero(
   const deEntorno = env[variable];
   let valor = defecto;
   if (deEntorno !== undefined && deEntorno !== '') valor = Number(deEntorno);
-  else if (bruto[campo] !== undefined) valor = Number(bruto[campo]);
+  // Un `null` es «no está»: los JSON que genera una herramienta traen las claves siempre.
+  else if (bruto[campo] !== undefined && bruto[campo] !== null) valor = Number(bruto[campo]);
   if (!Number.isFinite(valor) || valor < minimo || valor > maximo) {
     throw new ErrorConfiguracion(
       `«${campo}» tiene que ser un número entre ${minimo} y ${maximo} (o ${variable}); llegó «${String(
@@ -132,6 +135,13 @@ function numero(
     );
   }
   return Math.trunc(valor);
+}
+
+/** Un número opcional: ausente, `null` o imposible es «el de por defecto». */
+function numeroOpcional(valor: unknown, defecto: number): number {
+  if (valor === undefined || valor === null) return defecto;
+  const numero = Number(valor);
+  return Number.isFinite(numero) ? numero : defecto;
 }
 
 function booleano(
@@ -277,10 +287,9 @@ function leerApps(
       );
     }
 
-    const plazoMs = Number.isFinite(Number(cruda['plazoMs'])) ? Number(cruda['plazoMs']) : plazoPorDefecto;
-    const tamanoMaximo = Number.isFinite(Number(cruda['tamanoMaximo']))
-      ? Number(cruda['tamanoMaximo'])
-      : tamanoPorDefecto;
+    // `null` es «no lo digo», no un 0: el JSON del módulo de NixOS trae las claves siempre.
+    const plazoMs = numeroOpcional(cruda['plazoMs'], plazoPorDefecto);
+    const tamanoMaximo = numeroOpcional(cruda['tamanoMaximo'], tamanoPorDefecto);
 
     apps.push({
       nombre,
@@ -419,7 +428,8 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
     recuperacionMinutos: numero(bruto, 'recuperacionMinutos', 'ATENEA_RECUPERACION_MINUTOS', env, 15, 1, 1440),
     plazoAppMs,
     tamanoMaximo,
-    confiarProxy: booleano(bruto, 'confiarProxy', 'ATENEA_CONFIAR_PROXY', env, false),
+    peticionesSimultaneas: numero(bruto, 'peticionesSimultaneas', 'ATENEA_PETICIONES_SIMULTANEAS', env, 64, 1, 4096),
+    confiarProxy: booleano(bruto, 'confiarProxy', 'ATENEA_CONFIAR_PROXY', env, true),
     apps: leerApps(bruto, datos, carpetaClaves, plazoAppMs, tamanoMaximo, env),
     avisos: leerAvisos(bruto, datos, env),
   };

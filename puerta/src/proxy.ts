@@ -11,15 +11,18 @@ import { responderErrorCrudo } from './http/respuesta.js';
  * servidor de la app, que solo escucha en 127.0.0.1.
  *
  * La firma cubre la ruta tal y como la recibe la app, para que la app pueda comprobarla con lo que tiene
- * delante. Se manda además `X-Atenea-Ruta-Publica` con la ruta original, que es lo que la app usa para armar
- * enlaces compartidos; no forma parte de la firma y no sirve para autorizar nada.
+ * delante. Se manda además `X-Atenea-Ruta-Original` con la ruta pública por la que se entró, que es lo que la
+ * app usa para armar enlaces compartidos; no forma parte de la firma y no sirve para autorizar nada.
+ *
+ * Ninguna cabecera `X-Atenea-*` que mande el cliente llega a la app (contrato §3, v0.2): la lista blanca de
+ * abajo no las incluye y la puerta pone las suyas.
  */
 
 export type DestinoProxy = {
   app: AppConfig;
   /** La ruta que ve la app, con su consulta. Empieza por `/`. */
   rutaApp: string;
-  /** La ruta pública original, para `X-Atenea-Ruta-Publica`. */
+  /** La ruta pública original, para `X-Atenea-Ruta-Original`. */
   rutaPublica: string;
   metodo: string;
   cuerpo: Buffer;
@@ -67,7 +70,7 @@ function cabecerasParaLaApp(destino: DestinoProxy): Record<string, string> {
       },
       destino.app.clave,
     ),
-    'x-atenea-ruta-publica': destino.rutaPublica,
+    'x-atenea-ruta-original': destino.rutaPublica,
     'content-length': String(destino.cuerpo.length),
   };
 

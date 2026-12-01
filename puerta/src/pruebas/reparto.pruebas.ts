@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { request as peticionHttp } from 'node:http';
 import test from 'node:test';
 
 import { levantarJuguete, type Juguete } from '@atenea/contrato/servidor-juguete';
@@ -18,6 +19,42 @@ import {
 /**
  * El reparto del contrato §3: las rutas propias, el prefijo que se quita, las rutas públicas y la sesión.
  */
+
+type RespuestaCruda = { estado: number; texto: string; json: () => unknown };
+
+/**
+ * Pide una ruta tal cual, sin pasar por `fetch`: el parser de URLs de cliente normaliza `..`, y aquí lo que
+ * importa es lo que llega al servidor.
+ */
+function pedirCrudo(base: string, camino: string, cabeceras: Record<string, string> = {}): Promise<RespuestaCruda> {
+  const url = new URL(base);
+  return new Promise((resolver, rechazar) => {
+    const peticion = peticionHttp(
+      { hostname: url.hostname, port: url.port, path: camino, method: 'GET', headers: cabeceras },
+      (respuesta) => {
+        let texto = '';
+        respuesta.on('data', (trozo: Buffer) => {
+          texto += trozo.toString('utf8');
+        });
+        respuesta.on('end', () => {
+          resolver({
+            estado: respuesta.statusCode ?? 0,
+            texto,
+            json: () => {
+              try {
+                return JSON.parse(texto) as unknown;
+              } catch {
+                return undefined;
+              }
+            },
+          });
+        });
+      },
+    );
+    peticion.on('error', rechazar);
+    peticion.end();
+  });
+}
 
 type Contexto = {
   url: string;
@@ -46,14 +83,12 @@ async function conLaPuerta(hacer: (contexto: Contexto) => Promise<void>): Promis
   }
 }
 
-test('/salud contesta sin sesión y dice qué apps hay', async () => {
+test('/salud contesta sin sesión y no cuenta nada más que si está viva', async () => {
   await conLaPuerta(async ({ url }) => {
     const respuesta = await pedir(`${url}/salud`);
     assert.equal(respuesta.estado, 200);
-    const cuerpo = respuesta.json() as { estado: string; apps: string[]; version: string };
-    assert.equal(cuerpo.estado, 'ok');
-    assert.deepEqual(cuerpo.apps, ['correo', 'archivos']);
-    assert.ok(cuerpo.version.length > 0);
+    // Sin sesión, la puerta no da la versión ni el mapa de apps: solo si el proceso está vivo.
+    assert.deepEqual(respuesta.json(), { estado: 'ok' });
 
     const conPost = await pedir(`${url}/salud`, { metodo: 'POST' });
     assert.equal(conPost.estado, 405);
@@ -316,5 +351,130 @@ test('crear un agente y llamar por /api/v1/dispositivos/quien no filtra la clave
     const lista = await pedir(`${url}/api/v1/dispositivos`, { cabeceras: { cookie } });
     assert.equal(lista.estado, 200);
     assert.doesNotMatch(lista.texto, /clave_sha256/);
+  });
+});
+
+test('las rutas raras se rechazan con 400 antes de llegar a ninguna app (contrato §3, v0.2)', async () => {
+  await conLaPuerta(async ({ url, correo, archivos }) => {
+    // Se piden tal cual, sin dejar que el cliente normalice la ruta: es lo que manda un atacante.
+    const raras = [
+      '/api/v1/correo/..%2f..%2fetc/passwd',
+      '/api/v1/correo/..%5c..%5cetc',
+      '/api/v1/correo//etc/passwd',
+      '/api/v1/correo/%00/x',
+      '/api/v1/correo/../privado/x',
+      '/api/v1/correo/..%252fprivado',
+      '/archivos/compartido/..%2fprivado/x',
+      '/archivos/compartido/%2e%2e%2fprivado',
+    ];
+    for (const ruta of raras) {
+      const respuesta = await pedirCrudo(url, ruta);
+      assert.equal(respuesta.estado, 400, `«${ruta}» contesta ${respuesta.estado}`);
+      assert.equal(codigoDeError(respuesta.json()), 'ruta_invalida', ruta);
+    }
+    assert.equal(correo.peticiones.length, 0, 'la app no debería haber visto nada');
+    assert.equal(archivos.peticiones.length, 0, 'ni siquiera por una ruta pública');
+  });
+});
+
+test('una ruta normal, con su consulta y sus acentos, sigue pasando', async () => {
+  await conLaPuerta(async ({ url, base, correo }) => {
+    const agente = crearAgente(base);
+    const respuesta = await pedirCrudo(url, '/api/v1/correo/mensajes?buscar=a%20b&orden=fecha', {
+      authorization: `Bearer ${agente.clave}`,
+    });
+    assert.equal(respuesta.estado, 404, 'el juguete no tiene esa ruta, pero contesta él');
+    assert.equal(correo.peticiones.at(-1)?.ruta, '/mensajes?buscar=a%20b&orden=fecha');
+  });
+});
+
+test('las X-Atenea-* que mande el cliente se quitan y no llegan a la app', async () => {
+  await conLaPuerta(async ({ url, base, correo }) => {
+    const agente = crearAgente(base, { permisos: ['leer'] });
+    await pedir(`${url}/api/v1/correo/mensajes`, {
+      cabeceras: {
+        authorization: `Bearer ${agente.clave}`,
+        'x-atenea-sujeto': 'agente:el-que-yo-quiera',
+        'x-atenea-permisos': 'leer,enviar,gestionar',
+        'x-atenea-hora': '1',
+        'x-atenea-firma': 'f'.repeat(64),
+        'x-atenea-ruta-original': '/inventada',
+        'x-atenea-ruta-publica': '/inventada',
+        cookie: 'atenea_sesion=inventada',
+      },
+    });
+    const recibida = correo.peticiones.at(-1);
+    assert.ok(recibida);
+    assert.equal(recibida.sujeto, agente.sujeto, 'el sujeto lo pone la puerta');
+    assert.equal(recibida.permisos, 'leer', 'los permisos los pone la puerta');
+    assert.equal(recibida.firmaValida, true, 'la firma es la de la puerta, no la del cliente');
+    assert.equal(recibida.cabeceras['cookie'], undefined);
+    assert.equal(recibida.cabeceras['authorization'], undefined);
+    assert.equal(recibida.cabeceras['x-atenea-ruta-publica'], undefined, 'la cabecera se llama de otra manera');
+    assert.equal(recibida.cabeceras['x-atenea-ruta-original'], '/api/v1/correo/mensajes');
+
+    // Y el caso del enlace compartido: la ruta original va en «X-Atenea-Ruta-Original».
+    await pedir(`${url}/archivos/compartido/enlace-bueno`);
+  });
+});
+
+test('una cookie mal codificada es una cookie que no vale: 401, no 500', async () => {
+  await conLaPuerta(async ({ url }) => {
+    for (const mala of ['atenea_sesion=%', 'atenea_sesion=%zz', 'atenea_sesion=%E0%A4%A']) {
+      const respuesta = await pedir(`${url}/api/v1/correo/mensajes`, { cabeceras: { cookie: mala } });
+      assert.equal(respuesta.estado, 401, mala);
+      assert.doesNotMatch(respuesta.texto, /error_interno/);
+    }
+  });
+});
+
+test('más peticiones a la vez de las que se admiten dan 503, no un montón de cuerpos en memoria', async () => {
+  const correo = await levantarJuguete({ clave: CLAVE_CORREO, nombre: 'correo', retrasoBusquedaMs: 400 });
+  const puerta = await crearPuertaDePrueba({
+    apps: [appConfig('correo', correo.url, CLAVE_CORREO)],
+    config: { peticionesSimultaneas: 1 },
+  });
+  try {
+    const agente = crearAgente(puerta.base);
+    const cabeceras = { authorization: `Bearer ${agente.clave}` };
+    const [uno, dos] = await Promise.all([
+      pedir(`${puerta.url}/api/v1/correo/buscar?q=a`, { cabeceras, plazoMs: 4000 }),
+      pedir(`${puerta.url}/api/v1/correo/buscar?q=b`, { cabeceras, plazoMs: 4000 }),
+    ]);
+    const estados = [uno.estado, dos.estado].sort();
+    assert.deepEqual(estados, [200, 503]);
+    const rechazada = uno.estado === 503 ? uno : dos;
+    assert.equal(codigoDeError(rechazada.json()), 'demasiadas_peticiones');
+  } finally {
+    await puerta.cerrar();
+    await correo.cerrar();
+  }
+});
+
+test('el QR de la web del dueño sale del propio POST, de una ruta que existe', async () => {
+  await conLaPuerta(async ({ url }) => {
+    const js = await pedir(`${url}/app.js`);
+    assert.match(js.texto, /pareja-qr'\)\.src\s*=\s*pareja\.qr/, 'el QR es el `data:` URL que ya vino');
+    assert.doesNotMatch(js.texto, /\/qr\.svg/, 'esa ruta no existe: el QR no se pide aparte');
+  });
+});
+
+test('las rutas literales que pide el JavaScript de la web contestan algo (ni 404)', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const js = await pedir(`${url}/app.js`);
+    const rutas = new Set<string>();
+    for (const coincidencia of js.texto.matchAll(/'(\/[a-z0-9/_-]+)'/gi)) {
+      const ruta = coincidencia[1] as string;
+      // Las que acaban en barra son prefijos que el JavaScript completa con un id, no rutas enteras.
+      if (ruta === '/' || ruta.endsWith('/')) continue;
+      rutas.add(ruta);
+    }
+    assert.ok(rutas.size >= 5, `solo se han visto ${rutas.size} rutas en el JavaScript`);
+
+    const { cookie } = await registrarDueno(url, base);
+    for (const ruta of rutas) {
+      const respuesta = await pedir(`${url}${ruta}`, { cabeceras: { cookie } });
+      assert.notEqual(respuesta.estado, 404, `la web pide ${ruta} y ahí no hay nada`);
+    }
   });
 });

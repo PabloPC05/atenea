@@ -177,3 +177,85 @@ async function puertoLibre(): Promise<number> {
   await new Promise<void>((listo) => servidor.close(() => listo()));
   return puerto;
 }
+
+test('el código de arranque sale una sola vez y solo el último que se da vale', async () => {
+  const temporal = carpetaTemporal();
+  try {
+    const puerto = await puertoLibre();
+    const archivo = join(temporal.ruta, 'puerta.json');
+    writeFileSync(
+      archivo,
+      `${JSON.stringify(
+        { origen: 'https://atenea.ejemplo.com', datos: temporal.ruta, puerto, escucha: '127.0.0.1', apps: [] },
+        null,
+        2,
+      )}\n`,
+    );
+    const entorno = { ATENEA_CONFIG: archivo };
+
+    const arrancar = async (): Promise<{ salida: string; errores: string }> => {
+      const hijo = spawn(process.execPath, [PRINCIPAL], {
+        env: { PATH: process.env['PATH'] ?? '/usr/bin:/bin', ...entorno },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let salida = '';
+      let errores = '';
+      hijo.stdout.on('data', (trozo: Buffer) => {
+        salida += trozo.toString('utf8');
+      });
+      hijo.stderr.on('data', (trozo: Buffer) => {
+        errores += trozo.toString('utf8');
+      });
+      try {
+        const limite = Date.now() + 5000;
+        let vivo = false;
+        while (Date.now() < limite && !vivo) {
+          try {
+            const salud = await pedir(`http://127.0.0.1:${puerto}/salud`, { plazoMs: 500 });
+            vivo = salud.estado === 200;
+          } catch {
+            await new Promise((listo) => setTimeout(listo, 50));
+          }
+        }
+        assert.equal(vivo, true, `la puerta no arrancó. ${errores}`);
+      } finally {
+        hijo.kill('SIGTERM');
+        await new Promise<void>((listo) => hijo.on('close', () => listo()));
+      }
+      return { salida, errores };
+    };
+
+    const primera = await arrancar();
+    const codigoUno = /([2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4})/.exec(primera.errores)?.[1];
+    assert.ok(codigoUno, `no hay código en la salida: ${primera.errores}`);
+    const veces = `${primera.salida}${primera.errores}`.split(codigoUno).length - 1;
+    assert.equal(veces, 1, 'el código se dice una vez, no en el registro y además por la salida de error');
+
+    const segunda = await arrancar();
+    const codigoDos = /([2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4})/.exec(segunda.errores)?.[1];
+    assert.ok(codigoDos);
+    assert.notEqual(codigoDos, codigoUno, 'cada arranque da un código nuevo');
+
+    // El primero ya no vale: solo hay uno vivo.
+    const config = cargarConfig({ ...entorno });
+    const puerta = await crearPuerta({ config, registro: REGISTRO_MUDO, sinCentinela: true });
+    try {
+      const viejo = await pedir(`${puerta.urlLocal}/auth/registro/opciones`, {
+        metodo: 'POST',
+        json: { codigo: codigoUno },
+      });
+      assert.equal(viejo.estado, 401, 'el código del arranque anterior quedó quemado');
+      assert.match(viejo.texto, /codigo_invalido|codigo_usado/);
+
+      const nuevo = await pedir(`${puerta.urlLocal}/auth/registro/opciones`, {
+        metodo: 'POST',
+        json: { codigo: codigoDos },
+      });
+      assert.equal(nuevo.estado, 200, nuevo.texto);
+    } finally {
+      await puerta.cerrar();
+    }
+  } finally {
+    temporal.borrar();
+  }
+});

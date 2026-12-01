@@ -279,7 +279,7 @@ $('form-pareja').addEventListener('submit', async function (evento) {
     $('pareja').hidden = false;
     $('pareja-codigo').textContent = pareja.codigo;
     $('pareja-enlace').textContent = pareja.enlace;
-    $('pareja-qr').src = '/api/v1/dispositivos/parejas/' + encodeURIComponent(pareja.id) + '/qr.svg';
+    $('pareja-qr').src = pareja.qr;
     arrancarCuentaAtras(pareja.caduca);
   } catch (error) {
     mostrarEstado(error.message, true);

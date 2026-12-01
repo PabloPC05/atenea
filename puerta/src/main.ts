@@ -2,7 +2,7 @@
 import { cargarConfig, ErrorConfiguracion, resumenConfig, rutaBaseDeDatos, type Config } from './config.js';
 import { abrirBaseDeDatos } from './db.js';
 import { hayPasskeys } from './auth/passkeys.js';
-import { crearCodigo } from './auth/codigos.js';
+import { crearCodigo, invalidarCodigos } from './auth/codigos.js';
 import { crearPuerta } from './servidor.js';
 import { crearRegistro } from './util/registro.js';
 import { VERSION } from './version.js';
@@ -74,6 +74,8 @@ async function levantar(config: Config): Promise<void> {
 
   // Primer arranque: no hay passkeys y el dueño necesita el código que da la instalación (§4.1).
   if (!hayPasskeys(puerta.contexto.base)) {
+    // Uno solo a la vez: los códigos de arranques anteriores se queman, así que no se acumulan.
+    const quemados = invalidarCodigos(puerta.contexto.base, 'arranque', Date.now());
     const creado = crearCodigo(puerta.contexto.base, {
       tipo: 'arranque',
       ahoraMs: Date.now(),
@@ -81,9 +83,10 @@ async function levantar(config: Config): Promise<void> {
     });
     const codigo = codigoConGuiones(creado.valor);
     registro.aviso('Primer arranque: código de un solo uso para registrar la primera passkey', {
-      codigo,
       caduca: new Date(creado.caducaEn).toISOString(),
+      ...(quemados > 0 ? { quemados } : {}),
     });
+    // El código se dice una sola vez, y por aquí: es lo que lee quien mira el registro del servicio.
     process.stderr.write(
       `\n  Primer arranque de Atenea: no hay ninguna passkey.\n` +
         `  Abre ${config.origen} y escribe este código (caduca en ${config.codigoArranqueMinutos} minutos):\n\n` +

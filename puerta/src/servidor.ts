@@ -2,16 +2,17 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 
 import type { Config } from './config.js';
-import { VERSION } from './version.js';
 import { crearContexto, type Contexto } from './contexto.js';
 import type { BaseDeDatos } from './db.js';
 import { exigirMismoSitio, resolverLlamante } from './auth/llamante.js';
+import { agenteDeAvisos } from './dispositivos/dispositivos.js';
 import { crearEmisorApns } from './avisos/apns.js';
 import { iniciarCentinela, type Centinela } from './avisos/centinela.js';
 import type { EmisorAvisos } from './avisos/emisor.js';
 import { leerCuerpo } from './http/cuerpo.js';
 import { limpiarCaducados } from './db.js';
 import { ErrorHttp, noEncontrado, rutaPublicaNoAdmitida, sinSesion } from './http/errores.js';
+import { motivoDeRutaProhibida, rutaInvalida } from './http/ruta.js';
 import { redirigir, responderError, responderErrorCrudo, responderJson } from './http/respuesta.js';
 import { reenviarConFirma } from './proxy.js';
 import { appDeLaRuta, buscarRutaPublica, partirRutaDeApp } from './rutas.js';
@@ -51,13 +52,24 @@ export type Puerta = {
   cerrar(): Promise<void>;
 };
 
-async function salud(ctx: Contexto, res: ServerResponse): Promise<void> {
-  responderJson(res, 200, {
-    estado: 'ok',
-    hora: new Date(ctx.reloj()).toISOString(),
-    version: VERSION,
-    apps: ctx.config.apps.map((app) => app.nombre),
-  });
+/**
+ * Si el proceso está vivo. Sin sesión y sin decir nada más: ni la versión ni qué apps hay son asunto de
+ * quien llama sin credencial, y los dos son un mapa gratis para quien busque por dónde entrar.
+ */
+async function salud(res: ServerResponse): Promise<void> {
+  responderJson(res, 200, { estado: 'ok' });
+}
+
+/** Coge sitio en el aforo de peticiones a la vez, o contesta 503 sin acumular nada en memoria. */
+function conSitio(ctx: Contexto, hacer: () => Promise<void>): Promise<void> {
+  if (!ctx.aforoApp.entrar()) {
+    throw new ErrorHttp(
+      503,
+      'demasiadas_peticiones',
+      'Hay demasiadas peticiones a la vez; prueba otra vez en un momento.',
+    );
+  }
+  return hacer().finally(() => ctx.aforoApp.salir());
 }
 
 /**
@@ -89,16 +101,18 @@ async function manejarApp(
   const partes = partirRutaDeApp(app, rutaConConsulta);
   if (!partes) throw noEncontrado(`La ruta ${url.pathname} no entra por el prefijo de «${app.nombre}».`);
 
-  const cuerpo = await leerCuerpo(req, app.tamanoMaximo);
-  await reenviarConFirma(res, {
-    app,
-    rutaApp: partes.rutaApp,
-    rutaPublica: partes.rutaPublica,
-    metodo,
-    cuerpo,
-    sujeto: llamante.sujeto,
-    permisos: llamante.permisos,
-    cabecerasOriginales: req.headers,
+  await conSitio(ctx, async () => {
+    const cuerpo = await leerCuerpo(req, app.tamanoMaximo);
+    await reenviarConFirma(res, {
+      app,
+      rutaApp: partes.rutaApp,
+      rutaPublica: partes.rutaPublica,
+      metodo,
+      cuerpo,
+      sujeto: llamante.sujeto,
+      permisos: llamante.permisos,
+      cabecerasOriginales: req.headers,
+    });
   });
 }
 
@@ -117,6 +131,10 @@ async function manejar(
   const metodo = (req.method ?? 'GET').toUpperCase();
   const ruta = url.pathname;
 
+  // Lo que no se reenvía, ni se mira a qué app iba (contrato §3, v0.2).
+  const motivo = motivoDeRutaProhibida((req.url ?? '/').split('?')[0] ?? '/', url.pathname);
+  if (motivo) throw rutaInvalida(motivo);
+
   if (metodo === 'OPTIONS') {
     // La puerta no habla CORS: es un solo origen y no se expone a otros.
     res.writeHead(204, { allow: 'GET, HEAD, POST, PUT, PATCH, DELETE' });
@@ -128,7 +146,7 @@ async function manejar(
     if (metodo !== 'GET' && metodo !== 'HEAD') {
       throw new ErrorHttp(405, 'metodo_no_permitido', '/salud se mira con un GET.');
     }
-    await salud(ctx, res);
+    await salud(res);
     return;
   }
 
@@ -159,16 +177,18 @@ async function manejar(
       });
       throw noEncontrado('Esa ruta pública no encaja con el prefijo de su app; revisa la configuración.');
     }
-    const cuerpo = await leerCuerpo(req, publica.app.tamanoMaximo);
-    await reenviarConFirma(res, {
-      app: publica.app,
-      rutaApp: partes.rutaApp,
-      rutaPublica: partes.rutaPublica,
-      metodo,
-      cuerpo,
-      sujeto: 'anonimo',
-      permisos: '',
-      cabecerasOriginales: req.headers,
+    await conSitio(ctx, async () => {
+      const cuerpo = await leerCuerpo(req, publica.app.tamanoMaximo);
+      await reenviarConFirma(res, {
+        app: publica.app,
+        rutaApp: partes.rutaApp,
+        rutaPublica: partes.rutaPublica,
+        metodo,
+        cuerpo,
+        sujeto: 'anonimo',
+        permisos: '',
+        cabecerasOriginales: req.headers,
+      });
     });
     return;
   }
@@ -232,11 +252,13 @@ export async function crearPuerta(opciones: OpcionesPuerta): Promise<Puerta> {
 
   let centinela: Centinela | null = null;
   if (emisor && config.avisos && opciones.sinCentinela !== true) {
+    const agente = agenteDeAvisos(contexto.base, contexto.reloj());
     centinela = iniciarCentinela({
       config,
       base: contexto.base,
       emisor,
       registro: contexto.registro,
+      sujeto: agente.sujeto,
     });
   }
 

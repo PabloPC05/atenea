@@ -242,7 +242,7 @@ test('revocar vale desde la petición siguiente', async () => {
   });
 });
 
-test('crear códigos y revocar pide sesión o «gestionar», no basta con leer', async () => {
+test('crear códigos de emparejamiento es solo del dueño con su sesión', async () => {
   await conLaPuerta(async ({ url, base }) => {
     const soloLectura = crearAgente(base, { permisos: ['leer'] });
     const sinPermiso = await pedir(`${url}/api/v1/dispositivos/parejas`, {
@@ -251,18 +251,35 @@ test('crear códigos y revocar pide sesión o «gestionar», no basta con leer',
       cabeceras: { authorization: `Bearer ${soloLectura.clave}` },
     });
     assert.equal(sinPermiso.estado, 403);
-    assert.equal(codigoDeError(sinPermiso.json()), 'sin_permiso');
+    assert.equal(codigoDeError(sinPermiso.json()), 'solo_el_dueno');
 
+    // Un agente con «gestionar» trabajaba con lo que hay, pero no se fabrica identidades nuevas: era una
+    // escalada de privilegios con su propia clave.
     const gestor = crearAgente(base, { permisos: ['gestionar'] });
-    const conPermiso = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+    const escalada = await pedir(`${url}/api/v1/dispositivos/parejas`, {
       metodo: 'POST',
-      json: { permisos: ['leer'] },
+      json: { permisos: ['leer', 'enviar', 'gestionar'], tipo: 'agente' },
       cabeceras: { authorization: `Bearer ${gestor.clave}` },
     });
-    assert.equal(conPermiso.estado, 201);
+    assert.equal(escalada.estado, 403);
+    assert.equal(codigoDeError(escalada.json()), 'solo_el_dueno');
+
+    // Lo que sí puede: mirar la lista de dispositivos.
+    const lista = await pedir(`${url}/api/v1/dispositivos`, {
+      cabeceras: { authorization: `Bearer ${gestor.clave}` },
+    });
+    assert.equal(lista.estado, 200);
 
     const sinNada = await pedir(`${url}/api/v1/dispositivos`, {});
     assert.equal(sinNada.estado, 401);
+
+    const { cookie } = await registrarDueno(url, base);
+    const delDueno = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+      metodo: 'POST',
+      json: { permisos: ['leer'] },
+      cabeceras: { cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(delDueno.estado, 201, delDueno.texto);
   });
 });
 
@@ -304,14 +321,28 @@ test('demasiados intentos de emparejamiento desde el mismo sitio se cortan', asy
   });
 });
 
-test('un agente con «gestionar» puede revocarse a sí mismo', async () => {
+test('revocar es solo del dueño: un agente con «gestionar» tampoco revoca, ni a sí mismo', async () => {
   await conLaPuerta(async ({ url, base }) => {
     const agente = crearAgente(base, { permisos: ['gestionar'] });
-    const revocado = await pedir(`${url}/api/v1/dispositivos/${agente.id}`, {
+    const intento = await pedir(`${url}/api/v1/dispositivos/${agente.id}`, {
       metodo: 'DELETE',
       cabeceras: { authorization: `Bearer ${agente.clave}` },
     });
-    assert.equal(revocado.estado, 204);
+    assert.equal(intento.estado, 403);
+    assert.equal(codigoDeError(intento.json()), 'solo_el_dueno');
+
+    const sigue = await pedir(`${url}/api/v1/dispositivos/quien`, {
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    assert.equal(sigue.estado, 200, 'la clave sigue valiendo: no se revocó nada');
+
+    // El dueño, desde la web, sí revoca.
+    const { cookie } = await registrarDueno(url, base);
+    const delDueno = await pedir(`${url}/api/v1/dispositivos/${agente.id}`, {
+      metodo: 'DELETE',
+      cabeceras: { cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(delDueno.estado, 204);
 
     const despues = await pedir(`${url}/api/v1/dispositivos/quien`, {
       cabeceras: { authorization: `Bearer ${agente.clave}` },

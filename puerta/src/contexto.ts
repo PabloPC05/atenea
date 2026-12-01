@@ -8,6 +8,10 @@ import { origenDeLlamada } from './http/cuerpo.js';
 import { ahora as ahoraDelReloj } from './util/tiempo.js';
 import { crearRegistro, type Registro } from './util/registro.js';
 import { Limitador } from './util/limitador.js';
+import { Aforo } from './util/aforo.js';
+
+/** Cuántos flujos de eventos puede tener abiertos un mismo sujeto a la vez. */
+const MAXIMO_FLUJOS_POR_SUJETO = 5;
 
 /** Lo que comparten todas las rutas: configuración, almacén, registro y límites de intentos. */
 export type Contexto = {
@@ -24,6 +28,12 @@ export type Contexto = {
   limitadorEmparejar: Limitador;
   /** Entradas con passkey: pocos intentos por IP. */
   limitadorInicio: Limitador;
+  /** Cuántas peticiones a la vez se reenvían a las apps (cada cuerpo, en memoria). */
+  aforoApp: Aforo;
+  /** Coge sitio para un flujo de eventos de ese sujeto; `false` si ya tiene demasiados abiertos. */
+  abrirFlujo(sujeto: string): boolean;
+  /** Suelta el sitio de un flujo de eventos. */
+  cerrarFlujo(sujeto: string): void;
   /** Flujos abiertos (los eventos), para cerrarlos al apagar. */
   flujos: Set<{ cerrar(): void }>;
   cerrar(): Promise<void>;
@@ -43,6 +53,7 @@ export function crearContexto(opciones: OpcionesContexto): Contexto {
   const propia = opciones.base === undefined;
   const base = opciones.base ?? abrirBaseDeDatos(rutaBaseDeDatos(config));
   const reloj = opciones.reloj ?? ahoraDelReloj;
+  const flujosPorSujeto = new Map<string, number>();
 
   const contexto: Contexto = {
     config,
@@ -53,6 +64,18 @@ export function crearContexto(opciones: OpcionesContexto): Contexto {
     origenDe: (req) => origenDeLlamada(req, config.confiarProxy),
     limitadorEmparejar: new Limitador({ maximo: 20, ventanaMs: 5 * 60_000 }),
     limitadorInicio: new Limitador({ maximo: 20, ventanaMs: 5 * 60_000 }),
+    aforoApp: new Aforo(config.peticionesSimultaneas),
+    abrirFlujo(sujeto: string): boolean {
+      const abiertos = flujosPorSujeto.get(sujeto) ?? 0;
+      if (abiertos >= MAXIMO_FLUJOS_POR_SUJETO) return false;
+      flujosPorSujeto.set(sujeto, abiertos + 1);
+      return true;
+    },
+    cerrarFlujo(sujeto: string): void {
+      const abiertos = flujosPorSujeto.get(sujeto) ?? 0;
+      if (abiertos <= 1) flujosPorSujeto.delete(sujeto);
+      else flujosPorSujeto.set(sujeto, abiertos - 1);
+    },
     flujos: new Set(),
     async cerrar() {
       for (const flujo of contexto.flujos) flujo.cerrar();

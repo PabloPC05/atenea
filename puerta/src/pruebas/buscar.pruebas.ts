@@ -224,3 +224,43 @@ test('sin apps configuradas, la búsqueda contesta vacía, no rompe', async () =
     await puerta.cerrar();
   }
 });
+
+test('la búsqueda reenvía «despues» y devuelve el «siguiente» de cada app (§5 y §7)', async () => {
+  const archivos = await levantarJuguete({
+    clave: CLAVE_ARCHIVOS,
+    nombre: 'archivos',
+    documentos: [
+      { ...DOCUMENTO, id: 'f_2m9xqa7k', titulo: 'Factura uno' },
+      { ...DOCUMENTO, id: 'f_9qa7k2m9', titulo: 'Factura dos' },
+      { ...DOCUMENTO, id: 'f_3k2m9qa7', titulo: 'Factura tres' },
+    ],
+  });
+  const puerta = await crearPuertaDePrueba({ apps: [appConfig('archivos', archivos.url, CLAVE_ARCHIVOS)] });
+  try {
+    const agente = crearAgente(puerta.base, { permisos: ['leer'] });
+    const respuesta = await pedir(`${puerta.url}/api/v1/buscar?q=factura&limite=1&despues=1`, {
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    assert.equal(respuesta.estado, 200);
+    assert.equal(archivos.peticiones.at(-1)?.ruta, '/buscar?q=factura&limite=1&despues=1');
+
+    const cuerpo = respuesta.json() as {
+      total: number;
+      resultados: Array<{ id: string }>;
+      siguiente?: Record<string, string>;
+    };
+    assert.equal(cuerpo.resultados.length, 1);
+    assert.equal(cuerpo.resultados[0]?.id, 'f_9qa7k2m9', 'la app devolvió la página que se le pidió');
+    assert.deepEqual(cuerpo.siguiente, { archivos: '2' }, 'el cursor de cada app se pasa tal cual');
+
+    // Sin más páginas, no hay «siguiente».
+    const ultima = await pedir(`${puerta.url}/api/v1/buscar?q=factura&limite=5&despues=2`, {
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    const final = ultima.json() as { siguiente?: Record<string, string> };
+    assert.equal(final.siguiente, undefined);
+  } finally {
+    await puerta.cerrar();
+    await archivos.cerrar();
+  }
+});

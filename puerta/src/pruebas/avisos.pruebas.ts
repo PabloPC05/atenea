@@ -350,3 +350,94 @@ test('el emisor habla HTTP/2 de verdad: se le puede poner un APNs de juguete', a
     await new Promise<void>((listo) => servidor.close(() => listo()));
   }
 });
+
+test('un token de APNs que ya es de otro dispositivo no se le quita: 409', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const primero = crearDispositivo(base, {
+      tipo: 'dispositivo',
+      nombre: 'iPhone uno',
+      permisos: 'leer',
+      ahoraMs: Date.now(),
+    });
+    const segundo = crearDispositivo(base, {
+      tipo: 'dispositivo',
+      nombre: 'iPhone dos',
+      permisos: 'leer',
+      ahoraMs: Date.now(),
+    });
+
+    const uno = await pedir(`${url}/api/v1/dispositivos/avisos`, {
+      metodo: 'POST',
+      json: { token: TOKEN_APNS },
+      cabeceras: { authorization: `Bearer ${primero.clave}` },
+    });
+    assert.equal(uno.estado, 201);
+
+    const dos = await pedir(`${url}/api/v1/dispositivos/avisos`, {
+      metodo: 'POST',
+      json: { token: TOKEN_APNS },
+      cabeceras: { authorization: `Bearer ${segundo.clave}` },
+    });
+    assert.equal(dos.estado, 409);
+    assert.equal(codigoDeError(dos.json()), 'token_de_otro_dispositivo');
+
+    // El primero sigue siendo el dueño del token: puede quitarlo.
+    const suyo = await pedir(`${url}/api/v1/dispositivos/avisos/${TOKEN_APNS}`, {
+      metodo: 'DELETE',
+      cabeceras: { authorization: `Bearer ${primero.clave}` },
+    });
+    assert.equal(suyo.estado, 204);
+
+    // Y su propio dispositivo puede repetirlo sin quejarse.
+    const otraVez = await pedir(`${url}/api/v1/dispositivos/avisos`, {
+      metodo: 'POST',
+      json: { token: TOKEN_APNS },
+      cabeceras: { authorization: `Bearer ${primero.clave}` },
+    });
+    assert.equal(otraVez.estado, 201);
+  });
+});
+
+test('el centinela se firma con un agente que existe de verdad, no con un sujeto inventado', async () => {
+  const correo = await levantarJuguete({ clave: CLAVE_CORREO, nombre: 'correo' });
+  const emisor = new EmisorDeJuguete();
+  const { pem } = claveP8();
+  const puerta = await crearPuertaDePrueba({
+    apps: [appConfig('correo', correo.url, CLAVE_CORREO)],
+    emisorAvisos: emisor,
+    sinCentinela: false,
+    config: { avisos: configAvisos(pem) },
+  });
+  try {
+    const limite = Date.now() + 3000;
+    while (Date.now() < limite && !correo.peticiones.some((peticion) => peticion.ruta.startsWith('/eventos'))) {
+      await esperar(20);
+    }
+    const escucha = correo.peticiones.find((peticion) => peticion.ruta.startsWith('/eventos'));
+    assert.ok(escucha, 'el centinela debería estar escuchando');
+
+    const sujeto = escucha.sujeto;
+    assert.match(sujeto, /^agente:/);
+    const id = sujeto.slice('agente:'.length);
+    const fila = puerta.base.consultarUno<{ id: string; nombre: string; permisos: string; tipo: string }>(
+      'SELECT id, nombre, permisos, tipo FROM dispositivos WHERE id = ?',
+      id,
+    );
+    assert.ok(fila, `el sujeto ${sujeto} debería estar en la tabla de dispositivos`);
+    assert.equal(fila?.tipo, 'agente');
+    assert.equal(fila?.nombre, 'Avisos de la puerta');
+    assert.equal(fila?.permisos, 'leer');
+    assert.equal(escucha.permisos, 'leer', 'y solo con permiso de lectura');
+
+    // La lista del dueño lo enseña, así que se puede revocar como cualquier otro.
+    const { cookie } = await (async () => {
+      const { registrarDueno } = await import('./ayuda.js');
+      return registrarDueno(puerta.url, puerta.base);
+    })();
+    const lista = await pedir(`${puerta.url}/api/v1/dispositivos`, { cabeceras: { cookie } });
+    assert.match(lista.texto, /Avisos de la puerta/);
+  } finally {
+    await puerta.cerrar();
+    await correo.cerrar();
+  }
+});

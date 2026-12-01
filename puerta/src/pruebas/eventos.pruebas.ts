@@ -261,3 +261,40 @@ test('una app caída no rompe el flujo: la otra sigue mandando', async () => {
     await archivos.cerrar();
   }
 });
+
+test('cada sujeto tiene un tope de flujos abiertos, y al cerrar uno se libera', async () => {
+  const correo = await levantarJuguete({ clave: CLAVE_CORREO, nombre: 'correo' });
+  const puerta = await crearPuertaDePrueba({ apps: [appConfig('correo', correo.url, CLAVE_CORREO)] });
+  const controles: AbortController[] = [];
+  const abrir = async (): Promise<Response> => {
+    const control = new AbortController();
+    controles.push(control);
+    return fetch(`${puerta.url}/api/v1/eventos`, {
+      headers: { authorization: `Bearer ${agente.clave}` },
+      signal: control.signal,
+    });
+  };
+  const agente = crearAgente(puerta.base, { permisos: ['leer'] });
+  try {
+    for (let abierto = 0; abierto < 5; abierto += 1) {
+      assert.equal((await abrir()).status, 200, `el flujo ${abierto + 1} debería abrirse`);
+    }
+
+    // El sexto no: cada flujo abre una conexión por app y se queda abierta.
+    const sexto = await pedir(`${puerta.url}/api/v1/eventos`, {
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    assert.equal(sexto.estado, 429);
+    assert.equal(codigoDeError(sexto.json()), 'demasiados_flujos');
+
+    // Se cierra uno y vuelve a haber sitio.
+    controles[0]?.abort();
+    await esperar(150);
+    const otro = await abrir();
+    assert.equal(otro.status, 200, 'al cerrar un flujo, el sujeto recupera su sitio');
+  } finally {
+    for (const control of controles) control.abort();
+    await puerta.cerrar();
+    await correo.cerrar();
+  }
+});

@@ -28,10 +28,22 @@ export type Busqueda = {
   resultados: ResultadoBusqueda[];
   /** Las apps que no pudieron aportar todo lo suyo. Si no hay ninguna, no se manda. */
   parciales?: Parcial[];
+  /**
+   * El cursor de la página siguiente de cada app, con su nombre delante (§5): cada app pagina a su manera y la
+   * puerta no inventa un cursor común. Solo salen las que dicen que hay más.
+   */
+  siguiente?: Record<string, string>;
 };
 
 type RespuestaDeApp =
-  | { bien: true; total: number; resultados: ResultadoBusqueda[]; parciales: Parcial[] }
+  | {
+      bien: true;
+      app: string;
+      total: number;
+      resultados: ResultadoBusqueda[];
+      parciales: Parcial[];
+      siguiente?: string;
+    }
   | { bien: false; parcial: Parcial };
 
 const CAMPOS = ['id', 'tipo', 'titulo', 'resumen', 'fecha', 'ruta_web'] as const;
@@ -89,11 +101,16 @@ async function preguntarAApp(
         detalle: `${crudos.length - buenos.length} resultado(s) sin los seis campos del contrato`,
       });
     }
+    const siguiente = typeof cuerpo['siguiente'] === 'string' && cuerpo['siguiente'].length > 0
+      ? cuerpo['siguiente']
+      : undefined;
     return {
       bien: true,
+      app: app.nombre,
       total: cuerpo['total'],
       resultados: buenos.map((resultado) => ({ app: app.nombre, ...resultado })),
       parciales,
+      ...(siguiente !== undefined ? { siguiente } : {}),
     };
   } catch (error) {
     const nombre = error instanceof Error ? error.name : '';
@@ -111,15 +128,17 @@ async function preguntarAApp(
 
 export async function buscarEnApps(
   config: Config,
-  entrada: { q: string; limite: number; llamante: { sujeto: string; permisos: string } },
+  entrada: { q: string; limite: number; despues?: string; llamante: { sujeto: string; permisos: string } },
 ): Promise<Busqueda> {
   const parametros = new URLSearchParams({ q: entrada.q, limite: String(entrada.limite) });
+  if (entrada.despues !== undefined && entrada.despues.length > 0) parametros.set('despues', entrada.despues);
   const respuestas = await Promise.all(
     config.apps.map((app) => preguntarAApp(app, parametros, entrada.llamante)),
   );
 
   const resultados: ResultadoBusqueda[] = [];
   const parciales: Parcial[] = [];
+  const siguiente: Record<string, string> = {};
   let total = 0;
   for (const respuesta of respuestas) {
     if (!respuesta.bien) {
@@ -129,9 +148,11 @@ export async function buscarEnApps(
     total += respuesta.total;
     resultados.push(...respuesta.resultados);
     parciales.push(...respuesta.parciales);
+    if (respuesta.siguiente !== undefined) siguiente[respuesta.app] = respuesta.siguiente;
   }
 
   const busqueda: Busqueda = { total, resultados };
   if (parciales.length > 0) busqueda.parciales = parciales;
+  if (Object.keys(siguiente).length > 0) busqueda.siguiente = siguiente;
   return busqueda;
 }

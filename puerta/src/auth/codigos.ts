@@ -83,6 +83,25 @@ export function buscarCodigo(
   return fila;
 }
 
+/**
+ * Quema los códigos vivos de un tipo. Se usa al arrancar: como mucho hay un código de arranque válido a la
+ * vez, en vez de acumular uno por arranque mientras no haya passkey.
+ */
+export function invalidarCodigos(base: BaseDeDatos, tipo: TipoCodigo, ahoraMs: number): number {
+  const vivos = base.consultarUno<{ total: number }>(
+    'SELECT COUNT(*) AS total FROM codigos WHERE tipo = ? AND usado_en IS NULL AND caduca_en > ?',
+    tipo,
+    ahoraMs,
+  );
+  base.ejecutar(
+    'UPDATE codigos SET usado_en = ? WHERE tipo = ? AND usado_en IS NULL AND caduca_en > ?',
+    ahoraMs,
+    tipo,
+    ahoraMs,
+  );
+  return vivos?.total ?? 0;
+}
+
 /** Marca un código como usado. Se llama solo cuando el registro de la passkey ya salió bien. */
 export function consumirCodigo(base: BaseDeDatos, id: string, ahoraMs: number): void {
   base.ejecutar('UPDATE codigos SET usado_en = ? WHERE id = ? AND usado_en IS NULL', ahoraMs, id);

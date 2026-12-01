@@ -111,6 +111,29 @@ export function buscarDispositivo(base: BaseDeDatos, id: string): FilaDispositiv
   return base.consultarUno<FilaDispositivo>('SELECT * FROM dispositivos WHERE id = ?', id);
 }
 
+/**
+ * El nombre del agente con el que la puerta escucha los eventos para los avisos. Es una fila de verdad, para
+ * que las apps vean un sujeto que existe y el dueño lo pueda revocar como a cualquier otro.
+ */
+export const NOMBRE_AGENTE_AVISOS = 'Avisos de la puerta';
+
+/** El agente de los avisos: se crea la primera vez y luego se reutiliza (y si se revocó, se vuelve a crear). */
+export function agenteDeAvisos(base: BaseDeDatos, ahoraMs: number): { id: string; sujeto: string } {
+  const fila = base.consultarUno<FilaDispositivo>(
+    'SELECT * FROM dispositivos WHERE tipo = ? AND nombre = ? AND revocado_en IS NULL ORDER BY creado_en LIMIT 1',
+    'agente',
+    NOMBRE_AGENTE_AVISOS,
+  );
+  if (fila) return { id: fila.id, sujeto: sujetoDe(fila) };
+  const creado = crearDispositivo(base, {
+    tipo: 'agente',
+    nombre: NOMBRE_AGENTE_AVISOS,
+    permisos: 'leer',
+    ahoraMs,
+  });
+  return { id: creado.dispositivo.id, sujeto: creado.sujeto };
+}
+
 /** Revoca un dispositivo. Vale desde la petición siguiente, porque cada petición vuelve a mirar la fecha. */
 export function revocarDispositivo(base: BaseDeDatos, id: string, ahoraMs: number): boolean {
   const fila = buscarDispositivo(base, id);

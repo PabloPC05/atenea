@@ -1,4 +1,5 @@
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
+import { isIP } from 'node:net';
 
 import { ErrorHttp, demasiadoGrande, peticionInvalida } from './errores.js';
 
@@ -60,7 +61,7 @@ export function cabecera(cabeceras: IncomingHttpHeaders, nombre: string): string
   return valor;
 }
 
-/** Una cookie del `Cookie`, o `undefined` si no está. */
+/** Una cookie del `Cookie`, o `undefined` si no está. Una cookie que no se puede decodificar no vale. */
 export function leerCookie(cabeceras: IncomingHttpHeaders, nombre: string): string | undefined {
   const crudo = cabecera(cabeceras, 'cookie');
   if (!crudo) return undefined;
@@ -68,16 +69,80 @@ export function leerCookie(cabeceras: IncomingHttpHeaders, nombre: string): stri
     const igual = trozo.indexOf('=');
     if (igual === -1) continue;
     if (trozo.slice(0, igual).trim() !== nombre) continue;
-    return decodeURIComponent(trozo.slice(igual + 1).trim());
+    const valor = trozo.slice(igual + 1).trim();
+    try {
+      return decodeURIComponent(valor);
+    } catch {
+      // `%`, `%zz` o una secuencia truncada: es una cookie inventada, no un fallo de la puerta.
+      return undefined;
+    }
   }
   return undefined;
 }
 
-/** De dónde viene la petición, para los límites de intentos. */
-export function origenDeLlamada(req: IncomingMessage, confiarProxy: boolean): string {
-  if (confiarProxy) {
-    const reenviado = cabecera(req.headers, 'x-forwarded-for');
-    if (reenviado) return reenviado.split(',')[0]?.trim() ?? 'desconocido';
+/**
+ * Deja una dirección como se compara: sin corchetes, sin puerto y sin zona.
+ *
+ * `[2001:db8::1]:443` → `2001:db8::1`; `1.2.3.4:5678` → `1.2.3.4`; `fe80::1%eth0` → `fe80::1`.
+ */
+function normalizarDireccion(valor: string): string {
+  let limpio = valor.trim();
+  if (limpio.startsWith('[')) {
+    const cierre = limpio.indexOf(']');
+    if (cierre !== -1) limpio = limpio.slice(1, cierre);
+  } else {
+    const zona = limpio.indexOf('%');
+    if (zona !== -1) limpio = limpio.slice(0, zona);
+    // Un puerto solo puede ir detrás de una IPv4; las IPv6 sin corchetes no llevan puerto aquí.
+    const dosPuntos = limpio.split(':').length - 1;
+    if (dosPuntos === 1) {
+      const corte = limpio.indexOf(':');
+      if (/^\d+$/.test(limpio.slice(corte + 1))) limpio = limpio.slice(0, corte);
+    }
   }
-  return req.socket.remoteAddress ?? 'desconocido';
+  const zona = limpio.indexOf('%');
+  if (zona !== -1) limpio = limpio.slice(0, zona);
+  return limpio.toLowerCase();
+}
+
+/** ¿La dirección es de casa? Loopback o red privada: ahí vive el proxy de la instalación. */
+export function esDireccionDeCasa(direccion: string): boolean {
+  const familia = isIP(direccion);
+  if (familia === 6) {
+    return (
+      direccion === '::1' ||
+      direccion.startsWith('fc') ||
+      direccion.startsWith('fd') ||
+      direccion.startsWith('fe80')
+    );
+  }
+  if (familia !== 4) return false;
+  const [a, b] = direccion.split('.').map((parte) => Number.parseInt(parte, 10));
+  if (a === 127 || a === 10) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
+  if (a === 169 && b === 254) return true;
+  return false;
+}
+
+/**
+ * De dónde viene la petición, para los límites de intentos.
+ *
+ * `X-Forwarded-For` es una lista a la que cada proxy añade a la derecha, así que el salto bueno es el
+ * **último**: el que añadió el proxy de casa. Los de la izquierda los pone el cliente y no valen para nada.
+ * Además solo se cree la cabecera si quien llama es de casa (loopback o red privada): si la puerta está
+ * expuesta directamente, la IP es la de la conexión.
+ */
+export function origenDeLlamada(req: IncomingMessage, confiarProxy: boolean): string {
+  const directa = normalizarDireccion(req.socket.remoteAddress ?? '');
+  if (!confiarProxy || !esDireccionDeCasa(directa)) return directa.length > 0 ? directa : 'desconocido';
+  const reenviada = cabecera(req.headers, 'x-forwarded-for');
+  if (!reenviada) return directa;
+  const saltos = reenviada
+    .split(',')
+    .map((salto) => normalizarDireccion(salto))
+    .filter((salto) => salto.length > 0);
+  const ultimo = saltos[saltos.length - 1];
+  if (!ultimo || isIP(ultimo) === 0) return directa.length > 0 ? directa : 'desconocido';
+  return ultimo;
 }

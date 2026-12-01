@@ -59,6 +59,7 @@ export function configDePrueba(apps: AppConfig[], extra: Partial<Config> = {}): 
     recuperacionMinutos: 15,
     plazoAppMs: 2000,
     tamanoMaximo: 1024 * 1024,
+    peticionesSimultaneas: 64,
     confiarProxy: false,
     apps,
     avisos: null,

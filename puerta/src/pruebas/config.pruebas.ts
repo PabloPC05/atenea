@@ -282,6 +282,52 @@ test('un número fuera de rango se rechaza con el campo en el mensaje', () => {
   });
 });
 
+test('un null de un JSON generado no se traga el plazo ni el tamaño de cuerpo (módulo de NixOS)', () => {
+  conCarpeta((carpeta, escribir) => {
+    const clave = escribirClave(carpeta, 'correo', CLAVE);
+    // Así escribe sus valores por defecto el módulo de NixOS: las claves siempre están, y valen null.
+    const archivo = escribir('puerta.json', {
+      origen: 'https://atenea.ejemplo.com',
+      datos: carpeta,
+      plazoAppMs: null,
+      tamanoMaximo: null,
+      apps: [
+        {
+          nombre: 'correo',
+          url: 'http://127.0.0.1:8791',
+          claveArchivo: clave,
+          plazoMs: null,
+          tamanoMaximo: null,
+        },
+      ],
+    });
+
+    const config = cargarConfig({ ATENEA_CONFIG: archivo });
+    assert.equal(config.plazoAppMs, 2000, 'un null no puede quedarse en 0 ms de plazo');
+    assert.equal(config.tamanoMaximo, 25 * 1024 * 1024);
+    assert.equal(config.apps[0]?.plazoMs, 2000);
+    assert.equal(config.apps[0]?.tamanoMaximo, 25 * 1024 * 1024);
+
+    // Y si la app sí dice un número, manda el suyo.
+    const conNumero = escribir('puerta.json', {
+      origen: 'https://atenea.ejemplo.com',
+      datos: carpeta,
+      apps: [
+        {
+          nombre: 'correo',
+          url: 'http://127.0.0.1:8791',
+          claveArchivo: clave,
+          plazoMs: 500,
+          tamanoMaximo: 2048,
+        },
+      ],
+    });
+    const otra = cargarConfig({ ATENEA_CONFIG: conNumero });
+    assert.equal(otra.apps[0]?.plazoMs, 500);
+    assert.equal(otra.apps[0]?.tamanoMaximo, 2048);
+  });
+});
+
 test('el archivo de configuración tiene que ser JSON', () => {
   conCarpeta((carpeta) => {
     const ruta = join(carpeta, 'roto.json');

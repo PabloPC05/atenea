@@ -91,8 +91,11 @@ export function enlaceDeEmparejamiento(origen: string, codigoPlano: string): str
 }
 
 /**
- * Canjea un código por una clave. El código es de un solo uso y se quema a los pocos intentos fallidos, para
- * que no se pueda probar a ciegas.
+ * Canjea un código por una clave. El código es de un solo uso y caduca en cinco minutos.
+ *
+ * Lo que frena el probar a ciegas no es quemar el código (un código que no existe no se puede quemar: no hay
+ * fila que apuntar), sino el límite de intentos por origen de `/api/v1/dispositivos/emparejar` y el tamaño del
+ * espacio —32⁸ ≈ 1,1·10¹² combinaciones, cinco minutos de vida—.
  */
 export function emparejar(
   base: BaseDeDatos,

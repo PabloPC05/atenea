@@ -26,8 +26,10 @@ import { guardarTokenAvisos, revocarTokenAvisos, tokenValido, type EntornoAvisos
 /**
  * La API de dispositivos y agentes (contrato §4.2 y §4.3), en `/api/v1/dispositivos/*`.
  *
- * Para crear un código de emparejamiento o revocar hace falta la sesión del dueño o una clave con
- * `gestionar`. Para canjear el código no hace falta nada: el código es la credencial.
+ * **Crear identidades y revocarlas es cosa del dueño, con la sesión abierta en la web**: un agente con
+ * `gestionar` puede trabajar con lo que hay, pero no fabricarse claves nuevas (sería una escalada de
+ * privilegios con su propia clave) ni revocar a otros. Para canjear el código no hace falta nada: el código
+ * es la credencial.
  */
 
 const LIMITE = 64 * 1024;
@@ -40,6 +42,22 @@ function esGestion(llamante: Llamante): boolean {
 function exigirGestion(llamante: Llamante | undefined, mensaje: string): Llamante {
   if (!llamante) throw sinSesion(mensaje);
   if (!esGestion(llamante)) throw sinPermiso('gestionar');
+  return llamante;
+}
+
+/**
+ * Solo el dueño, con la sesión abierta en la web (contrato §4.2, paso 1): emitir credenciales no es «todo lo
+ * que cambia», es crear identidades nuevas.
+ */
+function exigirSesionDelDueno(llamante: Llamante | undefined, mensaje: string): Llamante {
+  if (!llamante) throw sinSesion(mensaje);
+  if (llamante.tipo !== 'sesion') {
+    throw new ErrorHttp(
+      403,
+      'solo_el_dueno',
+      'Esto lo hace el dueño desde la web de la puerta, con su sesión abierta: una clave de agente no crea ni revoca identidades.',
+    );
+  }
   return llamante;
 }
 
@@ -83,9 +101,9 @@ export async function manejarDispositivos(
 
   if (ruta === '/api/v1/dispositivos/parejas') {
     if (metodo !== 'POST') throw metodoNoPermitido('Para crear un código de emparejamiento, un POST.');
-    const llamante = exigirGestion(
+    const llamante = exigirSesionDelDueno(
       resolverLlamante(ctx.base, req, ahoraMs),
-      'Para crear un código de emparejamiento hace falta la sesión del dueño.',
+      'Para crear un código de emparejamiento hace falta la sesión del dueño en la web.',
     );
     exigirMismoSitio(req, llamante);
     const cuerpo = await leerJson(req, LIMITE);
@@ -180,7 +198,14 @@ export async function manejarDispositivos(
       entornoCrudo === 'desarrollo' ? 'desarrollo' : entornoCrudo === undefined || entornoCrudo === 'produccion' ? 'produccion' : (() => {
         throw peticionInvalida('El entorno solo puede ser «produccion» o «desarrollo».', 'entorno_invalido');
       })();
-    guardarTokenAvisos(ctx.base, { token, dispositivoId: llamante.id, entorno, ahoraMs });
+    const resultado = guardarTokenAvisos(ctx.base, { token, dispositivoId: llamante.id, entorno, ahoraMs });
+    if (resultado === 'ajeno') {
+      throw new ErrorHttp(
+        409,
+        'token_de_otro_dispositivo',
+        'Ese token de APNs ya está apuntado en otro dispositivo: si el aparato es tuyo, quítalo primero desde él.',
+      );
+    }
     responderJson(res, 201, { token });
     return true;
   }
@@ -213,9 +238,9 @@ export async function manejarDispositivos(
       return true;
     }
     if (metodo === 'DELETE') {
-      const llamante = exigirGestion(
+      const llamante = exigirSesionDelDueno(
         resolverLlamante(ctx.base, req, ahoraMs),
-        'Para revocar hace falta la sesión del dueño o «gestionar».',
+        'Para revocar un dispositivo hace falta la sesión del dueño en la web.',
       );
       exigirMismoSitio(req, llamante);
       const id = decodeURIComponent(dispositivo[1] ?? '');

@@ -20,6 +20,8 @@ export type OpcionesCentinela = {
   base: BaseDeDatos;
   emisor: EmisorAvisos;
   registro: Registro;
+  /** El sujeto con el que la puerta se firma a sí misma; es una fila de verdad de la tabla de agentes. */
+  sujeto: string;
   signal?: AbortSignal;
 };
 
@@ -60,8 +62,8 @@ export function iniciarCentinela(opciones: OpcionesCentinela): Centinela {
 
   const espera = seguirEventosDeApps({
     config: opciones.config,
-    // La puerta se firma a sí misma como un agente de solo lectura: no es el dueño ni un dispositivo.
-    sujeto: 'agente:puerta',
+    // Un agente de solo lectura de verdad: tiene su fila, así que la app puede comprobarlo y el dueño revocarlo.
+    sujeto: opciones.sujeto,
     permisos: 'leer',
     signal: control.signal,
     alEvento: (evento) => {

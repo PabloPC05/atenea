@@ -6,7 +6,7 @@ import type { Contexto } from '../contexto.js';
 import { resolverLlamante } from '../auth/llamante.js';
 import { buscarEnApps, limiteValido } from '../agregacion/buscar.js';
 import { servirEventos } from '../agregacion/eventos.js';
-import { metodoNoPermitido, sinPermiso, sinSesion } from '../http/errores.js';
+import { ErrorHttp, metodoNoPermitido, sinPermiso, sinSesion } from '../http/errores.js';
 import { responderJson } from '../http/respuesta.js';
 
 /**
@@ -36,9 +36,11 @@ export async function manejarApi(
     if (!llamante) throw sinSesion('La búsqueda pide sesión o una clave con «leer».');
     if (!tienePermiso(llamante.permisos, 'leer')) throw sinPermiso('leer');
 
+    const despues = url.searchParams.get('despues');
     const resultado = await buscarEnApps(ctx.config, {
       q: url.searchParams.get('q') ?? '',
       limite: limiteValido(url.searchParams.get('limite')),
+      ...(despues !== null && despues.length > 0 ? { despues } : {}),
       llamante: { sujeto: llamante.sujeto, permisos: llamante.permisos },
     });
     responderJson(res, 200, resultado);
@@ -51,6 +53,14 @@ export async function manejarApi(
     if (!llamante) throw sinSesion('Los eventos piden sesión o una clave con «leer».');
     if (!tienePermiso(llamante.permisos, 'leer')) throw sinPermiso('leer');
 
+    // Un tope por sujeto: cada flujo abre una conexión por app y se queda abierta.
+    if (!ctx.abrirFlujo(llamante.sujeto)) {
+      throw new ErrorHttp(
+        429,
+        'demasiados_flujos',
+        'Ya tienes demasiados flujos de eventos abiertos: cierra alguno antes de abrir otro.',
+      );
+    }
     const flujo = servirEventos({
       config: ctx.config,
       req,
@@ -60,7 +70,10 @@ export async function manejarApi(
       ...(opciones.latidoEventosMs !== undefined ? { latidoMs: opciones.latidoEventosMs } : {}),
     });
     ctx.flujos.add(flujo);
-    res.on('close', () => ctx.flujos.delete(flujo));
+    res.on('close', () => {
+      ctx.flujos.delete(flujo);
+      ctx.cerrarFlujo(llamante.sujeto);
+    });
     return true;
   }
 
