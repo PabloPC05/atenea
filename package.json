@@ -1,0 +1,25 @@
+{
+  "name": "atenea",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Atenea: la puerta, el contrato común y la instalación de la suite.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "workspaces": [
+    "paquetes/contrato",
+    "puerta"
+  ],
+  "scripts": {
+    "build": "npm run build -w @atenea/contrato && npm run build -w @atenea/puerta",
+    "tipos": "npm run tipos -w @atenea/contrato && npm run tipos -w @atenea/puerta",
+    "test": "npm run build && node --test paquetes/contrato/dist/pruebas/*.pruebas.js puerta/dist/pruebas/*.pruebas.js",
+    "limpiar": "rm -rf paquetes/contrato/dist puerta/dist"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3"
+  }
+}

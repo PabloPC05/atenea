@@ -1,0 +1,65 @@
+# `@atenea/contrato`
+
+Las utilidades del contrato de Atenea que comparten la puerta y las apps, y la batería de conformidad con la
+que cualquiera puede comprobar que su app cumple lo que se puede ver desde fuera.
+
+Sin dependencias. Node 22 o posterior.
+
+## Qué trae
+
+- **La firma** de la puerta hacia las apps (§4.4): `firmarPeticion`, `verificarFirma`, `cabecerasFirmadas`,
+  `peticionDesdeCabeceras`, `huellaCuerpo` y los permisos (`permisosCanonicos`, `tienePermiso`).
+- **Los IDs** del §6: `generarIdDocumento` (`f_` + 8), `generarIdCorreo` (`c_` + 12, del `Message-ID`
+  normalizado o, si no lo hay, de cuenta + fecha + remitente), `normalizarMessageId`, `esIdDocumento`,
+  `esIdCorreo` y `esId`.
+- **Las citas** del §6: `citarDocumento`, `citarCorreo`, `citarNota`.
+- **Los eventos** del §8: `formatearEvento`, `formatearLatido`, `leerEventos` y `leerEventosDeRespuesta`.
+- **La clave** compartida, leída de su archivo: `leerClaveDeArchivo`.
+
+```ts
+import { peticionDesdeCabeceras, verificarFirma, leerClaveDeArchivo, tienePermiso } from '@atenea/contrato';
+
+const clave = leerClaveDeArchivo('/run/credenciales/correo.clave');
+
+// En la app, en cada petición:
+const peticion = peticionDesdeCabeceras(req.method, req.url, req.headers, cuerpo);
+const resultado = verificarFirma(peticion, clave);
+if (!resultado.ok) return responder(401, { error: { codigo: resultado.codigo, mensaje: resultado.mensaje } });
+if (!tienePermiso(peticion.permisos, 'gestionar')) return responder(403, …);
+```
+
+La cadena que se firma es `<método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>`,
+y la ruta es **la que recibe la app**, con el prefijo de la puerta ya quitado.
+
+## El servidor de juguete
+
+Una app que cumple el contrato, para que las apps de verdad (y las de Apple) tengan contra qué probarse:
+
+```sh
+atenea-juguete --clave archivos.clave --puerto 8792 --nombre archivos
+```
+
+Tiene `/salud`, `/buscar`, `/resolver/<id>`, `/usos/<id>`, `/eventos` (SSE con `Last-Event-ID`), `/enviar`
+(permiso `enviar`), `/subir` (permiso `gestionar`) y un enlace compartido de ejemplo en `/compartido/<token>`.
+Comprueba la firma de verdad y contesta 401 si no vale.
+
+## La batería de conformidad
+
+```sh
+atenea-conformidad --url http://127.0.0.1:8792 --clave archivos.clave --app archivos
+```
+
+Comprueba, contra cualquier app: que está viva, que rechaza una petición sin firma, con otra clave, con más de
+30 s o con el cuerpo cambiado; que la búsqueda tiene la forma del contrato y pide `leer`; que los IDs son del
+contrato; que `/resolver` resuelve y que un ID inventado no da un 500; y que `/eventos` publica Server-Sent
+Events aceptando `Last-Event-ID`. Lo que una app no tiene (por ejemplo, `/enviar`) sale como *omitida*, no
+como fallo. Sale con código 1 si algo va mal, para poder usarla en un CI.
+
+## Las dos decisiones que conviene saber
+
+- **El alfabeto de los IDs** es base32 de Crockford en minúscula (`0123456789abcdefghjkmnpqrstvwxyz`). El
+  contrato dice «base32 en minúscula» y sus ejemplos llevan `0` y `1`; la RFC 4648 no los tiene, así que se elige
+  el alfabeto que encaja con los ejemplos y no confunde letras con números.
+- **La firma cubre la ruta que ve la app**, no la pública. El motivo: la app tiene que poder comprobarla con lo
+  que tiene delante. Si una app necesita saber por dónde entró, la puerta manda `X-Atenea-Ruta-Publica`, que es
+  informativa y no autoriza nada.

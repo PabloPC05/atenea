@@ -1,0 +1,38 @@
+{
+  "name": "@atenea/contrato",
+  "version": "0.1.0",
+  "description": "Utilidades del contrato de Atenea para Node: la firma de la puerta, los IDs y las citas.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./servidor-juguete": {
+      "types": "./dist/servidor-juguete.d.ts",
+      "default": "./dist/servidor-juguete.js"
+    },
+    "./conformidad": {
+      "types": "./dist/conformidad.d.ts",
+      "default": "./dist/conformidad.js"
+    }
+  },
+  "bin": {
+    "atenea-conformidad": "./dist/conformidad-cli.js",
+    "atenea-juguete": "./dist/juguete-cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "tipos": "tsc -p tsconfig.json --noEmit"
+  }
+}
