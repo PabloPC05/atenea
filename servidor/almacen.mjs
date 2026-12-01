@@ -811,6 +811,26 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     };
 
     /**
+     * La fila más reciente entre unos `c_` (los del aviso de correo nuevo). Va por trozos porque el sincronizador puede traer
+     * miles de una vez (la primera pasada de una cuenta) y una sola sentencia con miles de parámetros no es cosa. Devuelve `null`
+     * si no hay ninguna.
+     */
+    const masRecienteDe = (ids = []) => {
+        let mejor = null;
+        const lista = [...new Set((ids ?? []).map(String).filter(Boolean))];
+        for (let i = 0; i < lista.length; i += 400) {
+            const trozo = lista.slice(i, i + 400);
+            const f = sql(
+                `SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE id_c IN (${trozo.map(() => "?").join(", ")})
+                 ORDER BY fecha DESC, id DESC LIMIT 1`
+            ).get(...trozo);
+            if (!f) continue;
+            if (!mejor || f.fecha > mejor.fecha || (f.fecha === mejor.fecha && String(f.id) > String(mejor.id))) mejor = f;
+        }
+        return mejor ? leerMensaje(mejor) : null;
+    };
+
+    /**
      * Los mensajes con el cuerpo bajado pendiente (los del sincronizador), los más nuevos primero. `tope` en bytes: se saltan los
      * que ocupan más (esos se bajan al abrirlos).
      */
@@ -1300,7 +1320,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         db, ruta, hayFts: fts,
         cuentas, guardarCuenta, borrarCuenta,
         carpetas, guardarCarpeta, borrarCarpeta, rutaDeUso,
-        guardarMensaje, mensaje, mensajePorC, internoDe, copiasDe, idCsRepetidos, actualizarMensaje, borrarMensaje, hilo, enHilo, listar, listarPagina, contar,
+        guardarMensaje, mensaje, mensajePorC, internoDe, copiasDe, idCsRepetidos, actualizarMensaje, borrarMensaje, hilo, enHilo, listar, listarPagina, contar, masRecienteDe,
         sinCuerpo, idsDeCarpeta, porRutaUid,
         guardarContenido, leerContenido, dirAdjuntos,
         reglas, guardarRegla, borrarRegla,

@@ -480,6 +480,10 @@ export function crearMotor({
             texto: String(f2.cuerpo_texto ?? "").slice(0, 60_000),
             adjuntos: (f2.adjuntos ?? []).filter(x => !x.enLinea).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano })),
             carpetas: f2.carpetas,
+            // Como en la lista (`filaParaAgente`): la vista de lectura de la app y de la web necesita saber si el correo está
+            // destacado para ofrecer «Destacar» o «Quitar de destacados». Sin esto, siempre lo veía como no destacado (integración
+            // con la app de Apple, encargo de integración, punto 5).
+            destacado: Boolean(f2.destacado),
             mensajes_en_hilo: almacen.enHilo(f2.hilo),
             cita: citaDe({ id: f2.id_c ?? f2.id, fecha: f2.fecha, asunto: f2.asunto })
         };

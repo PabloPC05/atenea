@@ -40,7 +40,7 @@ const CUENTA = {
 
 /** Un mensaje de juguete (RFC 822) con lo que haga falta; sin `Message-ID` si no se lo dan. */
 const mensaje = ({ de = "Luis <luis@ejemplo.com>", asunto = "Un correo", fecha = "Mon, 02 Nov 2026 10:00:00 +0100", id = null, texto = "Hola." } = {}) =>
-    `${de}\r\nTo: Ana <ana@ejemplo.com>\r\nSubject: ${asunto}\r\nDate: ${fecha}\r\n${id ? `Message-ID: ${id}\r\n` : ""}Content-Type: text/plain; charset=utf-8\r\n\r\n${texto}\r\n`;
+    `From: ${de}\r\nTo: Ana <ana@ejemplo.com>\r\nSubject: ${asunto}\r\nDate: ${fecha}\r\n${id ? `Message-ID: ${id}\r\n` : ""}Content-Type: text/plain; charset=utf-8\r\n\r\n${texto}\r\n`;
 
 /**
  * Un almacén con su cuenta de IMAP, un juguete de IMAP y otro de SMTP, el motor y una API de juguete. Los juguetes se pueden

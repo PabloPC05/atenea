@@ -93,7 +93,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `cuentas` | `leer` | — | la lista de cuentas |
 | `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos }` con `con_total` |
 | `correos` | `leer` | — | `{ correos, siguiente }` |
-| `leer` | `leer`¹ | `id` (o `ids`) | el correo, o una lista con el error de cada uno (hasta 20) |
+| `leer` | `leer`¹ | `id` (o `ids`) | el correo entero, o una lista con el error de cada uno (hasta 20); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados») |
 | `hilo` | `leer` | `id` | `[ { id, id_c, fecha, de, para, asunto, texto } ]` |
 | `adjunto` | `leer` | `id`, `indice` | `{ nombre, tipo, tamano, contenido (base64) }` |
 | `guardar_adjunto` | `gestionar` | `id`, `indice` | `{ guardado, ruta, tamano }` |
@@ -228,12 +228,15 @@ JSON `{ fecha, id }`) y no se interpreta: se manda tal cual vino en `siguiente`.
 
 ```
 id: 12
-data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":{"ids":["c_3hq8z0v2k1ma"],"cuantos":1,"avisar":true}}
+data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":{"ids":["c_3hq8z0v2k1ma"],"cuantos":1,"avisar":true,"aviso":{"titulo":"Luis","cuerpo":"Factura de la luz"}}}
 ```
 
 - `Last-Event-ID` (o `?desde=`) pide los que ya pasaron: no se pierde nada al reconectar, y no se repite lo que ya llegó (cada
   evento va una sola vez).
-- `correo_nuevo` lleva `datos.avisar: true`: es el que la puerta convierte en aviso al iPhone.
+- `correo_nuevo` lleva `datos.avisar: true` (se queda por compatibilidad) y `datos.aviso: { titulo, cuerpo }`, que es lo que la
+  puerta necesita para interrumpir: su centinela solo manda el aviso al iPhone cuando los `datos` de un evento traen `aviso` con un
+  `titulo`. Un correo nuevo: el título es el remitente y el cuerpo, el asunto (o el extracto si no tiene asunto). Varios: el título
+  es «N correos nuevos» y el cuerpo, el asunto del más reciente.
 - Hay un cupo de flujos abiertos aparte del de peticiones: si se llena, `503 demasiados_flujos`.
 - Un latido cada 25 s para que no se caiga la conexión. El latido **no** revalida la firma: el flujo vive hasta que la puerta
   cierra la conexión (es la única que sabe si un dispositivo o una sesión siguen valiendo).
@@ -265,7 +268,7 @@ esa lista), esto es lo que **no** es igual:
 | `cuentas` | acción que lista | el listado sigue (`GET /cuentas`, `POST /acciones/cuentas`); `POST /cuentas` es el alta |
 | Prefijo | `/api/v1/correo/…` | el mismo, y también `/api/v1/…` y `/…` (la puerta quita lo que quiera) |
 | Socket de la caja y claves TCP | sí | fuera: la puerta es la única que habla con las apps |
-| Evento de correo nuevo | `nuevo` | `correo_nuevo`, con ids `c_` y `datos.avisar: true` |
+| Evento de correo nuevo | `nuevo` | `correo_nuevo`, con ids `c_`, `datos.avisar: true` y `datos.aviso: { titulo, cuerpo }` |
 | `buscar` | solo la copia | la copia, y `buscar --servidor` fuerza una pasada (salvo en solo lectura) |
 | Modo solo lectura | sí | sí, y cubre también las carpetas y `buscar --servidor`; la cola no corre |
 | Cuota de Gmail | cupo y espera | igual, y un 403 en los metadatos **para la cuenta** (no se apunta el `historyId`); la lista de pendientes se ve en `/salud` |
