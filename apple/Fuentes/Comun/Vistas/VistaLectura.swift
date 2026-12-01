@@ -181,9 +181,10 @@ public struct VistaLectura: View {
             Spacer()
 
             Button {
-                Task { await estado.marcar([mensaje.id], destacado: !mensaje.carpetas.contains("STARRED")) }
+                Task { await estado.marcar([mensaje.id], destacado: !mensaje.destacado) }
             } label: {
-                Label("Destacar", systemImage: "star")
+                // `destacado` es lo que da la API; antes se miraba una carpeta `STARRED` de IMAP que la lista no usa.
+                Label(mensaje.destacado ? "Quitar de destacados" : "Destacar", systemImage: mensaje.destacado ? "star.fill" : "star")
             }
 
             Button {

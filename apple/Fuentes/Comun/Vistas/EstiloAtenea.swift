@@ -207,23 +207,6 @@ public struct FilaDeMensaje: View {
     }
 }
 
-/// Una sección con su título, para la barra lateral.
-public struct SeccionDeBuzones: View {
-    public var titulo: String
-    public var contenido: AnyView
-
-    public init(titulo: String, contenido: AnyView) {
-        self.titulo = titulo
-        self.contenido = contenido
-    }
-
-    public var body: some View {
-        Section(titulo) {
-            contenido
-        }
-    }
-}
-
 /// Un hueco vacío con una frase: el correo no es una lista de números, pero a veces está vacío.
 public struct VistaVacia: View {
     public var simbolo: String

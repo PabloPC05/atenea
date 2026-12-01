@@ -217,6 +217,8 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
     public var adjuntos: [Adjunto]
     public var carpetas: [String]
     public var mensajesEnHilo: Int
+    /// Si está destacado, como lo dice la API (`destacado`); no se deduce de las carpetas de IMAP.
+    public var destacado: Bool
 
     public init(
         id: String,
@@ -229,7 +231,8 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         texto: String = "",
         adjuntos: [Adjunto] = [],
         carpetas: [String] = [],
-        mensajesEnHilo: Int = 1
+        mensajesEnHilo: Int = 1,
+        destacado: Bool = false
     ) {
         self.id = id
         self.cuenta = cuenta
@@ -242,6 +245,7 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         self.adjuntos = adjuntos
         self.carpetas = carpetas
         self.mensajesEnHilo = mensajesEnHilo
+        self.destacado = destacado
     }
 
     public var remitente: String {
@@ -253,7 +257,7 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, cuenta, fecha, de, para, cc, asunto, texto, adjuntos, carpetas
+        case id, cuenta, fecha, de, para, cc, asunto, texto, adjuntos, carpetas, destacado
         case mensajesEnHilo = "mensajes_en_hilo"
     }
 
@@ -270,6 +274,7 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         adjuntos = try contenedor.decodeIfPresent([Adjunto].self, forKey: .adjuntos) ?? []
         carpetas = try contenedor.decodeIfPresent([String].self, forKey: .carpetas) ?? []
         mensajesEnHilo = try contenedor.decodeIfPresent(Int.self, forKey: .mensajesEnHilo) ?? 1
+        destacado = try contenedor.decodeIfPresent(Bool.self, forKey: .destacado) ?? false
     }
 }
 
@@ -347,36 +352,68 @@ public struct ResultadoAccion: Hashable, Sendable, Codable {
 }
 
 /// Lo que contesta `enviar`.
+///
+/// El servidor del correo (PR #2 de `atenea-correo`) contesta
+/// `{ id, id_c, envio, estado, de, para, retiene_hasta?, deshacer?, rechazados?, aviso? }` y el estado es `retenido`, `enviado` o
+/// `dudoso`. El `id` es el `c_…` del contrato y **`envio` es el que se manda a `deshacer_envio`**: no son el mismo.
+///
+/// Se siguen leyendo las formas del prototipo (`pendiente`, `sin_confirmar`, `retencion_segundos`, `deshacer_hasta`) para no
+/// romperse si algo de la suite las manda, pero lo que manda es `estado`.
 public struct ResultadoEnvio: Hashable, Sendable, Decodable {
+    /// El `c_…` del correo enviado (§6).
     public var id: String?
+    /// El identificador del envío retenido, que es lo que pide `deshacer_envio`.
+    public var envio: String?
     public var de: String
     public var para: [String]
-    /// El proveedor no contestó: el servidor lo reintenta solo o lo deja para mirarlo.
+    public var estado: String
+    /// La ruta para deshacerlo, tal cual la da el servidor (`/api/v1/correo/envios/<id>/deshacer`).
+    public var deshacer: String?
+    /// Hasta cuándo se puede deshacer, si está retenido.
+    public var retieneHasta: Date?
+    /// El proveedor no contestó: el servidor lo reintenta solo.
     public var pendiente: Bool
     /// Pudo salir y no se reintenta solo (mejor mirar Enviados antes de mandarlo otra vez).
     public var sinConfirmar: Bool
-    /// Cuántos segundos guarda el servidor el envío para poder deshacerlo, si lo dice.
+    /// Cuántos segundos quedan para deshacer, si los dice.
     public var retencion: Int?
+    /// Los destinatarios que el proveedor rechazó, si alguno.
+    public var rechazados: [String]
+    /// La frase del servidor, si la manda.
+    public var aviso: String?
 
     public init(
         id: String? = nil,
+        envio: String? = nil,
         de: String = "",
         para: [String] = [],
+        estado: String = "enviado",
+        deshacer: String? = nil,
+        retieneHasta: Date? = nil,
         pendiente: Bool = false,
         sinConfirmar: Bool = false,
-        retencion: Int? = nil
+        retencion: Int? = nil,
+        rechazados: [String] = [],
+        aviso: String? = nil
     ) {
         self.id = id
+        self.envio = envio
         self.de = de
         self.para = para
+        self.estado = estado
+        self.deshacer = deshacer
+        self.retieneHasta = retieneHasta
         self.pendiente = pendiente
         self.sinConfirmar = sinConfirmar
         self.retencion = retencion
+        self.rechazados = rechazados
+        self.aviso = aviso
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, de, para, pendiente, retencion
+        case id, envio, de, para, estado, deshacer, pendiente, retencion, rechazados, aviso
         case sinConfirmar = "sin_confirmar"
+        case retieneHasta = "retiene_hasta"
         case segundosRetencion = "retencion_segundos"
         case deshacerHasta = "deshacer_hasta"
     }
@@ -384,12 +421,38 @@ public struct ResultadoEnvio: Hashable, Sendable, Decodable {
     public init(from decoder: any Decoder) throws {
         let contenedor = try decoder.container(keyedBy: CodingKeys.self)
         id = try contenedor.decodeIfPresent(String.self, forKey: .id)
+        envio = try contenedor.decodeIfPresent(String.self, forKey: .envio)
         de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
         para = try contenedor.decodeIfPresent([String].self, forKey: .para) ?? []
-        pendiente = try contenedor.decodeIfPresent(Bool.self, forKey: .pendiente) ?? false
-        sinConfirmar = try contenedor.decodeIfPresent(Bool.self, forKey: .sinConfirmar) ?? false
-        retencion = try contenedor.decodeIfPresent(Int.self, forKey: .retencion)
-            ?? contenedor.decodeIfPresent(Int.self, forKey: .segundosRetencion)
+        deshacer = try contenedor.decodeIfPresent(String.self, forKey: .deshacer)
+        rechazados = try contenedor.decodeIfPresent([String].self, forKey: .rechazados) ?? []
+        aviso = try contenedor.decodeIfPresent(String.self, forKey: .aviso)
+
+        let dicho = try contenedor.decodeIfPresent(String.self, forKey: .estado)
+        let sinConfirmarDicho = try contenedor.decodeIfPresent(Bool.self, forKey: .sinConfirmar) ?? false
+        let pendienteDicho = try contenedor.decodeIfPresent(Bool.self, forKey: .pendiente) ?? false
+        estado = dicho ?? (sinConfirmarDicho ? "dudoso" : pendienteDicho ? "pendiente" : "enviado")
+        sinConfirmar = sinConfirmarDicho || estado == "dudoso"
+        pendiente = pendienteDicho || estado == "pendiente" || estado == "en_espera"
+
+        if let texto = try contenedor.decodeIfPresent(String.self, forKey: .retieneHasta) {
+            retieneHasta = FormatoFecha.leerIso(texto)
+        } else if let texto = try contenedor.decodeIfPresent(String.self, forKey: .deshacerHasta) {
+            retieneHasta = FormatoFecha.leerIso(texto)
+        }
+        if let segundos = try contenedor.decodeIfPresent(Int.self, forKey: .segundosRetencion) {
+            retencion = segundos
+        } else if let hasta = retieneHasta {
+            // Hacia arriba: si quedan 4,6 s, se pueden decir 5.
+            retencion = max(0, Int(hasta.timeIntervalSinceNow.rounded(.up)))
+        } else {
+            retencion = try contenedor.decodeIfPresent(Int.self, forKey: .retencion)
+        }
+    }
+
+    /// Si todavía se puede deshacer (retenido y con `envio` para pedirlo).
+    public var sePuedeDeshacer: Bool {
+        estado == "retenido" && envio != nil && !sinConfirmar
     }
 }
 

@@ -107,9 +107,17 @@ public struct VistaEmparejar: View {
         let url = URL(string: direccion)
         let invitacion: String
         if let url, let codigoPuro = CodigoEmparejamiento(codigo) {
-            // Sin el servidor escrito, el texto se compone como lo daría el QR.
-            invitacion = "\(url.absoluteString)/emparejar?codigo=\(codigoPuro.valor)"
+            // Lo mismo que trae el QR de la puerta: `atenea://emparejar?codigo=…&servidor=…`.
+            var componentes = URLComponents()
+            componentes.scheme = "atenea"
+            componentes.host = "emparejar"
+            componentes.queryItems = [
+                URLQueryItem(name: "codigo", value: codigoPuro.valor),
+                URLQueryItem(name: "servidor", value: url.absoluteString)
+            ]
+            invitacion = componentes.url?.absoluteString ?? codigo
         } else {
+            // Pegado del QR (que ya trae el servidor) o el código a secas.
             invitacion = codigo
         }
         let bien = await estado.emparejar(invitacion, nombre: nombre, servidor: url)

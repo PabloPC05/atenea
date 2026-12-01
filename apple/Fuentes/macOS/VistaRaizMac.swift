@@ -10,13 +10,15 @@ public struct VistaRaizMac: View {
     @State private var redactando: EnvioEnCurso?
     @State private var emparejando = false
     @State private var ajustes = false
+    /// La barra lateral se puede plegar: la decide SwiftUI con `NavigationSplitView`, no una constante.
+    @State private var columnas: NavigationSplitViewVisibility = .all
 
     public init(estado: EstadoApp) {
         self.estado = estado
     }
 
     public var body: some View {
-        NavigationSplitView(columnVisibility: .constant(.all)) {
+        NavigationSplitView(columnVisibility: $columnas) {
             VistaBuzones(estado: estado)
                 .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
                 .toolbar {
@@ -101,33 +103,23 @@ public struct VistaRaizMac: View {
             }
             .frame(minWidth: 520, minHeight: 520)
         }
+        // La banda va en la raíz de la ventana, no dentro de la lista: se ve también con un mensaje abierto.
+        .safeAreaInset(edge: .bottom) {
+            BandaDeEstado(estado: estado)
+        }
         .task {
             await estado.arrancar()
             if !estado.emparejado { emparejando = true }
+            estado.empezarEventos()
+        }
+        .onChange(of: estado.necesitaEmparejar) { _, haceFalta in
+            if haceFalta { emparejando = true }
         }
     }
 
     private func redactarNuevo() {
         let cuenta = estado.cuentaFiltrada ?? estado.cuentas.first?.correo ?? ""
         redactando = EnvioEnCurso(borrador: Borrador.nuevo(cuenta: cuenta))
-    }
-
-    private func contestarElAbierto(_ modo: ModoRespuesta) {
-        guard let completo = estado.abierto else { return }
-        Task { await contestar(modo, a: completo) }
-    }
-
-    private func archivarElAbierto() {
-        guard let completo = estado.abierto else { return }
-        Task {
-            await estado.mover([completo.id], a: "archivar")
-            estado.cerrarMensaje()
-        }
-    }
-
-    private func destacarElAbierto() {
-        guard let completo = estado.abierto else { return }
-        Task { await estado.marcar([completo.id], destacado: true) }
     }
 
     private func contestar(_ modo: ModoRespuesta, a mensaje: MensajeCompleto) async {

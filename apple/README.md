@@ -9,6 +9,8 @@ conversación entera, búsqueda, redactar y responder, la copia en el aparato pa
 - Depende de **`AteneaKit`**, el paquete del repo `atenea` (`apple/AteneaKit`): el cliente de la puerta, el emparejamiento, el
   Llavero, los IDs y las citas y la copia local.
 - Proyecto generado con **XcodeGen** y compilado con `xcodebuild` **sin firmar**. Nada de TestFlight ni de certificados.
+- Las pruebas van **dentro de la app** (`@testable import`), no compilando otra vez su código; el servidor de juguete es el producto
+  `AteneaKitJuguete` del paquete, el mismo que usan las pruebas de `AteneaKit`.
 
 ## Cómo se compila y se prueba
 
@@ -22,7 +24,12 @@ ATENEAKIT_RUTA=/ruta/a/atenea/apple/AteneaKit ./guion/compilar.sh
 ./guion/generar-proyecto.sh     # deja AteneaCorreo.xcodeproj (no va en git)
 ./guion/compilar.sh             # iPhone (simulador) y Mac, sin firmar
 ./guion/pruebas.sh              # las pruebas en el Mac y en el simulador
+./guion/pruebas-firmadas.sh     # lo mismo en el simulador, firmado ad-hoc (para el Llavero de verdad)
 ```
+
+Sin firmar no hay derecho al Llavero: emparejar fallaría en el último paso. Para que se pueda probar igual, la app usa
+`LlaveroConRespaldo` (el del sistema y, si no deja, uno en memoria) y `guion/pruebas-firmadas.sh` firma ad-hoc con
+`Entitlements/AteneaCorreo-adhoc.entitlements`.
 
 Lo que hacen a mano los guiones:
 
@@ -49,17 +56,24 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 ## Decisiones
 
 - **La API del correo son las acciones del prototipo**, tal cual: sus argumentos y sus respuestas. Cada acción va a
-  `POST /api/v1/correo/acciones/<accion>` con el objeto de argumentos en el cuerpo, y la app acepta que el resultado venga suelto o
-  dentro de `{"resultado": …}`. Es el único sitio de la app que sabe de rutas (`ClienteCorreo`): si el servidor decide montarlo de
-  otra manera, se cambia ahí y nada más. Está dicho también en el PR, porque es un acuerdo con la pieza del servidor.
-- **El QR y el código** (§4.2): se aceptan el código de 8 caracteres escrito a mano, una URL con `codigo` y `servidor`, un JSON con
-  las mismas claves o un `atenea://ABCD2345`. La app no impone el formato: se adapta al que decida la puerta.
-- **La retención y el «deshacer»** del envío los da el servidor (§5, idempotencia): si la respuesta de `enviar` trae
-  `retencion_segundos` (o `deshacer_hasta`), la app enseña el botón de deshacer ese tiempo y llama a `deshacer_envio`. Si no lo trae,
-  no hay botón: la app no inventa un envío diferido que el servidor no hace.
+  `POST /api/v1/correo/acciones/<accion>` (el servidor acepta también `POST /api/v1/correo/<accion>`) con el objeto de argumentos en
+  el cuerpo, y la app acepta que el resultado venga suelto o dentro de `{"resultado": …}`. Es el único sitio de la app que sabe de
+  rutas (`ClienteCorreo`): si el servidor decide montarlo de otra manera, se cambia ahí y nada más.
+- **El QR y el código** (§4.2): el QR es `atenea://emparejar?codigo=ABCD2345&servidor=https://ejemplo.com` y el código se puede
+  escribir a mano (`ABCD-2345`). `Invitacion`, en `AteneaKit`, lee las dos cosas; una dirección sin HTTPS solo vale en `127.0.0.1`.
+- **La retención y el «deshacer»** del envío los da el servidor: `enviar` contesta `{ id, envio, estado, retiene_hasta, deshacer }`.
+  El `id` es el `c_…` del correo y **`envio` es el que pide `deshacer_envio`**; la app usa ese, y solo ofrece «deshacer» si el estado
+  es `retenido`. Un `estado: "dudoso"` (`sin_confirmar`) no se ofrece para deshacer y se dice con un aviso que no se va solo: pudo
+  salir, hay que mirarlo en Enviados y no se vuelve a mandar el mismo borrador sin mirar.
 - **Sin conexión**: se lee de la copia del aparato (`AteneaKit.CopiaLocal`) y lo que se escribe se queda en la cola
-  (`CambioPendiente`) con su acción y sus argumentos; al volver la conexión, `Sincronizador` los manda en orden y con la misma clave
-  de idempotencia, así que reintentar no duplica un envío.
+  (`CambioPendiente`) con su acción y sus argumentos; al volver la conexión se manda **solo** (al arrancar y al recargar), en orden
+  y con la misma clave de idempotencia, así que reintentar no duplica un envío. Lo que el servidor rechaza siempre se aparta tras
+  cinco intentos y se puede ver en Ajustes, en vez de reintentarse para siempre.
+- **Archivar sin conexión no se deshace a la vista**: si el cambio se ha encolado, el mensaje se queda fuera de la lista y la copia
+  lo apunta, para que al reabrir la app no vuelva a Recibidos.
+- **Abrir un mensaje solo lo marca leído si hay `gestionar`**: `leer` con `marcar_leido` escribe en el buzón y el servidor pide
+  `gestionar`, no `leer`.
+- **Un 401 (el dueño revocó el aparato) borra la clave y abre el emparejamiento** (§4.2.4), en vez de seguir con la copia.
 - **El servidor manda**: cuando llega algo del servidor, la copia solo se actualiza si no es más viejo. Lo que se hizo sin conexión
   no se pisa: se manda.
 - **Una bandeja, un color por cuenta**: el color sale del orden de las cuentas (el mismo en todas las pantallas) y se ve en el punto
@@ -70,40 +84,46 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   y destacar (izquierda); en el Mac, tres columnas (buzones, bandeja, lectura), selección con el teclado y atajos: ⌘N nuevo, ⌘R
   responder, ⇧⌘R reenviar, ⌫ archivar, ⇧⌘L no leído, ⌘, ajustes.
 - **Los avisos, por la parte de la app**: se pide permiso, se registra en APNs y el token se manda a la puerta
-  (`POST /api/v1/dispositivos/<id>/apns`). La app **no habla con Apple para mandar avisos** ni guarda ninguna clave de la instalación
-  (§8).
+  (`POST /api/v1/dispositivos/avisos` con `{ token, entorno }`; el dispositivo sale de la clave). El destino lleva el derecho
+  `aps-environment` en `Entitlements/AteneaCorreo.entitlements`. La app **no habla con Apple para mandar avisos** ni guarda ninguna
+  clave de la instalación (§8).
+- **La copia del correo está protegida**: la carpeta `Application Support/Atenea/Correo` queda fuera de la copia de iCloud y, en
+  iOS, con `NSFileProtectionCompleteUnlessOpen`; son cuerpos de correo y se pueden volver a bajar del servidor.
 
 ## Cómo cumple el contrato
 
 - §3: todo pasa por la puerta (`/api/v1/correo/…`), con la clave del dispositivo en `Authorization: Bearer`.
 - §4.1 y §4.2: el emparejamiento con el código de un solo uso y la clave guardada en el **Llavero** del aparato, nunca en un archivo;
   los permisos que da la puerta deciden qué botones hay (sin `enviar`, no se redacta; sin `gestionar`, no se archiva).
-- §5: fechas ISO 8601, errores con `codigo` y `mensaje` (se enseñan tal cual), `Idempotency-Key` en todas las escrituras y la misma
-  clave al reintentar.
+- §5: fechas ISO 8601 (también en la copia local), errores con `codigo` y `mensaje` (se enseñan tal cual), `Idempotency-Key` en las
+  escrituras y la misma clave al reintentar.
 - §6: los IDs son `c_` + 12; la cita del mensaje se compone con el formato del contrato y se puede copiar.
-- §8: los eventos llegan por SSE desde la puerta y la app los aplica (`correo.nuevo` recarga la bandeja); al reconectar sigue con
-  `Last-Event-ID`.
+- §8: los eventos llegan por SSE desde la puerta (`/api/v1/eventos`) y la app los aplica (`correo_nuevo` recarga la bandeja); al
+  reconectar sigue con `Last-Event-ID`, y entre intentos espera (15 s, doblando hasta 5 minutos), también cuando el flujo se cierra
+  bien: no se martillea el servidor.
 - §10: SwiftUI nativo, versiones mínimas actuales menos una, `AteneaKit` como dependencia y pruebas contra un servidor de juguete.
 - §11: español en código, comentarios, mensajes y commits; AGPL-3.0; ningún dato personal (todo es `ejemplo.com`); nada contra
   servicios reales (el juguete está en `127.0.0.1`).
 
 ## Pruebas
 
-38 pruebas por plataforma, con XCTest, contra el servidor de juguete del repo:
+55 pruebas por plataforma, con XCTest, contra el servidor de juguete (el producto `AteneaKitJuguete` y `Pruebas/Soporte`):
 
 ```sh
 ./guion/pruebas.sh
 ```
 
-- **Cliente del correo** (14): cuentas, carpetas, búsqueda con sus filtros, leer (y marcar leído), hilo, preparar respuesta y
-  reenvío, enviar (con la idempotencia comprobada: la misma clave no manda dos veces), mover, marcar, adjuntos, deshacer, y los
-  errores (sin clave, acción que no existe, falta el destinatario).
-- **Estado de la app** (11): cargar, abrir y guardar en la copia, archivar, leer sin conexión de la copia, enviar y deshacer, el
-  correo que se queda en la cola sin conexión, mandar lo pendiente, los permisos del contrato y el emparejamiento completo.
-- **Redacción** (8): direcciones escritas de mil maneras, el borrador listo o no, responder y reenviar, las citas, las fechas y la
-  cita del contrato.
-- **Vistas** (5): las filas, las bandas de aviso, el hueco vacío, la barra lateral y la bandeja se pintan con `ImageRenderer` sin
-  romperse; y el color de cada cuenta es siempre el mismo.
+- **Cliente del correo** (18): cuentas, carpetas, búsqueda con sus filtros de carpeta, límite y destacados, leer (y marcar leído),
+  hilo, preparar respuesta y reenvío, enviar (idempotencia comprobada, `envio` y `estado`), un envío dudoso, mover, marcar, adjuntos,
+  deshacer por el `envio`, la salud, los usos y los errores (sin clave, acción que no existe, falta el destinatario).
+- **Estado de la app** (22): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
+  enviar y deshacer, la cola sin conexión **sin revertir la vista**, el vaciado automático al volver, el envío dudoso, el 401 que
+  pide emparejar, los eventos sin martillear, `correo_nuevo`, no marcar leído sin `gestionar`, el token de avisos, el color estable y
+  la copia fuera de las copias de seguridad.
+- **Redacción** (8): direcciones escritas de mil maneras, el borrador listo o no (con asunto), responder y reenviar, las citas, las
+  fechas y la cita del contrato.
+- **Vistas** (7): las filas, las bandas de aviso, el hueco vacío, la barra lateral, la bandeja y la **banda de estado de la raíz** se
+  pintan con `ImageRenderer` sin romperse; y el color de cada cuenta es siempre el mismo.
 
 ## Lo que no se ha podido probar (y habría que mirar)
 
@@ -113,7 +133,10 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   escribir a mano y el analizador del QR sí está probado con `Invitacion`.
 - **La firma de la puerta y la clave compartida** (§4.4) son de la puerta y del servidor del correo: la app solo manda su clave de
   dispositivo. Las pruebas usan un juguete que comprueba esa clave y nada más.
-- **La retención del envío**: el juguete contesta `retencion_segundos: 5`; cuánto aguanta el servidor de verdad y qué contesta al
-  deshacer está por ver cuando exista.
+- **Los avisos de punta a punta**: el derecho está en el proyecto y el destino compila, pero sin certificado ni alta en APNs no se ha
+  visto un token ni un aviso. El registro se ha probado contra el juguete.
+- **La firma ad-hoc**: `guion/pruebas-firmadas.sh` está escrito para probar el Llavero de verdad, pero las pruebas de esta entrega se
+  han pasado **sin firmar** (con el repliegue a memoria).
+- **La interfaz, a mano**: se comprueba que las vistas se pintan (`ImageRenderer`) y que las dos apps compilan, pero no hay XCUITest.
 - **El aspecto fino**: se ha comprobado que las vistas se pintan y que las dos apps compilan, pero no hay pruebas de interfaz
   (XCUITest) ni capturas de referencia.

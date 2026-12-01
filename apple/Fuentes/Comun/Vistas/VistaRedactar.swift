@@ -57,6 +57,11 @@ public struct VistaRedactar: View {
                         .font(.callout)
                         .foregroundStyle(.red)
                 }
+                if !estado.puedeMandar(borrador.envio), let dudoso = estado.envioDudoso {
+                    Text("Este mensaje pudo salir y el servidor no lo confirma. Míralo en Enviados antes de mandarlo otra vez\(dudoso.aviso.map { ": \($0)" } ?? ".")")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
             }
             .formStyle(.grouped)
             .navigationTitle(titulo)
@@ -75,7 +80,7 @@ public struct VistaRedactar: View {
                             Label("Enviar", systemImage: "paperplane.fill")
                         }
                     }
-                    .disabled(enviando || !borrador.estaListo || !estado.puedeEnviar)
+                    .disabled(enviando || !borrador.estaListo || !estado.puedeEnviar || !estado.puedeMandar(borrador.envio))
                     .keyboardShortcut(.return, modifiers: [.command])
                 }
                 ToolbarItem {

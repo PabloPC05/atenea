@@ -2,6 +2,11 @@
 // Pruebas de las vistas que se pueden probar: que se pinten sin romperse y que enseñen lo que toca.
 
 import AteneaKit
+#if os(iOS)
+@testable import AteneaCorreo
+#else
+@testable import AteneaCorreoMac
+#endif
 import SwiftUI
 import XCTest
 
@@ -99,5 +104,39 @@ final class VistasPruebas: XCTestCase {
         XCTAssertEqual(primera, estado.colorDeCuenta("ana@ejemplo.com"))
         XCTAssertNotEqual(primera, estado.colorDeCuenta("leo@ejemplo.com"))
         XCTAssertEqual(ColorDeCuenta.paleta.count, 8)
+    }
+
+    func testLaBandaDeEstadoSePintaEnLaRaiz() throws {
+        // La banda que tiene que verse con un mensaje abierto: es la que lleva el «deshacer» y los avisos.
+        let estado = EstadoApp(copia: CopiaCorreo(copia: try CopiaLocal(temporal: "banda")), llavero: LlaveroEnMemoria())
+        let banda = BandaDeEstado(estado: estado)
+        XCTAssertFalse(banda.hayAlgoQueDecir)
+
+        estado.aviso = EstadoApp.Aviso(texto: "Sin conexión: se hará en cuanto vuelva.")
+        XCTAssertTrue(banda.hayAlgoQueDecir)
+        XCTAssertNotNil(pintar(BandaDeEstado(estado: estado)))
+
+        estado.envioReciente = EstadoApp.EnvioReciente(
+            id: "env_0001",
+            para: ["leo@ejemplo.com"],
+            asunto: "Hola",
+            hasta: Date().addingTimeInterval(4)
+        )
+        XCTAssertTrue(banda.hayAlgoQueDecir)
+        XCTAssertNotNil(pintar(BandaDeEstado(estado: estado)), "el «deshacer» tiene que poder pintarse en cualquier pantalla")
+
+        estado.aviso = nil
+        estado.envioReciente = nil
+        estado.sinConexion = true
+        XCTAssertTrue(banda.hayAlgoQueDecir)
+    }
+
+    func testLaListaYaNoLlevaLaBandaDentro() throws {
+        // La banda se ha ido a la raíz: la lista se pinta sin ella y no deja de verse.
+        let estado = EstadoApp(copia: CopiaCorreo(copia: try CopiaLocal(temporal: "banda")), llavero: LlaveroEnMemoria())
+        estado.aviso = EstadoApp.Aviso(texto: "Un aviso cualquiera")
+        XCTAssertNotNil(pintar(VistaBandeja(estado: estado) { mensaje in
+            FilaDeMensaje(mensaje: mensaje, colorDeCuenta: 0)
+        }))
     }
 }

@@ -93,9 +93,17 @@ public struct VistaRaizIOS: View {
                 emparejando = false
             }
         }
+        // La banda va en la raíz: con un mensaje abierto (empujado por encima de la lista) también se ve el «deshacer» de un envío.
+        .safeAreaInset(edge: .bottom) {
+            BandaDeEstado(estado: estado)
+        }
         .task {
             await estado.arrancar()
             if !estado.emparejado { emparejando = true }
+            estado.empezarEventos()
+        }
+        .onChange(of: estado.necesitaEmparejar) { _, haceFalta in
+            if haceFalta { emparejando = true }
         }
         .onChange(of: estado.seleccionado) { _, nuevo in
             // Si se vacía la selección (al archivar), se cierra el mensaje.

@@ -33,6 +33,11 @@ public struct VistaAjustes: View {
                 Button(estado.emparejado ? "Emparejar otra instalación" : "Emparejar este aparato") {
                     alEmparejar()
                 }
+                if estado.necesitaEmparejar {
+                    Text("La instalación ya no reconoce este aparato: empareja otra vez con un código nuevo.")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                }
                 if estado.emparejado {
                     Button("Desemparejar", role: .destructive) {
                         estado.desemparejar()
@@ -56,12 +61,16 @@ public struct VistaAjustes: View {
                 if estado.pendientes > 0 {
                     LabeledContent("Por mandar", value: "\(estado.pendientes) cambios")
                 }
+                if estado.descartados > 0 {
+                    LabeledContent("Apartados", value: "\(estado.descartados) cambios que el servidor no acepta")
+                }
                 Button {
                     Task { await estado.sincronizarPendientes() }
                 } label: {
                     Label("Mandar lo pendiente", systemImage: "arrow.up.circle")
                 }
-                .disabled(estado.pendientes == 0 || estado.sinConexion)
+                // Solo se apaga si no hay nada que mandar: que la app se crea sin conexión no puede dejar el botón sin salida.
+                .disabled(estado.pendientes == 0)
                 Button {
                     Task { await probar() }
                 } label: {

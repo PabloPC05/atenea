@@ -73,9 +73,11 @@ public final class Borrador {
             && texto.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    /// Si se puede mandar: una cuenta, a quién y asunto (el servidor no deja sin asunto).
+    /// Si se puede mandar: una cuenta, a quién y asunto (el servidor no deja sin asunto: `OBLIGATORIO.enviar` de `motor.mjs`).
     public var estaListo: Bool {
-        !cuenta.isEmpty && !Direcciones.de(para).isEmpty
+        !cuenta.isEmpty
+            && !Direcciones.de(para).isEmpty
+            && !asunto.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Lo que hay que mandar al servidor.

@@ -64,11 +64,23 @@ public final class EstadoApp {
         public var id = UUID()
         public var texto: String
         public var esError: Bool
+        /// Si no se va solo: se queda hasta que se cierre a mano. Es lo que pide un envío que pudo salir.
+        public var persistente: Bool
 
-        public init(texto: String, esError: Bool = false) {
+        public init(texto: String, esError: Bool = false, persistente: Bool = false) {
             self.texto = texto
             self.esError = esError
+            self.persistente = persistente
         }
+    }
+
+    /// Un envío que pudo salir y el servidor no confirma: no se reintenta a ciegas.
+    public struct EnvioDudoso: Identifiable, Sendable {
+        /// El asunto del borrador que se mandó, para no volver a mandarlo sin mirar.
+        public var id: String { asunto + "|" + para.joined(separator: ",") }
+        public var para: [String]
+        public var asunto: String
+        public var aviso: String?
     }
 
     /// El envío que se acaba de hacer y todavía se puede deshacer.
@@ -112,7 +124,16 @@ public final class EstadoApp {
     public var aviso: Aviso?
     public var envioReciente: EnvioReciente?
     public var pendientes = 0
+    /// Los cambios que se han apartado por fallar siempre (se pueden mirar, no se reintentan solos).
+    public var descartados = 0
+    /// El envío que pudo salir y no se confirma; mientras esté, no se vuelve a mandar el mismo borrador.
+    public var envioDudoso: EnvioDudoso?
+    /// Si la instalación ya no reconoce este aparato (401): hay que volver a emparejar.
+    public var necesitaEmparejar = false
     public var ultimaActualizacion: Date?
+
+    /// Cuánto se espera antes de volver a escuchar los eventos cuando el flujo se corta o se acaba (se dobla hasta 5 minutos).
+    public var esperaDeEventos: Duration = .seconds(15)
 
     /// Si ya hay un aparato emparejado.
     public var emparejado: Bool { credencial != nil }
@@ -123,6 +144,7 @@ public final class EstadoApp {
 
     private var tareaDelAviso: Task<Void, Never>?
     private var tareaDeDeshacer: Task<Void, Never>?
+    private var tareaDeEventos: Task<Void, Never>?
 
     /// Segundos que se guarda un envío para deshacerlo si el servidor no dice otra cosa.
     public var segundosParaDeshacer = 5
@@ -131,17 +153,13 @@ public final class EstadoApp {
         credencial: CredencialDispositivo? = nil,
         cliente: ClienteCorreo? = nil,
         copia: CopiaCorreo? = nil,
-        llavero: any AlmacenCredenciales = Llavero()
+        // El del sistema, con repliegue a uno en memoria cuando el binario no tiene derecho al Llavero (el simulador sin firmar).
+        llavero: any AlmacenCredenciales = LlaveroConRespaldo()
     ) {
         self.credencial = credencial
         self.cliente = cliente ?? credencial.map { ClienteCorreo(credencial: $0) }
         self.copia = copia
         self.llavero = llavero
-    }
-
-    /// Abre la copia local en una carpeta (la app la pone en `Application Support`).
-    public func abrirCopia(en carpeta: URL) {
-        copia = CopiaCorreo(copia: (try? CopiaLocal(ruta: carpeta.appendingPathComponent("correo.sqlite").path)) ?? (try! CopiaLocal(temporal: "correo")))
     }
 
     /// La carpeta de la copia: `Application Support/Atenea/Correo`.
@@ -151,13 +169,35 @@ public final class EstadoApp {
         return base.appendingPathComponent("Atenea/Correo", isDirectory: true)
     }
 
-    /// Abre la copia local donde la app la tiene siempre.
+    /// Abre la copia local donde la app la tiene siempre, y la protege: los cuerpos de los correos no van en claro ni entran en la
+    /// copia de seguridad de iCloud (son datos del dueño, y se pueden volver a bajar del servidor).
     public func prepararCopia() {
         guard copia == nil else { return }
-        copia = CopiaCorreo.abrirOtraVez(en: Self.carpetaDeLaCopia)
+        let carpeta = Self.carpetaDeLaCopia
+        try? FileManager.default.createDirectory(at: carpeta, withIntermediateDirectories: true)
+        Self.proteger(carpeta)
+        copia = CopiaCorreo.abrirOtraVez(en: carpeta)
     }
 
-    /// Arranca: busca el aparato en el Llavero y, si lo hay, trae la bandeja.
+    /// Deja la carpeta de la copia fuera de las copias de seguridad y con protección de datos.
+    ///
+    /// En iOS el `.sqlite` se crea con `NSFileProtectionCompleteUnlessOpen`: con el aparato bloqueado no se lee. En macOS la
+    /// protección de datos es del contenedor, así que solo se marca lo de la copia de seguridad.
+    public static func proteger(_ carpeta: URL) {
+        var valores = URLResourceValues()
+        valores.isExcludedFromBackup = true
+        var mutable = carpeta
+        try? mutable.setResourceValues(valores)
+
+        #if os(iOS)
+        try? FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUnlessOpen],
+            ofItemAtPath: carpeta.path
+        )
+        #endif
+    }
+
+    /// Arranca: busca el aparato en el Llavero y, si lo hay, trae la bandeja y manda lo que quedó esperando.
     public func arrancar() async {
         prepararCopia()
         if credencial == nil {
@@ -168,6 +208,14 @@ public final class EstadoApp {
         }
         guard emparejado else { return }
         await cargarTodo()
+        // Lo escrito sin conexión la última vez se manda al arrancar, no solo a mano.
+        var esperando = pendientes
+        if let copia, let enLaCola = try? await copia.copia.cuantosPendientes() {
+            esperando = max(esperando, enLaCola)
+        }
+        if esperando > 0 {
+            await sincronizarPendientes()
+        }
     }
 
     // MARK: - Emparejar
@@ -185,15 +233,20 @@ public final class EstadoApp {
         }
         cargando = true
         defer { cargando = false }
+        guard SeguridadDeLaDireccion.vale(destino) else {
+            avisar(SeguridadDeLaDireccion.motivo(destino), esError: true)
+            return false
+        }
         do {
             let nueva = try await Emparejador().emparejar(
-                invitacion: Invitacion(codigo: invitacion.codigo, servidor: destino, nombre: invitacion.nombre),
+                invitacion: Invitacion(codigo: invitacion.codigo, servidor: destino),
                 servidor: destino,
                 nombre: nombre
             )
             try llavero.guardar(nueva)
             credencial = nueva
             cliente = ClienteCorreo(credencial: nueva)
+            necesitaEmparejar = false
             avisar("Aparato emparejado. Ya puedes leer tu correo.")
             await cargarTodo()
             return true
@@ -216,6 +269,8 @@ public final class EstadoApp {
         carpetas = []
         abierto = nil
         seleccionado = nil
+        envioReciente = nil
+        necesitaEmparejar = false
     }
 
     // MARK: - Cargar
@@ -296,7 +351,8 @@ public final class EstadoApp {
         cargando = true
         defer { cargando = false }
         do {
-            let completo = try await cliente.leer(id: resumen.id, marcarLeido: !resumen.leido)
+            // `marcar_leido` escribe en el buzón y el servidor pide `gestionar`: sin ese permiso no se pide (daría 403 al abrir).
+            let completo = try await cliente.leer(id: resumen.id, marcarLeido: !resumen.leido && puedeGestionar)
             abierto = completo
             try await copia?.guardarCompleto(completo)
             if completo.mensajesEnHilo > 1 {
@@ -340,36 +396,58 @@ public final class EstadoApp {
     // MARK: - Escribir
 
     /// Archiva (o manda a la papelera, o a una carpeta) unos mensajes.
+    ///
+    /// Se quitan de la lista al momento. Si el servidor dice que no porque no hay conexión, **se quedan fuera** (el cambio está
+    /// encolado y se aplica a la copia): devolverlos haría que el correo reapareciera en la bandeja al archivarlo sin conexión.
     public func mover(_ ids: [String], a destino: String) async {
         guard !ids.isEmpty else { return }
-        let antes = mensajes
-        // Se quitan de la lista al momento: si el servidor dice que no, vuelven.
         mensajes.removeAll { ids.contains($0.id) }
         do {
             _ = try await cliente?.mover(ids: ids, destino: destino)
+            try await copia?.quitarDeLaBandeja(ids)
+            sinConexion = false
         } catch {
-            mensajes = antes
-            await apuntarSinConexion(error, accion: "mover", datos: ["ids": .lista(ids.map(ValorJSON.texto)), "destino": .texto(destino)])
+            let encolado = await apuntarSinConexion(
+                error,
+                accion: "mover",
+                datos: ["ids": .lista(ids.map(ValorJSON.texto)), "destino": .texto(destino)]
+            )
+            if encolado {
+                try? await copia?.quitarDeLaBandeja(ids)
+            } else {
+                // Un rechazo del servidor (permisos, un ID que no está) sí se deshace a la vista.
+                await recargarDesdeElServidor()
+            }
         }
     }
 
     /// Marca leído o destacado.
     public func marcar(_ ids: [String], leido: Bool? = nil, destacado: Bool? = nil) async {
         guard !ids.isEmpty else { return }
-        let antes = mensajes
         for indice in mensajes.indices where ids.contains(mensajes[indice].id) {
             if let leido { mensajes[indice].leido = leido }
             if let destacado { mensajes[indice].destacado = destacado }
         }
         do {
             _ = try await cliente?.marcar(ids: ids, leido: leido, destacado: destacado)
+            try await copia?.marcarEnLaBandeja(ids, leido: leido, destacado: destacado)
+            sinConexion = false
         } catch {
-            mensajes = antes
             var datos: [String: ValorJSON] = ["ids": .lista(ids.map(ValorJSON.texto))]
             datos["leido"] = leido.map(ValorJSON.booleano)
             datos["destacado"] = destacado.map(ValorJSON.booleano)
-            await apuntarSinConexion(error, accion: "marcar", datos: datos)
+            let encolado = await apuntarSinConexion(error, accion: "marcar", datos: datos)
+            if encolado {
+                try? await copia?.marcarEnLaBandeja(ids, leido: leido, destacado: destacado)
+            } else {
+                await recargarDesdeElServidor()
+            }
         }
+    }
+
+    /// Vuelve a pedir la bandeja (después de un rechazo del servidor) sin quedarse con lo que se había pintado.
+    private func recargarDesdeElServidor() async {
+        await cargarBandeja()
     }
 
     /// Manda un correo. Devuelve lo que ha dicho el servidor, o `nil` si no se ha podido.
@@ -384,19 +462,34 @@ public final class EstadoApp {
         do {
             let resultado = try await cliente?.enviar(envio, idempotencia: idempotencia)
             guard let resultado else { return nil }
-            if resultado.pendiente {
-                avisar("El servidor lo guardará y lo reintentará: ahora mismo el proveedor no contesta.")
+            if resultado.sinConfirmar {
+                // Pudo salir y el servidor no lo reintenta: decirlo claro y no ofrecer «deshacer» (ya no se puede).
+                envioDudoso = EnvioDudoso(para: envio.para, asunto: envio.asunto, aviso: resultado.aviso)
+                envioReciente = nil
+                avisar(
+                    "Pudo salir, pero el servidor no lo confirma: míralo en Enviados antes de mandarlo otra vez.",
+                    esError: true,
+                    persistente: true
+                )
+            } else if resultado.pendiente {
+                avisar(resultado.aviso ?? "El servidor lo guardará y lo reintentará: ahora mismo el proveedor no contesta.")
             } else {
                 avisar("Enviado a \(envio.para.joined(separator: ", ")).")
                 programarDeshacer(resultado, envio: envio)
             }
             await cargarBandeja()
             return resultado
+        } catch let error as ErrorAtenea where error.estado == 503 && error.codigo == "envio_en_espera" {
+            // El servidor de salida no respondió: el envío está guardado y el reloj del servidor lo reintenta solo.
+            avisar("El servidor de salida no contesta: queda guardado y se reintenta solo.")
+            return nil
         } catch {
             let sinConexion = (error as? ErrorTransporte) != nil
             if sinConexion {
                 await encolar(accion: "enviar", datos: envio.argumentos, coleccion: "correo.envios")
                 avisar("Sin conexión: el correo se mandará en cuanto vuelva.")
+            } else if await tratarSesion(error) {
+                return nil
             } else if let error = error as? ErrorAtenea {
                 avisar(error.mensaje, esError: true)
             } else {
@@ -404,6 +497,12 @@ public final class EstadoApp {
             }
             return nil
         }
+    }
+
+    /// Si este borrador es el que pudo salir sin confirmarse, no se vuelve a mandar sin mirar.
+    public func puedeMandar(_ envio: Envio) -> Bool {
+        guard let dudoso = envioDudoso else { return true }
+        return !(dudoso.asunto == envio.asunto && dudoso.para == envio.para)
     }
 
     /// Guarda el mensaje en Borradores sin enviarlo.
@@ -420,6 +519,8 @@ public final class EstadoApp {
     }
 
     /// Deshace el último envío, si el servidor lo guarda unos segundos.
+    ///
+    /// `EnvioReciente.id` es el **`envio`** que dio el servidor (no el `c_…` del correo), que es lo que pide `deshacer_envio`.
     public func deshacerEnvio() async {
         guard let reciente = envioReciente else { return }
         tareaDeDeshacer?.cancel()
@@ -436,8 +537,8 @@ public final class EstadoApp {
     }
 
     private func programarDeshacer(_ resultado: ResultadoEnvio, envio: Envio) {
-        // Sin el ID del envío no hay nada que deshacer.
-        guard let id = resultado.id, !resultado.pendiente else { return }
+        // Sin el ID del envío retenido no hay nada que deshacer; y un envío ya salido o dudoso no se deshace.
+        guard let id = resultado.envio, resultado.sePuedeDeshacer else { return }
         let segundos = max(0, resultado.retencion ?? segundosParaDeshacer)
         guard segundos > 0 else { return }
         envioReciente = EnvioReciente(
@@ -460,45 +561,96 @@ public final class EstadoApp {
     // MARK: - Eventos
 
     /// Aplica un evento de los que junta la puerta (§8).
+    ///
+    /// El servidor del correo los llama `correo_nuevo` (con guion bajo, como su `docs/API.md`); se aceptan también los nombres con
+    /// punto por si alguna versión los mandó así. Un evento de otra app no toca la bandeja.
     public func recibir(_ evento: Evento) async {
         switch evento.tipo {
-        case "correo.nuevo", "correo.actualizado", "correo.recibido":
-            await cargarBandeja()
-        case "correo.enviado":
+        case "correo_nuevo", "correo.nuevo", "correo_actualizado", "correo.actualizado", "correo_recibido", "correo.recibido",
+             "correo_enviado", "correo.enviado":
             await cargarBandeja()
         default:
             break
         }
     }
 
+    /// Empieza a escuchar los eventos en una tarea de la app (la llama la raíz de cada plataforma).
+    public func empezarEventos() {
+        guard tareaDeEventos == nil else { return }
+        tareaDeEventos = Task { [weak self] in
+            await self?.escucharEventos()
+        }
+    }
+
+    /// Deja de escuchar (al cerrar la app o al desemparejar).
+    public func pararEventos() {
+        tareaDeEventos?.cancel()
+        tareaDeEventos = nil
+    }
+
     /// Se queda escuchando los eventos hasta que se corta; al reconectar, sigue por donde iba.
+    ///
+    /// La espera va **al final del bucle**, no solo en el `catch`: un flujo que termina bien (un servidor con plazo, un proxy que
+    /// cierra) también tiene que esperar antes de volver a conectar, o se martillea el servidor sin querer.
     public func escucharEventos() async {
         guard let cliente else { return }
         var ultimo = try? await copia?.copia.estado("correo.eventos")
+        var espera = esperaDeEventos
         while !Task.isCancelled {
+            var huboEventos = false
             do {
                 for try await evento in cliente.cliente.eventos(desde: ultimo) {
+                    huboEventos = true
                     ultimo = evento.id.isEmpty ? ultimo : evento.id
                     if let ultimo { try? await copia?.copia.ponerEstado("correo.eventos", ultimo) }
                     await recibir(evento)
                 }
+            } catch let error as ErrorAtenea where error.esDeSesion {
+                // La instalación ya no reconoce este aparato: no tiene sentido seguir intentándolo a ciegas.
+                await tratarSesion(error)
+                return
             } catch {
                 // Un corte no es un error de la app: se espera y se vuelve a probar.
-                try? await Task.sleep(for: .seconds(15))
+            }
+            if Task.isCancelled { return }
+            // Si hubo eventos, el flujo iba bien: se vuelve a la espera corta al reconectar.
+            if huboEventos { espera = esperaDeEventos }
+            try? await Task.sleep(for: espera)
+            // Y si se repite sin traer nada, se espera el doble, hasta cinco minutos.
+            if !huboEventos {
+                espera = min(espera * 2, .seconds(300))
             }
         }
     }
 
     // MARK: - Sin conexión
 
-    /// Apunta un cambio para mandarlo cuando vuelva la red.
-    private func apuntarSinConexion(_ error: any Error, accion: String, datos: [String: ValorJSON]) async {
+    /// Apunta un cambio para mandarlo cuando vuelva la red. Devuelve si se ha encolado.
+    @discardableResult
+    private func apuntarSinConexion(_ error: any Error, accion: String, datos: [String: ValorJSON]) async -> Bool {
         guard error is ErrorTransporte else {
+            if await tratarSesion(error) { return false }
             if let error = error as? ErrorAtenea { avisar(error.mensaje, esError: true) }
-            return
+            return false
         }
         await encolar(accion: accion, datos: datos)
         avisar("Sin conexión: se hará en cuanto vuelva.", esError: false)
+        return true
+    }
+
+    /// Si el error es que la instalación ya no reconoce el aparato (401), se borra la clave y se pide emparejar otra vez (§4.2.4).
+    ///
+    /// Devuelve si era eso, para no seguir como si nada.
+    @discardableResult
+    public func tratarSesion(_ error: any Error) async -> Bool {
+        guard let error = error as? ErrorAtenea, error.esDeSesion else { return false }
+        if let credencial { try? llavero.borrar(servidor: credencial.servidor) }
+        credencial = nil
+        cliente = nil
+        pararEventos()
+        necesitaEmparejar = true
+        avisar("Tu instalación ya no reconoce este aparato: hay que emparejarlo otra vez.", esError: true, persistente: true)
+        return true
     }
 
     private func encolar(accion: String, datos: [String: ValorJSON], coleccion: String = "correo.cambios") async {
@@ -536,6 +688,7 @@ public final class EstadoApp {
             }
         }
         pendientes = (try? await copia.copia.cuantosPendientes()) ?? 0
+        descartados = (try? await copia.copia.cuantosDescartados()) ?? 0
         if (resumen?.enviados ?? 0) > 0 {
             sinConexion = false
             await cargarBandeja()
@@ -546,18 +699,28 @@ public final class EstadoApp {
     // MARK: - Avisos
 
     /// Manda el token de los avisos de Apple a la puerta (que es quien habla con Apple, §8).
-    public func registrarAvisos(token: String, entorno: String = "produccion") async -> Bool {
-        guard let credencial, let cliente else { return false }
+    ///
+    /// La ruta de la puerta es `POST /api/v1/dispositivos/avisos` con `{ token, entorno }`, y el dispositivo sale de la clave: no
+    /// se manda el ID en la ruta. `entorno` es `desarrollo` o `produccion`.
+    public func registrarAvisos(token: String, entorno: String? = nil) async -> Bool {
+        guard credencial != nil, let cliente else { return false }
         struct Cuerpo: Encodable {
             let token: String
             let entorno: String
-            let plataforma: String
+        }
+        var cual = entorno
+        if cual == nil {
+            #if DEBUG
+            cual = "desarrollo"
+            #else
+            cual = "produccion"
+            #endif
         }
         do {
             let _: ValorJSON = try await cliente.cliente.pedirAbsoluta(
                 "POST",
-                "/api/v1/dispositivos/\(Ruta.escapes(credencial.dispositivoID))/apns",
-                cuerpo: Cuerpo(token: token, entorno: entorno, plataforma: "apple")
+                "/api/v1/dispositivos/avisos",
+                cuerpo: Cuerpo(token: token, entorno: cual ?? "produccion")
             )
             return true
         } catch {
@@ -567,10 +730,11 @@ public final class EstadoApp {
 
     // MARK: - Avisos en pantalla
 
-    /// Enseña un aviso unos segundos.
-    public func avisar(_ texto: String, esError: Bool = false) {
-        aviso = Aviso(texto: texto, esError: esError)
+    /// Enseña un aviso unos segundos; si es persistente, se queda hasta que se cierre.
+    public func avisar(_ texto: String, esError: Bool = false, persistente: Bool = false) {
+        aviso = Aviso(texto: texto, esError: esError, persistente: persistente)
         tareaDelAviso?.cancel()
+        guard !persistente else { return }
         tareaDelAviso = Task { [weak self] in
             try? await Task.sleep(for: .seconds(esError ? 6 : 4))
             guard !Task.isCancelled else { return }
@@ -601,6 +765,8 @@ public final class EstadoApp {
         }
         if let error = error as? ErrorAtenea {
             sinConexion = false
+            // Un 401 no es un aviso más: la instalación ya no reconoce el aparato (§4.2.4).
+            if await tratarSesion(error) { return }
             avisar(error.mensaje, esError: true)
             return
         }
@@ -617,7 +783,18 @@ public final class EstadoApp {
         if let indice = cuentas.firstIndex(where: { $0.correo == correo || $0.id == correo }) {
             return indice
         }
-        // Una cuenta que no está en la lista (un mensaje viejo) tiene su color por el nombre.
-        return abs(correo.hashValue) % 8
+        // Una cuenta que no está en la lista (un mensaje viejo) tiene su color por el nombre, con un hash estable: `hashValue`
+        // de `String` va sembrado por proceso y el color cambiaría en cada arranque.
+        return Int(Self.hashEstable(correo) % 8)
+    }
+
+    /// FNV-1a de 64 bits: el mismo texto da el mismo número en todas las ejecuciones.
+    static func hashEstable(_ texto: String) -> UInt64 {
+        var valor: UInt64 = 14_695_981_039_346_656_037
+        for byte in texto.utf8 {
+            valor ^= UInt64(byte)
+            valor = valor &* 1_099_511_628_211
+        }
+        return valor
     }
 }

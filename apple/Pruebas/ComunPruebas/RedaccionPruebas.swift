@@ -2,6 +2,11 @@
 // Pruebas de lo que se escribe: direcciones, el borrador, las citas y cómo se enseñan las fechas.
 
 import AteneaKit
+#if os(iOS)
+@testable import AteneaCorreo
+#else
+@testable import AteneaCorreoMac
+#endif
 import XCTest
 
 @MainActor
@@ -23,15 +28,23 @@ final class RedaccionPruebas: XCTestCase {
         XCTAssertEqual(Direcciones.linea(["a@b.c", "d@e.f"]), "a@b.c, d@e.f")
     }
 
-    func testUnBorradorNuevoNoEstaListoHastaQueHayAAQuien() {
+    func testUnBorradorNuevoNoEstaListoHastaQueHayAAQuienYAsunto() {
         let borrador = Borrador.nuevo(cuenta: "ana@ejemplo.com")
         XCTAssertTrue(borrador.estaVacio)
         XCTAssertFalse(borrador.estaListo)
         borrador.para = "leo@ejemplo.com"
         XCTAssertFalse(borrador.estaVacio)
+        // El servidor pide asunto (`OBLIGATORIO.enviar`): sin él no está listo, aunque haya a quién.
+        XCTAssertFalse(borrador.estaListo)
+        borrador.asunto = "Hola"
         XCTAssertTrue(borrador.estaListo)
         XCTAssertEqual(borrador.envio.para, ["leo@ejemplo.com"])
         XCTAssertEqual(borrador.envio.cuenta, "ana@ejemplo.com")
+
+        // Un asunto de espacios es como no tenerlo.
+        borrador.asunto = "   "
+        XCTAssertFalse(borrador.estaListo)
+        XCTAssertFalse(borrador.envio.estaListo)
     }
 
     func testUnBorradorSinCuentaNoSePuedeMandar() {

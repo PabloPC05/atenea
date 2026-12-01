@@ -73,6 +73,21 @@ public struct CopiaCorreo: Sendable {
         try await copia.leer(MensajeCompleto.self, coleccion: Coleccion.completos, id: id)
     }
 
+    /// Quita de la copia los que se han archivado o borrado: al reabrir la app no vuelven a Recibidos.
+    public func quitarDeLaBandeja(_ ids: [String]) async throws {
+        try await copia.marcarBorrado(Coleccion.mensajes, ids: ids)
+    }
+
+    /// Apunta un leído o un destacado hecho sin conexión, para que la copia diga lo mismo que la pantalla.
+    public func marcarEnLaBandeja(_ ids: [String], leido: Bool?, destacado: Bool?) async throws {
+        for id in ids {
+            guard var mensaje = try await copia.leer(MensajeResumen.self, coleccion: Coleccion.mensajes, id: id) else { continue }
+            if let leido { mensaje.leido = leido }
+            if let destacado { mensaje.destacado = destacado }
+            try await copia.guardar(mensaje, coleccion: Coleccion.mensajes, id: id, fecha: mensaje.fecha)
+        }
+    }
+
     /// Las cuentas, para poder enseñar la bandeja sin conexión con sus colores.
     public func guardarCuentas(_ cuentas: [Cuenta]) async throws {
         for cuenta in cuentas {

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Solo para firmar ad-hoc en el simulador y poder probar el Llavero de verdad (guion/pruebas-firmadas.sh). -->
+	<key>application-identifier</key>
+	<string>org.atenea.correo</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>org.atenea.correo</string>
+	</array>
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
+</plist>

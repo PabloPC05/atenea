@@ -68,24 +68,6 @@ public struct VistaBandeja<Fila: View>: View {
         .refreshable {
             await estado.cargarBandeja()
         }
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 6) {
-                if let reciente = estado.envioReciente {
-                    BandaDeshacer(envio: reciente) {
-                        Task { await estado.deshacerEnvio() }
-                    }
-                }
-                if let aviso = estado.aviso {
-                    BandaDeAviso(texto: aviso.texto, esError: aviso.esError) {
-                        estado.cerrarAviso()
-                    }
-                }
-                if estado.sinConexion {
-                    BandaSinConexion()
-                }
-            }
-            .animation(.default, value: estado.aviso?.id)
-        }
         .toolbar {
             ToolbarItem {
                 Button {

@@ -2,6 +2,11 @@
 // Pruebas del cliente del correo: las acciones del prototipo, contra el servidor de juguete.
 
 import AteneaKit
+#if os(iOS)
+@testable import AteneaCorreo
+#else
+@testable import AteneaCorreoMac
+#endif
 import XCTest
 
 final class ClienteCorreoPruebas: XCTestCase {
@@ -106,8 +111,12 @@ final class ClienteCorreoPruebas: XCTestCase {
             texto: "Un saludo"
         )
         let primero = try await correo.enviar(envio, idempotencia: "clave-1")
-        XCTAssertEqual(primero.id, "c_000000000099")
+        XCTAssertEqual(primero.id, "c_000000000091")
+        XCTAssertEqual(primero.envio, "env_0001")
+        XCTAssertEqual(primero.estado, "retenido")
         XCTAssertEqual(primero.retencion, 5)
+        XCTAssertTrue(primero.sePuedeDeshacer)
+        XCTAssertEqual(primero.deshacer, "/api/v1/correo/envios/env_0001/deshacer")
         XCTAssertEqual(juguete.correosEnviados.count, 1)
 
         // La misma clave, la misma respuesta y ningún envío más (§5).
@@ -128,7 +137,7 @@ final class ClienteCorreoPruebas: XCTestCase {
             _ = try await cliente(juguete).enviar(envio, idempotencia: "x")
             XCTFail("sin destinatario no se manda")
         } catch let error as ErrorAtenea {
-            XCTAssertEqual(error.estado, 422)
+            XCTAssertEqual(error.estado, 400)
             XCTAssertEqual(error.codigo, "falta_para")
         }
     }
@@ -146,10 +155,71 @@ final class ClienteCorreoPruebas: XCTestCase {
         XCTAssertEqual(juguete.estadoDe("c_000000000002")?.destacado, true)
     }
 
-    func testDeshacerEnvio() async throws {
+    func testDeshacerEnvioPorElIDDelEnvio() async throws {
         let juguete = try CorreoJuguete()
-        try await cliente(juguete).deshacerEnvio(id: "c_000000000099")
-        XCTAssertEqual(juguete.enviosDeshechos, ["c_000000000099"])
+        let correo = cliente(juguete)
+        let envio = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Hola", texto: "Un saludo")
+        let resultado = try await correo.enviar(envio, idempotencia: "clave-deshacer")
+        // El servidor pide el `envio`, no el `c_…`: con el `c_…` contesta 404.
+        try await correo.deshacerEnvio(id: try XCTUnwrap(resultado.envio))
+        XCTAssertEqual(juguete.enviosDeshechos, ["env_0001"])
+        do {
+            try await correo.deshacerEnvio(id: try XCTUnwrap(resultado.id))
+            XCTFail("ese envío ya no está")
+        } catch let error as ErrorAtenea {
+            XCTAssertEqual(error.estado, 404)
+        }
+    }
+
+    func testUnEnvioDudosoNoSeOfreceParaDeshacer() async throws {
+        let juguete = try CorreoJuguete()
+        juguete.estadoDelEnvio = "dudoso"
+        let correo = cliente(juguete)
+        let envio = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Hola", texto: "Un saludo")
+        let resultado = try await correo.enviar(envio, idempotencia: "clave-dudosa")
+        XCTAssertEqual(resultado.estado, "dudoso")
+        XCTAssertTrue(resultado.sinConfirmar)
+        XCTAssertFalse(resultado.sePuedeDeshacer)
+        XCTAssertNil(resultado.retieneHasta)
+        XCTAssertFalse(resultado.aviso?.isEmpty ?? true)
+    }
+
+    func testSaludDeLaPuerta() async throws {
+        let juguete = try CorreoJuguete()
+        let salud = try await cliente(juguete).cliente.salud()
+        XCTAssertTrue(salud.ok)
+        XCTAssertEqual(salud.estado, "ok")
+        XCTAssertEqual(salud.apps, ["correo"])
+    }
+
+    func testLosUsosLleganConUsos() async throws {
+        let juguete = try CorreoJuguete()
+        let usos = try await cliente(juguete).cliente.usos(en: "correo", id: "c_000000000001")
+        XCTAssertEqual(usos, ["Diario/2026-11-26.md"])
+    }
+
+    func testLasCarpetasSePidenDeVerdad() async throws {
+        let juguete = try CorreoJuguete()
+        let correo = cliente(juguete)
+        let (recibidos, _) = try await correo.buscar(carpeta: "Recibidos")
+        XCTAssertEqual(recibidos.count, 3)
+        let (enviados, _) = try await correo.buscar(carpeta: "Enviados")
+        XCTAssertTrue(enviados.isEmpty)
+
+        _ = try await correo.mover(ids: ["c_000000000001"], destino: "archivar")
+        let (archivados, _) = try await correo.buscar(carpeta: "Archivo")
+        XCTAssertEqual(archivados.map(\.id), ["c_000000000001"])
+        let (quedan, _) = try await correo.buscar(carpeta: "Recibidos")
+        XCTAssertEqual(quedan.count, 2)
+
+        let (destacados, _) = try await correo.buscar(destacados: true)
+        XCTAssertTrue(destacados.isEmpty)
+        _ = try await correo.marcar(ids: ["c_000000000002"], destacado: true)
+        let (ahoraSi, _) = try await correo.buscar(destacados: true)
+        XCTAssertEqual(ahoraSi.map(\.id), ["c_000000000002"])
+
+        let (pocos, _) = try await correo.buscar(limite: 1)
+        XCTAssertEqual(pocos.count, 1)
     }
 
     func testAdjuntoDeTexto() async throws {

@@ -2,6 +2,11 @@
 // Pruebas del estado de la app: la bandeja, abrir, archivar, la copia sin conexión, el envío y el deshacer.
 
 import AteneaKit
+#if os(iOS)
+@testable import AteneaCorreo
+#else
+@testable import AteneaCorreoMac
+#endif
 import XCTest
 
 @MainActor
@@ -109,17 +114,19 @@ final class EstadoAppPruebas: XCTestCase {
 
         let envio = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Hola", texto: "Un saludo")
         let resultado = try await estado.enviar(envio)
-        XCTAssertEqual(resultado?.id, "c_000000000099")
+        XCTAssertEqual(resultado?.id, "c_000000000091")
+        XCTAssertEqual(resultado?.envio, "env_0001")
         XCTAssertEqual(juguete.correosEnviados.count, 1)
 
         let reciente = try XCTUnwrap(estado.envioReciente)
-        XCTAssertEqual(reciente.id, "c_000000000099")
+        // El «deshacer» se pide con el `envio` del servidor, no con el `c_…` del correo.
+        XCTAssertEqual(reciente.id, "env_0001")
         XCTAssertEqual(reciente.segundosQueQuedan, 5)
         XCTAssertTrue(reciente.segundosQueQuedan > 0)
 
         await estado.deshacerEnvio()
         XCTAssertNil(estado.envioReciente)
-        XCTAssertEqual(juguete.enviosDeshechos, ["c_000000000099"])
+        XCTAssertEqual(juguete.enviosDeshechos, ["env_0001"])
     }
 
     func testEnviarSinConexionDejaElCorreoEnLaCola() async throws {
@@ -214,5 +221,190 @@ final class EstadoAppPruebas: XCTestCase {
         XCTAssertTrue(estado.puedeEnviar)
         XCTAssertFalse(estado.puedeGestionar)
         XCTAssertEqual(estado.credencial?.permisos.cadena, "leer,enviar")
+    }
+
+    // MARK: - Lo que la auditoría encontró
+
+    func testLaCopiaSinConexionConservaLaFechaYLaCita() async throws {
+        let copia = try copiaVacia()
+        let fecha = try XCTUnwrap(FormatoFecha.leerIso("2026-11-26T09:30:00Z"))
+        let mensaje = MensajeResumen(
+            id: "c_000000000001",
+            cuenta: "ana@ejemplo.com",
+            fecha: fecha,
+            de: "Leo <leo@ejemplo.com>",
+            asunto: "Presupuesto de noviembre",
+            extracto: "esto estaba guardado"
+        )
+        try await copia.guardarBandeja([mensaje])
+
+        let estado = EstadoApp(
+            credencial: credencial(servidor: URL(string: "http://127.0.0.1:9")!),
+            copia: copia,
+            llavero: LlaveroEnMemoria()
+        )
+        await estado.cargarBandeja()
+        XCTAssertTrue(estado.sinConexion)
+
+        let leido = try XCTUnwrap(estado.mensajes.first)
+        XCTAssertEqual(leido.fecha, fecha, "la fecha de la copia no puede quedarse en 1970")
+        XCTAssertEqual(leido.cita, "[correo: c_000000000001 · 2026-11-26 · «Presupuesto de noviembre»]")
+
+        // Y el mensaje abierto de la copia también trae su fecha y su cita.
+        await estado.abrir(leido)
+        let abierto = try XCTUnwrap(estado.abierto)
+        XCTAssertEqual(abierto.fecha, fecha)
+    }
+
+    func testArchivarSinConexionQuitaElMensajeDeLaLista() async throws {
+        let copia = try copiaVacia()
+        let fecha = try XCTUnwrap(FormatoFecha.leerIso("2026-11-26T09:30:00Z"))
+        try await copia.guardarBandeja([
+            MensajeResumen(id: "c_000000000001", cuenta: "ana@ejemplo.com", fecha: fecha, de: "Leo", asunto: "Uno"),
+            MensajeResumen(id: "c_000000000002", cuenta: "ana@ejemplo.com", fecha: fecha, de: "Ana", asunto: "Dos")
+        ])
+        let estado = EstadoApp(
+            credencial: credencial(servidor: URL(string: "http://127.0.0.1:9")!),
+            copia: copia,
+            llavero: LlaveroEnMemoria()
+        )
+        await estado.cargarBandeja()
+        XCTAssertEqual(estado.mensajes.count, 2)
+
+        await estado.mover(["c_000000000001"], a: "archivar")
+        XCTAssertFalse(estado.mensajes.contains { $0.id == "c_000000000001" }, "el mensaje tiene que seguir archivado a la vista")
+        XCTAssertEqual(estado.pendientes, 1, "y el cambio, en la cola")
+
+        // Y la copia lo apunta: al reabrir la app el correo no vuelve a Recibidos.
+        let guardados = try await copia.bandeja()
+        XCTAssertFalse(guardados.contains { $0.id == "c_000000000001" })
+        XCTAssertTrue(guardados.contains { $0.id == "c_000000000002" })
+    }
+
+    func testAlVolverLaConexionSeMandaLaColaSola() async throws {
+        let juguete = try CorreoJuguete()
+        let copia = try copiaVacia()
+        let estado = try montar(juguete, copia: copia)
+        await estado.cargarBandeja()
+
+        // Un cambio que quedó esperando (como si se hubiera hecho sin conexión).
+        let datos = try JSONEncoder().encode(
+            ["ids": ValorJSON.lista([.texto("c_000000000001")]), "destino": ValorJSON.texto("archivar")]
+        )
+        try await copia.copia.encolar(CambioPendiente(coleccion: "correo.cambios", accion: "mover", datos: datos))
+        estado.pendientes = 1
+
+        // Al arrancar (que es cuando vuelve la conexión) se manda sin que nadie pulse nada.
+        await estado.arrancar()
+        XCTAssertEqual(estado.pendientes, 0)
+        XCTAssertEqual(juguete.estadoDe("c_000000000001")?.carpeta, "Archivo")
+    }
+
+    func testUnEnvioDudosoSeDiceYNoSeVuelveAMandar() async throws {
+        let juguete = try CorreoJuguete()
+        juguete.estadoDelEnvio = "dudoso"
+        let estado = try montar(juguete)
+        await estado.cargarBandeja()
+
+        let envio = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Hola", texto: "Un saludo")
+        let resultado = await estado.enviar(envio)
+        XCTAssertNotNil(resultado)
+        XCTAssertNil(estado.envioReciente, "un envío dudoso no se puede deshacer")
+        XCTAssertNotNil(estado.envioDudoso)
+        XCTAssertTrue(estado.aviso?.persistente ?? false)
+        XCTAssertTrue(estado.aviso?.esError ?? false)
+        let dicho = try XCTUnwrap(estado.aviso?.texto)
+        XCTAssertTrue(dicho.contains("Enviados"), "tiene que mandar a mirar Enviados: \(dicho)")
+        XCTAssertFalse(dicho.contains("reintentará"), "no puede prometer un reintento que el servidor niega")
+
+        // El mismo borrador no se manda otra vez sin mirar.
+        XCTAssertFalse(estado.puedeMandar(envio))
+        let otro = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Otra cosa", texto: "Otro")
+        XCTAssertTrue(estado.puedeMandar(otro))
+    }
+
+    func testSiLaInstalacionYaNoReconoceElAparatoSePideEmparejar() async throws {
+        let juguete = try CorreoJuguete()
+        let llavero = LlaveroEnMemoria()
+        let estado = try montar(juguete, llavero: llavero)
+        await estado.cargarBandeja()
+        XCTAssertTrue(estado.emparejado)
+
+        juguete.revocar()
+        await estado.cargarBandeja()
+        XCTAssertTrue(estado.necesitaEmparejar)
+        XCTAssertFalse(estado.emparejado, "la clave revocada se borra")
+        XCTAssertTrue(estado.aviso?.persistente ?? false)
+        XCTAssertNil(try llavero.leer(servidor: juguete.base))
+    }
+
+    func testLosEventosSeEscuchanSinMartillearElServidor() async throws {
+        // Un juguete con un flujo de eventos que contesta 200 y cierra: el caso que antes daba 927 peticiones en 0,4 s.
+        let juguete = try CorreoJuguete()
+        let estado = try montar(juguete)
+        estado.esperaDeEventos = .milliseconds(120)
+        await estado.cargarBandeja()
+
+        let tarea = Task { await estado.escucharEventos() }
+        try await Task.sleep(for: .milliseconds(500))
+        tarea.cancel()
+        _ = await tarea.value
+
+        let deEventos = juguete.recibidas.filter { $0.camino == "/api/v1/eventos" }
+        XCTAssertLessThanOrEqual(deEventos.count, 6, "no puede reconectar sin esperar: \(deEventos.count) peticiones")
+        XCTAssertGreaterThanOrEqual(deEventos.count, 1, "tiene que escuchar de verdad")
+    }
+
+    func testUnEventoCorreoNuevoRecargaLaBandeja() async throws {
+        let juguete = try CorreoJuguete()
+        let estado = try montar(juguete)
+        await estado.cargarBandeja()
+        let antes = juguete.recibidas.count
+
+        // El nombre del servidor del correo es `correo_nuevo`, con guion bajo.
+        await estado.recibir(Evento(id: "correo:1", tipo: "correo_nuevo", datos: .objeto([:])))
+        XCTAssertGreaterThan(juguete.recibidas.count, antes, "tiene que volver a pedir la bandeja")
+    }
+
+    func testLeerSinGestionarNoPideMarcarLeido() async throws {
+        let juguete = try CorreoJuguete()
+        let estado = try montar(juguete, permisos: [.leer])
+        await estado.cargarBandeja()
+        let primero = try XCTUnwrap(estado.mensajes.first)
+        await estado.abrir(primero)
+        XCTAssertNotNil(estado.abierto)
+
+        let peticion = try XCTUnwrap(juguete.recibidas.last { $0.camino.hasPrefix("/api/v1/correo/acciones/leer") })
+        XCTAssertEqual(peticion.json["marcar_leido"] as? Bool, false, "sin gestionar no se escribe en el buzón")
+    }
+
+    func testElTokenDeAvisosVadeLaRutaDeLaPuerta() async throws {
+        let juguete = try CorreoJuguete()
+        let estado = try montar(juguete)
+        let token = String(repeating: "ab", count: 32)
+        let bien = await estado.registrarAvisos(token: token, entorno: "desarrollo")
+        XCTAssertTrue(bien)
+        let peticion = try XCTUnwrap(juguete.recibidas.last)
+        XCTAssertEqual(peticion.camino, "/api/v1/dispositivos/avisos")
+        XCTAssertEqual(peticion.json["token"] as? String, token)
+        XCTAssertEqual(peticion.json["entorno"] as? String, "desarrollo")
+    }
+
+    func testElColorDeUnaCuentaDesconocidaNoCambia() throws {
+        // Un hash estable: el mismo texto, el mismo número, en cualquier ejecución.
+        XCTAssertEqual(EstadoApp.hashEstable("ana@ejemplo.com"), EstadoApp.hashEstable("ana@ejemplo.com"))
+        // FNV-1a de 64 bits de «ana@ejemplo.com»: el número es el mismo en cualquier arranque.
+        XCTAssertEqual(EstadoApp.hashEstable("ana@ejemplo.com"), 13_629_156_761_356_321_420)
+        let estado = EstadoApp(copia: try copiaVacia(), llavero: LlaveroEnMemoria())
+        XCTAssertEqual(estado.colorDeCuenta("nadie@ejemplo.com"), estado.colorDeCuenta("nadie@ejemplo.com"))
+    }
+
+    func testLaCopiaQuedaFueraDeLasCopiasDeSeguridad() throws {
+        let carpeta = FileManager.default.temporaryDirectory.appendingPathComponent("atenea-copia-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: carpeta, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: carpeta) }
+        EstadoApp.proteger(carpeta)
+        let valores = try carpeta.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(valores.isExcludedFromBackup, true, "los cuerpos del correo no van a la copia de iCloud")
     }
 }

@@ -54,7 +54,8 @@ public struct ClienteCorreo: Sendable {
         return try await accionQuePuedeSerLista("buscar", argumentos)
     }
 
-    /// `leer`: el mensaje entero. `marcarLeido` lo marca como leído de paso (hace falta `gestionar`).
+    /// `leer`: el mensaje entero. `marcarLeido` lo marca como leído de paso, y eso **escribe** en el buzón: el servidor pide
+    /// `gestionar`, no `leer` (es la única acción de lectura que cambia algo). La app solo lo pide si tiene ese permiso.
     public func leer(id: String, marcarLeido: Bool = false) async throws -> MensajeCompleto {
         var argumentos: [String: ValorJSON] = ["id": .texto(id)]
         argumentos["marcar_leido"] = .booleano(marcarLeido)
@@ -131,8 +132,8 @@ public struct ClienteCorreo: Sendable {
 
     /// `deshacer_envio`: lo que hace el «deshacer» de unos segundos, cuando el servidor guarda el envío.
     ///
-    /// No está en el prototipo: lo pone el servidor para cumplir lo de «la retención de unos segundos y deshacer» del encargo. Si
-    /// la acción no existe, la app esconde el botón y no pasa nada más.
+    /// El `id` que pide es el **`envio`** que devolvió `enviar`, no el `c_…` del correo: son dos identificadores distintos. Si el
+    /// envío ya salió, el servidor contesta `409 no_se_puede_deshacer`.
     public func deshacerEnvio(id: String) async throws {
         let _: ValorJSON = try await accion("deshacer_envio", ["id": .texto(id)])
     }
@@ -145,6 +146,9 @@ public struct ClienteCorreo: Sendable {
     // MARK: - Los bajos
 
     /// Una acción cualquiera, con sus argumentos. Devuelve el resultado tal cual (JSON).
+    ///
+    /// Va a `POST /api/v1/correo/acciones/<accion>`, que el servidor acepta igual que `POST /api/v1/correo/<accion>`; la respuesta
+    /// es el resultado de la acción sin envoltorio, como manda su `docs/API.md`.
     public func accionJSON(
         _ nombre: String,
         _ argumentos: [String: ValorJSON] = [:],
@@ -268,8 +272,8 @@ public struct Envio: Hashable, Sendable {
         return argumentos
     }
 
-    /// Si se puede mandar: hace falta una cuenta y a quién.
+    /// Si se puede mandar: una cuenta, a quién y asunto (el servidor no acepta un envío sin asunto: `OBLIGATORIO.enviar`).
     public var estaListo: Bool {
-        !cuenta.isEmpty && !para.isEmpty
+        !cuenta.isEmpty && !para.isEmpty && !asunto.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }

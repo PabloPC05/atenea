@@ -6,3 +6,4 @@ Generado/
 .DS_Store
 *.xcuserdataset
 xcuserdata/
+build-firmado/

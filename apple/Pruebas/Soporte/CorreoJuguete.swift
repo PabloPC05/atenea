@@ -4,6 +4,8 @@
 // Contesta en 127.0.0.1, pide la clave del dispositivo en `Authorization` y guarda en memoria un correo de mentira. Las acciones y
 // sus respuestas son las del prototipo (`buscar`, `leer`, `hilo`, `preparar`, `enviar`, `mover`, `marcar`, `carpetas`, `borradores`).
 
+import AteneaKit
+import AteneaKitJuguete
 import Foundation
 
 #if canImport(Darwin)
@@ -26,6 +28,13 @@ public final class CorreoJuguete: @unchecked Sendable {
     private var peticiones: [ServidorJuguete.Solicitud] = []
     private var codigosUsados: Set<String> = []
     private var respuestasDeEnvio: [String: [String: Any]] = [:]
+    private var envios: [String: Bool] = [:]
+    private var numeroDeEnvio = 0
+    private var revocado = false
+    /// El estado con el que contesta `enviar`: `retenido` (lo normal), `enviado` o `dudoso`.
+    public var estadoDelEnvio = "retenido"
+    /// Los segundos que dice el servidor que retiene el envío.
+    public var segundosDeRetencion = 5
 
     public var base: URL { servidor.base }
 
@@ -100,9 +109,14 @@ public final class CorreoJuguete: @unchecked Sendable {
         bloqueo.withLock { enviados }
     }
 
-    /// Los envíos que se han deshecho.
+    /// Los envíos que se han deshecho (por su `envio`, que es lo que pide el servidor).
     public var enviosDeshechos: [String] {
         bloqueo.withLock { deshechos }
+    }
+
+    /// Simula que la instalación ya no reconoce la clave (el dueño revocó el aparato).
+    public func revocar() {
+        bloqueo.withLock { revocado = true }
     }
 
     /// Las peticiones recibidas.
@@ -124,7 +138,8 @@ public final class CorreoJuguete: @unchecked Sendable {
         bloqueo.withLock { peticiones.append(solicitud) }
 
         if solicitud.camino == "/salud" {
-            return .json(#"{"ok":true,"version":"juguete-correo-1"}"#)
+            // La puerta contesta `estado`, no `ok`.
+            return .json(#"{"estado":"ok","version":"juguete-correo-1","apps":["correo"]}"#)
         }
         if solicitud.camino == "/api/v1/dispositivos/emparejar" {
             let cuerpo = solicitud.json
@@ -139,12 +154,30 @@ public final class CorreoJuguete: @unchecked Sendable {
             guard !repetido else {
                 return .error(400, "codigo_usado", "ese código ya se usó para otro aparato")
             }
-            return .json(
-                #"{"dispositivo_id":"\#(identificadorDispositivo)","clave":"\#(clave)","permisos":["leer","enviar","gestionar"]}"#
+            // La forma de la puerta: `id`, `permisos` como cadena y 201.
+            return ServidorJuguete.Respuesta(
+                estado: 201,
+                json: #"""
+                {"id":"\#(identificadorDispositivo)","tipo":"dispositivo","nombre":"Juguete","sujeto":"dispositivo:\#(identificadorDispositivo)","permisos":"leer,enviar,gestionar","clave":"\#(clave)","creado":"2026-12-01T14:05:00Z"}
+                """#
             )
+        }
+        if bloqueo.withLock({ revocado }) {
+            return .error(401, "sin_sesion", "esa clave ya no vale: el aparato está revocado")
         }
         guard solicitud.cabecera("Authorization") == "Bearer \(clave)" else {
             return .error(401, "sin_sesion", "hace falta la clave del dispositivo")
+        }
+        if solicitud.camino.hasPrefix("/api/v1/correo/usos/") {
+            return .json(#"{"id":"c_000000000001","cita":"[correo: c_000000000001 · 2026-11-26 · «Presupuesto de noviembre»]","usos":["Diario/2026-11-26.md"]}"#)
+        }
+        if solicitud.camino == "/api/v1/eventos" || solicitud.camino == "/api/v1/correo/eventos" {
+            // El de la puerta es `/api/v1/eventos` (§8). Un flujo que contesta 200 y cierra: el caso que hay que saber
+            // reconectar sin martillear.
+            return .eventos("")
+        }
+        if solicitud.metodo == "POST", solicitud.camino == "/api/v1/dispositivos/avisos" {
+            return ServidorJuguete.Respuesta(estado: 201, json: #"{"token":"\#(solicitud.json["token"] as? String ?? "")"}"#)
         }
         guard solicitud.camino.hasPrefix("/api/v1/correo/acciones/") else {
             return .error(404, "no_encontrado", "el juguete no tiene «\(solicitud.camino)»")
@@ -179,9 +212,17 @@ public final class CorreoJuguete: @unchecked Sendable {
         case "enviar":
             return enviar(argumentos, idempotencia: idempotencia)
         case "deshacer_envio":
-            let id = argumentos["id"] as? String ?? ""
-            bloqueo.withLock { deshechos.append(id) }
-            return .json(#"{"deshecho":true}"#)
+            // El servidor pide el `envio` (no el `c_…` del correo) y solo deja deshacer lo retenido.
+            let id = argumentos["id"] as? String ?? argumentos["envio"] as? String ?? ""
+            let retenido = bloqueo.withLock { envios[id] ?? false }
+            guard retenido else {
+                return .error(404, "no_esta", "no hay el envío \(id)")
+            }
+            bloqueo.withLock {
+                deshechos.append(id)
+                envios[id] = false
+            }
+            return .json(#"{"deshecho":true,"envio":"\#(id)","estado":"deshecho"}"#)
         case "mover":
             return mover(argumentos)
         case "marcar":
@@ -192,6 +233,8 @@ public final class CorreoJuguete: @unchecked Sendable {
             return .json(#"{"nombre":"nota.txt","tipo":"text/plain","texto":"hola"}"#)
         case "salud":
             return .json(#"{"ok":true,"cuentas":2}"#)
+        case "usos":
+            return .json(#"{"id":"c_000000000001","cita":"[correo: c_000000000001 · 2026-11-26 · «Presupuesto de noviembre»]","usos":["Diario/2026-11-26.md"]}"#)
         default:
             return .error(404, "accion_desconocida", "el juguete no sabe «\(accion)»")
         }
@@ -207,11 +250,21 @@ public final class CorreoJuguete: @unchecked Sendable {
         let consulta = (argumentos["consulta"] as? String)?.lowercased() ?? ""
         let cuenta = argumentos["cuenta"] as? String
         let noLeidos = argumentos["no_leidos"] as? Bool ?? false
+        let destacados = argumentos["destacados"] as? Bool ?? false
+        let limite = min(max(argumentos["limite"] as? Int ?? 20, 1), 200)
+        let carpeta = (argumentos["carpeta"] as? String) ?? "Recibidos"
         let lista = bloqueo.withLock { () -> [Mensaje] in
             mensajes.filter { mensaje in
                 if soloBorradores { return mensaje.carpeta == "Borradores" }
-                if let cuenta, mensaje.cuenta != cuenta { return false }
+                // Como `motor.mjs`: la carpeta se pide de verdad, y los usos de siempre («archivar», «papelera»…) valen.
+                let pedida = Self.carpetaDeUso(carpeta)
+                if mensaje.carpeta != pedida { return false }
+                if let cuenta {
+                    let buscada = cuenta.lowercased()
+                    if mensaje.cuenta.lowercased() != buscada { return false }
+                }
                 if noLeidos, mensaje.leido { return false }
+                if destacados, !mensaje.destacado { return false }
                 if !consulta.isEmpty,
                    !mensaje.asunto.lowercased().contains(consulta),
                    !mensaje.texto.lowercased().contains(consulta),
@@ -219,11 +272,25 @@ public final class CorreoJuguete: @unchecked Sendable {
                 {
                     return false
                 }
-                return mensaje.carpeta == "Recibidos"
+                return true
             }
+            .prefix(limite)
+            .map { $0 }
         }
         let filas = lista.map(fila).joined(separator: ",")
         return .json(#"{"total":\#(lista.count),"mostrando":\#(lista.count),"correos":[\#(filas)]}"#)
+    }
+
+    /// El nombre de carpeta al que se refiere un uso de los de siempre.
+    static func carpetaDeUso(_ uso: String) -> String {
+        switch uso.lowercased() {
+        case "recibidos", "entrada", "inbox": return "Recibidos"
+        case "enviados", "sent": return "Enviados"
+        case "archivo", "archivados", "archivar": return "Archivo"
+        case "papelera", "trash": return "Papelera"
+        case "borradores", "drafts": return "Borradores"
+        default: return uso
+        }
     }
 
     private func leer(_ argumentos: [String: Any]) -> ServidorJuguete.Respuesta {
@@ -241,7 +308,7 @@ public final class CorreoJuguete: @unchecked Sendable {
             return .error(404, "no_encontrado", "ese correo no está")
         }
         return .json("""
-        {"id":"\(mensaje.id)","cuenta":"\(mensaje.cuenta)","fecha":"\(mensaje.fecha)","de":"\(mensaje.de)","para":"\(mensaje.para)","asunto":"\(escapar(mensaje.asunto))","texto":"\(escaparTexto(mensaje.texto))","carpetas":["\(mensaje.carpeta)"],"mensajes_en_hilo":1}
+        {"id":"\(mensaje.id)","cuenta":"\(mensaje.cuenta)","fecha":"\(mensaje.fecha)","de":"\(mensaje.de)","para":"\(mensaje.para)","asunto":"\(escapar(mensaje.asunto))","texto":"\(escaparTexto(mensaje.texto))","destacado":\(mensaje.destacado),"carpetas":["\(mensaje.carpeta)"],"mensajes_en_hilo":1}
         """)
     }
 
@@ -284,21 +351,48 @@ public final class CorreoJuguete: @unchecked Sendable {
         }
         let para = argumentos["para"] as? [String] ?? []
         guard !para.isEmpty else {
-            return .error(422, "falta_para", "hace falta a quién enviarlo")
+            return .error(400, "falta_para", "falta a quién enviarlo")
         }
-        let sobre: [String: Any] = [
-            "id": "c_000000000099",
-            "de": "ana@ejemplo.com",
-            "para": para,
-            "retencion_segundos": 5
-        ]
+        // `OBLIGATORIO.enviar` del motor: para y asunto.
+        let asunto = argumentos["asunto"] as? String ?? ""
+        guard !asunto.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return .error(400, "falta_asunto", "falta el asunto")
+        }
+        let numero = bloqueo.withLock { () -> Int in
+            numeroDeEnvio += 1
+            return numeroDeEnvio
+        }
+        let envio = "env_000\(numero)"
+        let idCorreo = "c_0000000000\(90 + numero)"
         let cuerpo = argumentos["texto"] as? String ?? ""
+        let estado = bloqueo.withLock { () -> String in
+            envios[envio] = estadoDelEnvio == "retenido"
+            return estadoDelEnvio
+        }
+
+        var sobre: [String: Any] = [
+            "id": idCorreo,
+            "id_c": idCorreo,
+            "envio": envio,
+            "estado": estado,
+            "de": "ana@ejemplo.com",
+            "para": para
+        ]
+        if estado == "retenido" {
+            sobre["retiene_hasta"] = FormatoFecha.iso(Date().addingTimeInterval(TimeInterval(segundosDeRetencion)))
+            sobre["deshacer"] = "/api/v1/correo/envios/\(envio)/deshacer"
+            sobre["aviso"] = "se manda en \(segundosDeRetencion) s; hasta entonces se puede deshacer"
+        }
+        if estado == "dudoso" {
+            sobre["aviso"] = "el proveedor no confirmó: se comprueba en Enviados por su Message-ID antes de reintentar, no se manda dos veces"
+        }
+
         bloqueo.withLock {
             enviados.append(
                 (
-                    id: "c_000000000099",
+                    id: idCorreo,
                     para: para,
-                    asunto: argumentos["asunto"] as? String ?? "",
+                    asunto: asunto,
                     texto: cuerpo,
                     idempotencia: idempotencia
                 )
