@@ -1,0 +1,34 @@
+{
+  "escucha": "127.0.0.1",
+  "puerto": 8790,
+  "datos": "/var/lib/atenea-puerta",
+  "origen": "https://atenea.ejemplo.com",
+  "rpNombre": "Atenea",
+  "sesionDias": 30,
+  "codigoArranqueMinutos": 30,
+  "emparejamientoMinutos": 5,
+  "recuperacionMinutos": 15,
+  "plazoAppMs": 2000,
+  "tamanoMaximo": 26214400,
+  "apps": [
+    {
+      "nombre": "correo",
+      "url": "http://127.0.0.1:8791",
+      "claveArchivo": "/run/credenciales/atenea/correo.clave",
+      "plazoMs": 2000,
+      "tamanoMaximo": 26214400,
+      "rutasPublicas": []
+    },
+    {
+      "nombre": "archivos",
+      "url": "http://127.0.0.1:8792",
+      "claveArchivo": "/run/credenciales/atenea/archivos.clave",
+      "plazoMs": 2000,
+      "tamanoMaximo": 26214400,
+      "rutasPublicas": [
+        "/api/v1/archivos/compartido/*",
+        "/archivos/compartido/*"
+      ]
+    }
+  ]
+}
