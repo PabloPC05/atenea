@@ -15,18 +15,24 @@ Node 22 o posterior y TypeScript. Todo lo que se guarda de una clave o de un tok
   solo uso y caducan a los cinco minutos, y el contador de la passkey se comprueba (un contador que no sube se
   rechaza: huele a copia).
 - **`/api/v1/dispositivos/*`**: códigos de emparejamiento de un solo uso de cinco minutos, en QR y en ocho
-  caracteres; claves de 32 bytes que se enseñan una sola vez; permisos `leer`/`enviar`/`gestionar`; listar y
-  revocar (vale en la petición siguiente).
+  caracteres del **base32 de Crockford** (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, sin `I`, `L`, `O` ni `U`; se lee sin
+  distinguir mayúsculas y con `I`/`L` por `1` y `O` por `0`); el QR lleva ese código y nada más (v0.4). Claves de
+  32 bytes que se enseñan una sola vez; permisos `leer`/`enviar`/`gestionar`; listar y revocar (vale en la
+  petición siguiente). `GET /api/v1/dispositivos/quien` (§4.3, v0.6) y su alias `/yo` dicen quién llama y con
+  qué permisos, que es lo que pide el comando `atenea`.
 - **El reparto**: `/api/v1/<app>/…` va al servidor de la app, quitando el prefijo; la web de cada app, en
   `/<app>/…`. Las **rutas públicas** que declara cada app pasan sin sesión, con sujeto `anonimo` y sin
   permisos.
-- **Rutas raras, fuera**: una ruta con `%2f`, `%5c`, `%00`, `//` o `..` se rechaza con 400 antes de mirar a qué
-  app va. Se mira la ruta tal y como llega, la que deja el parser de URLs y la decodificada una vez, así que un
-  `..%2f` no puede meter una ruta pública dentro de una privada. Las `X-Atenea-*` que mande el cliente se tiran:
-  las pone la puerta.
+- **Rutas raras, fuera**: una ruta con `%2f`, `%5c`, `%00`, `//`, `..` o `..;` se rechaza con 400 antes de mirar a
+  qué app va. Se miran la ruta tal y como llega, la que deja el parser de URLs y las dos decodificaciones de
+  cada una, así que un `..%2f` o un `%252e%252e` no pueden meter una ruta pública dentro de una privada. Las
+  `X-Atenea-*` que mande el cliente se tiran: las pone la puerta. Las rutas de notas con sus `/`
+  (`/api/v1/memoria/notas/proyectos/atenea.md`) no son raras: pasan tal cual (§6).
 - **La firma** (§4.4): `X-Atenea-Sujeto`, `X-Atenea-Permisos`, `X-Atenea-Hora` y `X-Atenea-Firma` (HMAC-SHA256).
-- **`/api/v1/buscar`** (§7): todas las apps a la vez, con un plazo por app; la que no contesta sale en
-  `parciales` y no frena a las demás.
+- **`/api/v1/buscar`** (§7): todas las apps a la vez, con un plazo por app; la que no contesta sale en `caidas`
+  (v0.4) y en `parciales`, y no frena a las demás. Cada resultado lleva su `app`, `ruta_web` puede ser `null`
+  (una app sin web, como la memoria) y `siguiente` es **una sola cadena opaca** con el cursor de cada app dentro
+  (§5, v0.4): al volver en `?despues=`, cada app recibe el suyo.
 - **`/api/v1/eventos`** (§8): Server-Sent Events de todas las apps juntos, con `Last-Event-ID` y latido.
 - **Los avisos al iPhone** (§8): guarda los tokens de APNs de cada dispositivo y la clave `.p8`, y manda el
   aviso cuando un evento lo pide.
@@ -138,8 +144,10 @@ Están aquí para que se puedan discutir, no porque sean invisibles:
    idempotentes por naturaleza (crear un código que caduca, revocar), y guardar la respuesta de `emparejar`
    dejaría la clave del dispositivo recuperable en la base de datos, en contra de §4.2.
 5. **El QR** se entrega como `data:` URL con un SVG, en la misma respuesta que crea el código: así la puerta no
-   guarda el código en claro (solo su `sha256`) y no hay que volver a pedirlo. La web del dueño pinta ese
-   `data:` directamente; no hay ninguna ruta que sirva el QR aparte.
+   guarda el código en claro (solo su `sha256`) y no hay que volver a pedirlo. Lleva **el código y nada más**
+   (§4.2, v0.4), porque la app ya sabe a qué puerta habla; el `enlace` `atenea://emparejar?…` va aparte, en la
+   misma respuesta, para quien lo pueda abrir. La web del dueño pinta ese `data:` directamente; no hay ninguna
+   ruta que sirva el QR aparte.
 6. **Un solo origen, sin CORS**. La puerta no pone `Access-Control-Allow-Origin`: no quiere que nadie la llame
    desde otro sitio con una cookie.
 7. **`anonimo`** llega con la cabecera `X-Atenea-Permisos` vacía, no sin cabecera.
