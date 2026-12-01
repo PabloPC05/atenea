@@ -400,6 +400,31 @@ test('una ruta normal, con su consulta y sus acentos, sigue pasando', async () =
   });
 });
 
+test('las rutas de notas con sus / pasan la validación y llegan a la app tal cual', async () => {
+  const memoria = await levantarJuguete({ clave: CLAVE_CORREO, nombre: 'memoria' });
+  const puerta = await crearPuertaDePrueba({ apps: [appConfig('memoria', memoria.url, CLAVE_CORREO)] });
+  try {
+    const agente = crearAgente(puerta.base, { permisos: ['leer'] });
+    const cabeceras = { authorization: `Bearer ${agente.clave}` };
+
+    // El id de una nota es su ruta (§6, v0.5) y va con sus `/`, nunca con `%2f`.
+    const nota = await pedirCrudo(puerta.url, '/api/v1/memoria/notas/proyectos/atenea.md', cabeceras);
+    assert.notEqual(codigoDeError(nota.json()), 'ruta_invalida', 'una ruta de nota no es una ruta rara');
+    assert.equal(nota.estado, 404, 'el juguete no tiene esa ruta, pero la ha visto él');
+    assert.equal(memoria.peticiones.at(-1)?.ruta, '/notas/proyectos/atenea.md');
+    assert.equal(memoria.peticiones.at(-1)?.firmaValida, true);
+
+    const resolver = await pedirCrudo(puerta.url, '/api/v1/memoria/resolver/proyectos/atenea.md', cabeceras);
+    assert.notEqual(codigoDeError(resolver.json()), 'ruta_invalida');
+    assert.equal(resolver.estado, 404);
+    assert.equal(memoria.peticiones.at(-1)?.ruta, '/resolver/proyectos/atenea.md');
+    assert.equal(memoria.peticiones.at(-1)?.firmaValida, true);
+  } finally {
+    await puerta.cerrar();
+    await memoria.cerrar();
+  }
+});
+
 test('las X-Atenea-* que mande el cliente se quitan y no llegan a la app', async () => {
   await conLaPuerta(async ({ url, base, correo }) => {
     const agente = crearAgente(base, { permisos: ['leer'] });
