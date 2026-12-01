@@ -724,12 +724,23 @@ test("la ruta pública se llama /compartido y /publico sigue valiendo; un token 
     const porPublico = await fetch(`${base}/publico/${token}`);
     assert.equal(porPublico.status, 200, "el nombre viejo sigue valiendo");
 
+    // Y con la cabecera que manda un navegador, que es la que hace que la web pinte la página del enlace: un `%zz` es
+    // la página de «este enlace no vale», nunca un 500.
     for (const ruta of ["/compartido/%zz", "/publico/%zz"]) {
       const rota = await fetch(`${base}${ruta}`);
       assert.equal(rota.status, 404, `${ruta} no es un token`);
       const cuerpo = await rota.json();
       assert.equal(cuerpo.error.codigo, "no_encontrado");
+
+      const navegador = await fetch(`${base}${ruta}`, { headers: { accept: "text/html,application/xhtml+xml" } });
+      assert.equal(navegador.status, 404, `${ruta} en el navegador tampoco es un 500`);
+      assert.match(await navegador.text(), /Este enlace no vale/);
     }
+
+    // La vista previa con un ID mal codificado, firmada: 404 y no un 500.
+    const vistaRota = await pedir({ ruta: "/ver/%zz", permisos: "leer" });
+    assert.equal(vistaRota.estado, 404);
+    assert.equal(vistaRota.datos.error.codigo, "no_encontrado");
   });
 });
 

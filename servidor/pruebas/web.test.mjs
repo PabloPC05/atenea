@@ -295,6 +295,22 @@ test("la vista previa, firmada: el PDF en línea, lo que ejecuta no, y sin permi
   });
 });
 
+test("una dirección mal codificada es un 404, no un 500", async () => {
+  // `%zz` no se puede decodificar. Antes se colaba hasta `decodeURIComponent` sin `try` y salía un 500 `error_interno`
+  // con su traza en el registro, que cualquiera provoca sin credencial. Es lo mismo que ya hacía `servidor.mjs`.
+  for (const ruta of ["/compartido/%zz", "/publico/%zz"]) {
+    const respuesta = await pedir(ruta, { rutaOriginal: `/api/v1/archivos${ruta}`, acepta: "text/html" });
+    assert.equal(respuesta.status, 404, `«${ruta}» no es un token`);
+    assert.match(await respuesta.text(), /Este enlace no vale/);
+    assert.equal(respuesta.headers.get("content-security-policy"), CSP);
+  }
+
+  // Y en una ruta estática tampoco se rompe: se cae en la web, como cualquier ruta que no existe.
+  const estatico = await pedir("/estaticos/%zz.js");
+  assert.equal(estatico.status, 200, "no es un estático: lo decide la web");
+  assert.match(await estatico.text(), /<base href="\/archivos\/">/);
+});
+
 test("la hoja de la página pública se sirve sin sesión y es la de la suite", async () => {
   // La página la pide en su mismo prefijo (`./compartido.css`): tiene que estar donde el navegador la va a buscar.
   for (const ruta of ["/compartido/compartido.css", "/publico/compartido.css"]) {

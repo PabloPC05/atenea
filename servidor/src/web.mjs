@@ -188,18 +188,26 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     res.end(cuerpo);
   }
 
+  /**
+   * Un trozo de la ruta decodificado, o `null` si viene mal (`%zz`, un `%` suelto). Una dirección rota es un 404 —o la
+   * página que dice que no vale—, no un 500 con su traza en el registro: es el mismo cuidado que ya tiene
+   * `servidor.mjs` con las rutas públicas, y aquí no puede haber uno distinto.
+   */
+  function trozoDecodificado(crudo) {
+    try {
+      return decodeURIComponent(crudo);
+    } catch {
+      return null;
+    }
+  }
+
   /** Los trozos de una ruta sin decodificaciones raras: ni `..`, ni barras escondidas, ni bytes nulos. */
   function trozosSeguros(ruta) {
     const trozos = [];
     for (const crudo of ruta.split("/")) {
       if (crudo === "") continue;
-      let trozo;
-      try {
-        trozo = decodeURIComponent(crudo);
-      } catch {
-        return null;
-      }
-      if (trozo === "" || trozo === "." || trozo === "..") return null;
+      const trozo = trozoDecodificado(crudo);
+      if (trozo === null || trozo === "" || trozo === "." || trozo === "..") return null;
       if (trozo.includes("/") || trozo.includes("\\") || trozo.includes("\0")) return null;
       trozos.push(trozo);
     }
@@ -252,9 +260,12 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     return true;
   }
 
-  /** La página de un enlace para compartir, para quien lo abre en el navegador (sin sesión y sin firma). */
+  /**
+   * La página de un enlace para compartir, para quien lo abre en el navegador (sin sesión y sin firma). Con `token`
+   * `null` (una dirección mal codificada) se enseña la misma página de siempre: la que dice que ese enlace no vale.
+   */
   function paginaDeEnlace(res, token) {
-    const fila = enlaces.porToken(token);
+    const fila = token === null ? null : enlaces.porToken(token);
     const vale =
       fila !== null && fila.revocado === null && Date.parse(fila.caduca) > Date.now() && Number(fila.usos_hechos) < Number(fila.usos);
 
@@ -385,7 +396,8 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     const enlace = ENLACE_PUBLICO.exec(ruta);
     if (enlace !== null) {
       if (cabecera(req, "accept").includes("text/html") && url.searchParams.get("descargar") !== "1") {
-        return paginaDeEnlace(res, decodeURIComponent(enlace[1]));
+        // Un `%zz` no es un token: la página de «este enlace no vale», no un 500.
+        return paginaDeEnlace(res, trozoDecodificado(enlace[1]));
       }
       // Ni página ni bytes aquí: los bytes (y el `PUT` de un enlace de subida) los sirve el servidor, que es quien
       // sabe de enlaces. Lo que no puede pasar es que esta ruta acabe en el `index.html` de la web.
