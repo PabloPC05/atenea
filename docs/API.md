@@ -1,0 +1,220 @@
+# La API del servidor de correo
+
+La API de Correo de Atenea: rutas en español y en minúsculas bajo `/api/v1/correo/…`, JSON en UTF-8, la firma y los permisos del
+contrato común (§4.4 y §5) y las acciones del prototipo con sus nombres de siempre. Lo que se aparta del prototipo está al final,
+en [Lo que cambia respecto al prototipo](#lo-que-cambia-respecto-al-prototipo).
+
+## Cómo se llama
+
+- **Quien llama es la puerta**, no la app: cada petición llega firmada. El servidor no mira ni guarda quién es; decide con los
+  permisos que le llegan y, si no cuadra la firma, contesta `401` antes de mirar nada más.
+- `Authorization` **no** se usa: la credencial de la app se queda en la puerta. Aquí llegan estas cabeceras:
+  - `X-Atenea-Sujeto`: `sesion:<id>`, `dispositivo:<id>` o `agente:<id>`;
+  - `X-Atenea-Permisos`: `leer`, `enviar`, `gestionar` (separados por coma; `gestionar` incluye los otros dos);
+  - `X-Atenea-Hora`: epoch en milisegundos;
+  - `X-Atenea-Firma`: HMAC-SHA256 en hex (minúscula) de
+    `<método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>`, con la clave que comparten la puerta y
+    este servidor.
+- La firma vale **±30 s**. Sin clave configurada, el servidor **falla cerrado**: `503` y no atiende nada.
+- La ruta de la firma es la que llega, con su barra de consulta tal cual (`/api/v1/correo/correos?limite=20`). El prefijo de la
+  puerta puede venir entero, a medias o quitado: `/api/v1/correo/buscar`, `/api/v1/buscar` y `/buscar` son el mismo recurso,
+  porque la puerta reparte por prefijo y no siempre quita los mismos trozos.
+- `Idempotency-Key` en cualquier escritura: la misma clave, del mismo sujeto, en 24 h devuelve **la misma respuesta** sin repetir el
+  efecto. Las respuestas repetidas llevan `idempotente: true`. Sin clave, cada petición es suya.
+
+```
+GET /api/v1/correo/correos?limite=20
+X-Atenea-Sujeto: agente:ordenador
+X-Atenea-Permisos: leer
+X-Atenea-Hora: 1790000000000
+X-Atenea-Firma: 4f1c…9a
+```
+
+## Errores
+
+El código HTTP que toque y:
+
+```json
+{ "error": { "codigo": "texto_corto", "mensaje": "frase en español" } }
+```
+
+Algunos se devuelven también dentro de una lista (cuando se piden varios correos y uno falla, el resto sigue valiendo).
+
+## Rutas
+
+Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
+
+| Método | Ruta | Permiso | Qué hace |
+|---|---|---|---|
+| `GET` | `/salud` | `salud` | cómo va: cuentas, sincronización, pendientes de metadatos, espera por cuota y cola de escrituras |
+| `GET` | `/buscar?q=&limite=&cuenta=&carpeta=` | `buscar` | búsqueda (§7): `{ total, resultados: [ { id, tipo, titulo, resumen, fecha, ruta_web } ] }` |
+| `GET` | `/correos?limite=&despues=&q=&carpeta=&cuenta=&desde=&hasta=&no_leidos=` | `correos` | la lista paginada: `{ correos, siguiente }` |
+| `GET` | `/correos/<id>` | `leer` | un correo entero (baja el cuerpo si no está en la copia) |
+| `GET` | `/correos/<id>/hilo` | `hilo` | la conversación, del más viejo al más nuevo |
+| `GET` | `/correos/<id>/adjuntos/<n>` | `adjunto` | los bytes del adjunto `n` (0, 1, …), con su tipo y su nombre |
+| `GET` | `/carpetas` | `carpetas` | las carpetas de cada cuenta y sus no leídos |
+| `GET` | `/borradores` | `borradores` | los borradores que hay |
+| `GET` | `/reglas` | `reglas` | las reglas y lo que hacen |
+| `GET` | `/sin_confirmar` | `sin_confirmar` | envíos que pudieron salir y no se reintentan solos |
+| `GET` | `/envios?estado=&cuenta=&limite=` | `envios` | los envíos con su estado (retenido, enviado, dudoso, deshecho, fallido) |
+| `POST` | `/envios/<id>/deshacer` | `enviar` | deshace un envío **retenido** (si ya salió: `409 no_se_puede_deshacer`) |
+| `GET` | `/resolver/<id>` | `resolver` | la ficha del correo para citarlo (§6): título, fecha, `cita`, `ruta_web` |
+| `GET` | `/usos/<id>` | `usos` | qué notas de la memoria lo citan |
+| `GET` | `/eventos` | `eventos` | el flujo SSE (§8), con `Last-Event-ID` |
+| `GET` | `/cuentas` | `cuentas` | las cuentas dadas de alta (sin secretos) |
+| `POST` | `/cuentas` | `crear_cuenta` | **alta** de una cuenta: `{ correo, tipo, preset, servidores, usuario, contrasena, oauth, nombre }` |
+| `POST` | `/cuentas/<id>/probar` | `probar_cuenta` | abre IMAP y SMTP de verdad y cuenta lo que pasa (no manda nada) |
+| `POST` | `/cuentas/<id>/autorizar` | `crear_cuenta` | devuelve `{ url }` del consentimiento OAuth |
+| `GET` | `/oauth/volver?code=&state=` | `leer` | la vuelta del consentimiento: canjea el código y guarda el refresco |
+| `DELETE` | `/cuentas/<id>` | `borrar_cuenta` | **baja** de la cuenta aquí (el buzón del proveedor no se toca) |
+
+Las acciones del prototipo se llaman igual y se pueden pedir de dos formas: `POST /api/v1/correo/<accion>` (la de siempre) o
+`POST /api/v1/correo/acciones/<accion>`. La respuesta es **el resultado de la acción tal cual**, sin envoltorio.
+
+### La colisión de `cuentas`, resuelta
+
+En el prototipo, `cuentas` era una acción que **listaba**. Con el alta por la API, `POST /api/v1/correo/cuentas` es el **alta** (es
+un recurso, y se crea con `POST`). Para listar siguen valiendo las tres formas que ya usan las apps:
+
+- `GET /api/v1/correo/cuentas`,
+- `POST /api/v1/correo/acciones/cuentas`,
+- `POST /api/v1/correo/cuentas` **no**: esa crea.
+
+## Acciones
+
+Las del prototipo, con su nombre, sus argumentos y su resultado. Los `ids` son los del contrato (§6), `c_…`; por dentro se acepta
+también el id interno del prototipo (no sale en ninguna respuesta).
+
+| Acción | Permiso | Obligatorios | Respuesta |
+|---|---|---|---|
+| `cuentas` | `leer` | — | la lista de cuentas |
+| `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos }` con `con_total` |
+| `correos` | `leer` | — | `{ correos, siguiente }` |
+| `leer` | `leer`¹ | `id` (o `ids`) | el correo, o una lista con el error de cada uno (hasta 20) |
+| `hilo` | `leer` | `id` | `[ { id, id_c, fecha, de, para, asunto, texto } ]` |
+| `adjunto` | `leer` | `id`, `indice` | `{ nombre, tipo, tamano, contenido (base64) }` |
+| `guardar_adjunto` | `gestionar` | `id`, `indice` | `{ guardado, ruta, tamano }` |
+| `mover` | `gestionar` | `ids`, `destino` | `{ hechos, errores }` |
+| `etiquetar` | `gestionar` | `ids`, `carpeta` | `{ hechos, errores }` |
+| `marcar` | `gestionar` | `ids` | `{ hechos, errores }` |
+| `carpetas` | `leer` | — | `[ { cuenta, carpetas } ]` |
+| `crear_carpeta` | `gestionar` | `nombre` | `{ hechos, errores }` |
+| `renombrar_carpeta` | `gestionar` | `carpeta`, `nombre` | `{ hechos, errores }` |
+| `borrar_carpeta` | `gestionar` | `carpeta` | `{ hechos, errores }` |
+| `enviar` | `enviar` | `para`, `asunto` | `{ id, id_c, envio, estado, de, para, retiene_hasta, deshacer }` (ver [Envíos](#envíos)) |
+| `guardar_borrador` | `enviar` | — | `{ id, id_c, version, borrador, de, para }` |
+| `leer_borrador` | `leer` | `id` | el borrador entero, con `cco` y `version` |
+| `enviar_borrador` | `enviar` | `id` | `{ id, id_c, estado: "enviado" }` (Gmail; por IMAP todavía no) |
+| `borrar_borrador` | `enviar` | `id` | `{ id, id_c, estado: "borrado" }` |
+| `preparar` | `leer` | `id` | la respuesta o el reenvío montados: `para`, `cc`, `asunto`, `citado`, `enRespuestaA`, `referencias` |
+| `sin_confirmar` | `leer` | — | `{ cuantos, envios }` |
+| `descartar_sin_confirmar` | `gestionar` | — | `{ descartados }` |
+| `reglas` | `leer` | — | la lista de reglas |
+| `crear_regla` | `gestionar` | — | la regla creada |
+| `editar_regla` | `gestionar` | `id` | la regla editada |
+| `borrar_regla` | `gestionar` | `id` | `{ borrada }` |
+| `aplicar_regla` | `gestionar` | `id` | `{ aplicada, hechos, errores }` |
+| `responder` | `enviar` | `id` | como `enviar`, con el destinatario y el asunto ya puestos |
+| `reenviar` | `enviar` | `id`, `para` | como `enviar` |
+| `resolver` | `leer` | `id` | la ficha para citar |
+| `usos` | `leer` | `id` | `{ id, cita, usos }` |
+| `envios` | `leer` | — | la lista de envíos |
+| `deshacer_envio` | `enviar` | `id` | `{ deshecho, envio, id, estado }` |
+| `borradores` | `leer` | — | la lista de borradores |
+| `al_dia` | `gestionar` | — | `{ [cuenta]: { nuevos, error?, esperaMs? } }` |
+| `salud` | `leer` | — | como `GET /salud` |
+| `eventos` | `leer` | — | (por la API es un flujo SSE; como acción, los últimos) |
+
+¹ `leer` con `marcar_leido` **escribe** en el buzón: pide `gestionar`, no `leer`. Es la única acción de lectura que cambia algo, y
+el servidor decide con la misma función que comprueba el permiso, así que lo que se comprueba y lo que se hace no pueden discrepar.
+
+### Envíos
+
+`enviar` **retiene** el mensaje unos segundos (`ATENEA_CORREO_RETENCION`, 5 por defecto) para poder deshacerlo:
+
+- `estado: "retenido"`: todavía no ha salido. Trae `retiene_hasta` y `deshacer` (`/envios/<id>/deshacer`).
+- `estado: "enviado"`: ya salió. Si el proveedor rechazó a algún destinatario y a otros no, trae `rechazados` (la copia en Enviados
+  se guarda igual).
+- `estado: "dudoso"`: el proveedor no confirmó. **No se reenvía a ciegas**: se busca en Enviados por su `Message-ID` (Gmail
+  `rfc822msgid:`, IMAP `UID SEARCH HEADER Message-ID`) y se resuelve. Mientras, se ve en `sin_confirmar`.
+- Si el servidor de salida no responde, el envío se queda guardado y el reloj lo reintenta: `503 envio_en_espera`.
+- La Cco: a Gmail se le manda **con** `Bcc:` (si no, se pierde), al SMTP sin ella (se manda a cada destinatario), y la copia de
+  Enviados la conserva.
+
+### Borradores con versiones
+
+`guardar_borrador` sin `id` crea (versión 1). Con `id`, **hace falta `version`** (la que devolvió `leer_borrador`):
+
+- `400 falta_version` si no viene;
+- `409 conflicto_de_version` si la que mandas no es la actual (con `detalle.version_actual`);
+- `409 borrador_enviado` / `409 borrador_borrado` si mientras tanto se envió o se borró en otro sitio.
+
+Así una edición vieja no pisa una nueva.
+
+### Cuentas
+
+El alta (`POST /cuentas`) acepta:
+
+```json
+{ "correo": "ana@ejemplo.com", "tipo": "imap", "preset": "icloud" }
+{ "correo": "ana@ejemplo.com", "tipo": "imap", "servidores": { "imap": { "host": "imap.ejemplo.com", "puerto": 993 }, "smtp": { "host": "smtp.ejemplo.com", "puerto": 587 } }, "usuario": "ana", "contrasena": "…" }
+{ "correo": "ana@ejemplo.com", "tipo": "gmail", "oauth": { "proveedor": "google", "cliente": "…", "secreto": "…" } }
+```
+
+- Los **presets** (`icloud`, `gmail`, `google`, `microsoft`, `outlook`) traen los servidores.
+- Con `contrasena` se guarda en un archivo de secretos (`<id>.clave`, `0600`).
+- Con `oauth` la cuenta queda pendiente: se llama a `/cuentas/<id>/autorizar`, se abre la `url`, y la vuelta a
+  `/oauth/volver?code=&state=` guarda el refresco. El `state` es de un solo uso.
+- Errores: `400 falta_correo`, `400 cuenta_mal`, `409 cuenta_repetida`, `400 falta_servidor`, `400 falta_permiso`,
+  `400 falta_cliente_oauth`, `400 falta_oauth`.
+
+Guías: [`AUTORIZACION-GOOGLE.md`](AUTORIZACION-GOOGLE.md) y [`AUTORIZACION-MICROSOFT.md`](AUTORIZACION-MICROSOFT.md).
+
+## Paginación
+
+`?limite=` (50 por defecto, **200 como mucho**; lo que pase se recorta) y `?despues=<cursor>`. El cursor es opaco (base64url de
+`fecha|id`) y no se interpreta: se manda tal cual vino en `siguiente`. Cuando no hay más, `siguiente` es `null`.
+
+## Eventos
+
+`GET /api/v1/correo/eventos` es un flujo SSE (§8):
+
+```
+id: 12
+data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":{"ids":["c_3hq8z0v2k1ma"],"cuantos":1,"avisar":true}}
+```
+
+- `Last-Event-ID` (o `?desde=`) pide los que ya pasaron: no se pierde nada al reconectar.
+- `correo_nuevo` lleva `datos.avisar: true`: es el que la puerta convierte en aviso al iPhone.
+- Hay un cupo de flujos abiertos aparte del de peticiones: si se llena, `503 demasiados_flujos`.
+- Un latido cada 25 s para que no se caiga la conexión.
+
+## Límites
+
+- Cuerpo de la petición: **20 MB** (`413 cuerpo_enorme`).
+- Trabajo por petición: **110 s** (`504`); los envíos retenidos y la sincronización van por su lado.
+- Conexiones: 64; flujos de eventos: aparte.
+- `Idempotency-Key` de más de 200 caracteres: `400 clave_larga`.
+
+## Lo que cambia respecto al prototipo
+
+Conservadas las acciones con su nombre, sus argumentos y su resultado (las apps de Apple y otro agente ya están programados contra
+esa lista), esto es lo que **no** es igual:
+
+| Qué | Prototipo | Aquí |
+|---|---|---|
+| IDs | `cuenta.g.gid` / `cuenta.sha1.uid` | `c_` + 12 base32 del `Message-ID` normalizado (§6), fijo aunque se mueva; el de dentro se queda para hablar con el proveedor y no sale |
+| Respuesta de una acción | `{ ok, resultado }` | el resultado tal cual; los errores, `{ error: { codigo, mensaje } }` (§5) |
+| Errores | texto suelto | código corto, frase en español y el HTTP que toque |
+| Paginación | `limite` y poco más | `limite`/`despues` con cursor opaco y `siguiente` |
+| Idempotencia | no | `Idempotency-Key`, 24 h, por sujeto |
+| Envíos | directos | retenidos (configurable) con `deshacer_envio`, y los dudosos se comprueban por `Message-ID`; nunca se reenvían a ciegas |
+| Borradores | sin versión | con versiones: una edición vieja no pisa una nueva, y avisa si se envió o borró |
+| Cuentas | cableadas en la instalación | alta, prueba, autorización y baja por la API, con presets y secretos en archivos |
+| `cuentas` | acción que lista | el listado sigue (`GET /cuentas`, `POST /acciones/cuentas`); `POST /cuentas` es el alta |
+| Prefijo | `/api/v1/correo/…` | el mismo, y también `/api/v1/…` y `/…` (la puerta quita lo que quiera) |
+| Socket de la caja y claves TCP | sí | fuera: la puerta es la única que habla con las apps |
+| Evento de correo nuevo | `nuevo` | `correo_nuevo`, con ids `c_` y `datos.avisar: true` |
+| `buscar` | solo la copia | la copia, y `buscar --servidor` fuerza una pasada (salvo en solo lectura) |
+| Modo solo lectura | sí | sí, y cubre también las carpetas y `buscar --servidor`; la cola no corre |
+| Cuota de Gmail | cupo y espera | igual, y un 403 en los metadatos **para la cuenta** (no se apunta el `historyId`); la lista de pendientes se ve en `/salud` |

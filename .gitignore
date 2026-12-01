@@ -1,0 +1,12 @@
+# Nada de datos ni de secretos en el repo (contrato §11).
+*.db
+*.db-wal
+*.db-shm
+datos/
+secretos/
+envios/
+result
+result-*
+.direnv/
+node_modules/
+*.log

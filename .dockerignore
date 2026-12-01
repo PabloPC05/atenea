@@ -1,0 +1,12 @@
+.git
+.gitignore
+docs
+result
+result-*
+**/*.db
+**/*.db-wal
+**/*.db-shm
+secretos
+datos
+envios
+node_modules

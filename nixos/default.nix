@@ -1,0 +1,189 @@
+# El módulo de NixOS del servidor de correo de Atenea.
+#
+#   imports = [ inputs.atenea-correo.nixosModules.default ];
+#   services.atenea-correo = {
+#     enable = true;
+#     url = "https://atenea.ejemplo.com";
+#   };
+#
+# Crea su usuario, su carpeta de datos (`/var/lib/atenea-correo`, 0700) y el servicio, con la clave de la puerta como credencial
+# de systemd (un archivo, nunca una variable que salga en el journal). **No** abre el puerto: escucha en 127.0.0.1 y solo la puerta
+# de Atenea habla con él. Los secretos de las cuentas (contraseñas de aplicación y `refresh_token`) los escribe el propio servicio en
+# `<datos>/secretos` con 0600 la primera vez que se da de alta una cuenta por la API.
+{ self }:
+
+{ config, lib, pkgs, ... }:
+
+let
+  cfg = config.services.atenea-correo;
+  paquetePorDefecto = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+in
+{
+  options.services.atenea-correo = {
+    enable = lib.mkEnableOption "el servidor de correo de Atenea";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = paquetePorDefecto;
+      defaultText = lib.literalExpression "self.packages.\${pkgs.stdenv.hostPlatform.system}.default";
+      description = "El paquete del servidor de correo.";
+    };
+
+    usuario = lib.mkOption {
+      type = lib.types.str;
+      default = "atenea-correo";
+      description = "El usuario con el que corre el servicio (y el dueño de la carpeta de datos).";
+    };
+
+    grupo = lib.mkOption {
+      type = lib.types.str;
+      default = "atenea-correo";
+      description = "El grupo del servicio.";
+    };
+
+    datos = lib.mkOption {
+      type = lib.types.path;
+      default = "/var/lib/atenea-correo";
+      description = "La carpeta de datos: la base, los envíos retenidos y los secretos.";
+    };
+
+    host = lib.mkOption {
+      type = lib.types.str;
+      default = "127.0.0.1";
+      description = "Dónde escucha la API. Por defecto, solo en la propia máquina.";
+    };
+
+    puerto = lib.mkOption {
+      type = lib.types.port;
+      default = 8791;
+      description = "El puerto de la API.";
+    };
+
+    url = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        La dirección pública de la instalación (`ATENEA_URL`): a donde vuelve el consentimiento de OAuth. Sin ella, las cuentas de
+        Google y Microsoft no se pueden autorizar.
+      '';
+    };
+
+    clavePuertaFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        El archivo con la clave que comparte con la puerta de Atenea (32 caracteres o más). Se monta como credencial de systemd
+        (`LoadCredential`), así que no aparece en el entorno del proceso ni en el journal. Si se deja en `null`, se lee de
+        `<datos>/secretos/clave-puerta`, que es donde la deja la puerta.
+      '';
+    };
+
+    soloLectura = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "No escribir nada en ningún buzón: ni enviar, ni marcar, ni carpetas. La copia local se sigue bajando.";
+    };
+
+    retencionSegundos = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 5;
+      description = "Cuántos segundos se retiene un envío para poder deshacerlo (0, sin retención).";
+    };
+
+    cuotaGmail = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1500;
+      description = "Unidades de la API de Gmail por minuto y cuenta (la de Google es 15.000 y la comparten otros clientes).";
+    };
+
+    ventanaDias = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 180;
+      description = "Los días de correo que se bajan la primera vez.";
+    };
+
+    maxInicial = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 3000;
+      description = "El tope de correos de esa primera ventana (por correo, no por página).";
+    };
+
+    memoria = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "La carpeta de la memoria, para `usos` (qué notas citan un correo).";
+    };
+
+    entorno = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = { ATENEA_GOOGLE_CLIENTE = "1234-abc.apps.googleusercontent.com"; };
+      description = ''
+        Variables de entorno de más para el servicio. **Nada que sea un secreto**: para eso están los archivos. Los clientes OAuth y
+        la ruta de sus secretos, por ejemplo.
+      '';
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    users.users.${cfg.usuario} = {
+      isSystemUser = true;
+      group = cfg.grupo;
+      home = cfg.datos;
+      description = "Correo de Atenea";
+    };
+    users.groups.${cfg.grupo} = { };
+
+    systemd.services.atenea-correo = {
+      description = "Correo de Atenea";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+
+      serviceConfig = {
+        Type = "simple";
+        User = cfg.usuario;
+        Group = cfg.grupo;
+        ExecStart = "${cfg.package}/bin/atenea-correo";
+        Restart = "always";
+        RestartSec = 5;
+        # La carpeta de datos y sus permisos (0700: dentro están los secretos).
+        StateDirectory = "atenea-correo";
+        StateDirectoryMode = "0700";
+        WorkingDirectory = cfg.datos;
+        # Nada de privilegios que no hagan falta.
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadWritePaths = [ cfg.datos ];
+        CapabilityBoundingSet = "";
+        AmbientCapabilities = "";
+        RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
+        UMask = "0077";
+      } // lib.optionalAttrs (cfg.clavePuertaFile != null) {
+        LoadCredential = "clave-puerta:${cfg.clavePuertaFile}";
+      };
+
+      environment = {
+        ATENEA_CORREO_DATOS = cfg.datos;
+        ATENEA_CORREO_HOST = cfg.host;
+        ATENEA_CORREO_PUERTO = toString cfg.puerto;
+        ATENEA_CORREO_SOLO_LECTURA = if cfg.soloLectura then "1" else "0";
+        ATENEA_CORREO_RETENCION = toString cfg.retencionSegundos;
+        ATENEA_CORREO_CUOTA_GMAIL = toString cfg.cuotaGmail;
+        ATENEA_CORREO_VENTANA_DIAS = toString cfg.ventanaDias;
+        ATENEA_CORREO_MAX_INICIAL = toString cfg.maxInicial;
+      } // lib.optionalAttrs (cfg.url != null) {
+        ATENEA_URL = cfg.url;
+      } // lib.optionalAttrs (cfg.clavePuertaFile != null) {
+        # `%d` es la carpeta de credenciales de systemd: la clave no está en el entorno hasta que se monta.
+        ATENEA_CLAVE_PUERTA = "%d/clave-puerta";
+      } // lib.optionalAttrs (cfg.memoria != null) {
+        ATENEA_MEMORIA = toString cfg.memoria;
+      } // cfg.entorno;
+    };
+
+    # A propósito no hay `openFirewall`: la API escucha en 127.0.0.1 y la puerta de Atenea va por dentro de la máquina.
+  };
+}
