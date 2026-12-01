@@ -143,6 +143,59 @@ public struct ErrorCredencialIlegible: Error, Hashable, Sendable, LocalizedError
     }
 }
 
+/// Un Llavero que, si el del sistema no puede (un binario sin firmar, sin el derecho del Llavero), se repliega a uno en memoria.
+///
+/// Es lo que permite **probar la app en el simulador sin firmar** (emparejar y todo lo demás) sin dejar de usar el Llavero de
+/// verdad en un aparato con derechos. Cuando se repliega, lo dice en `usandoRespaldo` y la app puede avisar de que esa clave no
+/// sobrevive al cierre.
+public final class LlaveroConRespaldo: AlmacenCredenciales, @unchecked Sendable {
+    private let principal: any AlmacenCredenciales
+    private let respaldo: any AlmacenCredenciales
+    private let bloqueo = NSLock()
+    private var replegado = false
+
+    /// Si ha hecho falta el de memoria (el del sistema no dejaba).
+    public var usandoRespaldo: Bool {
+        bloqueo.withLock { replegado }
+    }
+
+    public init(principal: any AlmacenCredenciales = Llavero(), respaldo: any AlmacenCredenciales = LlaveroEnMemoria()) {
+        self.principal = principal
+        self.respaldo = respaldo
+    }
+
+    public func guardar(_ credencial: CredencialDispositivo) throws {
+        do {
+            try principal.guardar(credencial)
+        } catch {
+            guard Self.esPorFaltaDeDerechos(error) else { throw error }
+            bloqueo.withLock { replegado = true }
+            try respaldo.guardar(credencial)
+        }
+    }
+
+    public func leer(servidor: URL) throws -> CredencialDispositivo? {
+        if let guardada = try? principal.leer(servidor: servidor) { return guardada }
+        return try respaldo.leer(servidor: servidor)
+    }
+
+    public func todas() throws -> [CredencialDispositivo] {
+        if let todas = try? principal.todas(), !todas.isEmpty { return todas }
+        return try respaldo.todas()
+    }
+
+    public func borrar(servidor: URL) throws {
+        try? principal.borrar(servidor: servidor)
+        try respaldo.borrar(servidor: servidor)
+    }
+
+    /// `errSecMissingEntitlement` (-34018) y `errSecNotAvailable` (-25291): el binario no tiene derecho al Llavero.
+    static func esPorFaltaDeDerechos(_ error: any Error) -> Bool {
+        guard let error = error as? ErrorLlavero else { return false }
+        return error.estado == -34018 || error.estado == -25291
+    }
+}
+
 /// El Llavero de las pruebas: igual, pero en memoria y sin tocar el del sistema.
 public final class LlaveroEnMemoria: AlmacenCredenciales, @unchecked Sendable {
     private let bloqueo = NSLock()

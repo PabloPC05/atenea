@@ -242,4 +242,41 @@ struct PruebasLlavero {
         #expect(vuelta.configuracion.clave == "clave-de-verdad")
         #expect(vuelta.configuracion.servidor == credencial.servidor)
     }
+
+    @Test("Sin derecho al Llavero se usa el de memoria, y se dice")
+    func respaldoDelLlavero() throws {
+        let credencial = CredencialDispositivo(
+            dispositivoID: "d_1",
+            clave: "k",
+            servidor: URL(string: "https://ejemplo.com")!,
+            nombre: "iPhone",
+            permisos: .leer
+        )
+        let sinDerechos = LlaveroQueFalla(estado: -34018)
+        let llavero = LlaveroConRespaldo(principal: sinDerechos, respaldo: LlaveroEnMemoria())
+        #expect(!llavero.usandoRespaldo)
+        try llavero.guardar(credencial)
+        #expect(llavero.usandoRespaldo)
+        #expect(try llavero.leer(servidor: credencial.servidor) == credencial)
+        #expect(try llavero.todas() == [credencial])
+
+        // Un error que no es de derechos se dice, no se tapa.
+        let roto = LlaveroConRespaldo(principal: LlaveroQueFalla(estado: -1), respaldo: LlaveroEnMemoria())
+        do {
+            try roto.guardar(credencial)
+            Issue.record("ese error tenía que salir")
+        } catch let error as ErrorLlavero {
+            #expect(error.estado == -1)
+        }
+    }
+}
+
+/// Un Llavero que siempre falla, para probar el repliegue.
+private struct LlaveroQueFalla: AlmacenCredenciales {
+    let estado: Int32
+
+    func guardar(_ credencial: CredencialDispositivo) throws { throw ErrorLlavero(estado: estado) }
+    func leer(servidor: URL) throws -> CredencialDispositivo? { throw ErrorLlavero(estado: estado) }
+    func todas() throws -> [CredencialDispositivo] { throw ErrorLlavero(estado: estado) }
+    func borrar(servidor: URL) throws { throw ErrorLlavero(estado: estado) }
 }
