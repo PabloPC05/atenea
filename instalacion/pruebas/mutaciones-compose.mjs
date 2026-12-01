@@ -152,6 +152,42 @@ const MUTACIONES = [
 		mutar: (datos) => {
 			datos.services.archivos.environment.ATENEA_ESCUCHA = "127.0.0.1";
 		}
+	},
+	// Los cinco vecinos de lo de arriba que la comprobación no miraba (los vio la comprobación del PR, no la auditoría).
+	{
+		nombre: "con una capacidad de más",
+		que: "archivos con cap_add: [SYS_ADMIN] (cap_drop: [ALL] no sirve de nada así)",
+		mutar: (datos) => {
+			datos.services.archivos.cap_add = ["SYS_ADMIN"];
+		}
+	},
+	{
+		nombre: "con el socket de Docker montado",
+		que: "la puerta con /var/run/docker.sock (eso es el anfitrión entero)",
+		mutar: (datos) => {
+			datos.services.puerta.volumes.push({ type: "bind", source: "/var/run/docker.sock", target: "/var/run/docker.sock", bind: {} });
+		}
+	},
+	{
+		nombre: "con el PID del anfitrión",
+		que: "el correo con pid: host",
+		mutar: (datos) => {
+			datos.services.correo.pid = "host";
+		}
+	},
+	{
+		nombre: "con el IPC del anfitrión",
+		que: "la memoria con ipc: host",
+		mutar: (datos) => {
+			datos.services.memoria.ipc = "host";
+		}
+	},
+	{
+		nombre: "con /etc montado en una app",
+		que: "archivos con /etc montado de solo lectura",
+		mutar: (datos) => {
+			datos.services.archivos.volumes.push({ type: "bind", source: "/etc", target: "/etc", read_only: true, bind: {} });
+		}
 	}
 ];
 
@@ -177,5 +213,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 		for (const ciega of ciegas) console.error(`  - ${ciega}`);
 		process.exit(1);
 	}
-	console.log(`la comprobación del compose rechaza las ${mutaciones} mutaciones de la auditoría (privilegios, root, salidas, clave en claro, Dockerfiles, puertos, healthchecks)`);
+	console.log(
+		`la comprobación del compose rechaza las ${mutaciones} mutaciones (privilegios, capacidades, espacios de nombres, montajes, root, salidas, clave en claro, Dockerfiles, puertos, healthchecks)`
+	);
 }

@@ -3,7 +3,8 @@
 // Comprueba lo que deja el docker-compose.yml de verdad (`docker compose config --format json`): que solo la puerta se
 // publica y solo en 127.0.0.1, que las apps viven en la red interna y no salen a internet, que cada pieza se construye con
 // el Dockerfile de su repo, que la clave compartida viaja como secreto y nunca en una variable, que los contenedores no van
-// con privilegios de más y que los puertos de cada app coinciden con los que la puerta les da.
+// con privilegios de más (ni capacidades añadidas, ni espacios de nombres del anfitrión, ni montajes que no sean su volumen)
+// y que los puertos de cada app coinciden con los que la puerta les da.
 //
 // Se usa desde `pruebas/compose-config.sh` (con el compose resuelto) y desde `pruebas/mutaciones-compose.mjs` (que le mete
 // fallos a ese mismo compose y comprueba que esta comprobación los ve: si no los viera, no valdría para nada).
@@ -81,6 +82,14 @@ export function comprobar(datos, opciones = {}) {
 
 		// Datos en su volumen y convenciones del contrato.
 		mirar(volumenes(servicio).includes(`/var/lib/atenea-${pieza}`), `${pieza}: los datos van a /var/lib/atenea-${pieza} (van a ${volumenes(servicio).join(", ")})`);
+		// Y nada más: el único montaje es ese volumen, y es un volumen de Docker. Un `bind` del anfitrión
+		// (/var/run/docker.sock, /etc, la carpeta de alguien) es la puerta de atrás, y `read_only` no lo tapa.
+		for (const montaje of servicio.volumes ?? []) {
+			mirar(
+				montaje.type === "volume" && montaje.target === `/var/lib/atenea-${pieza}`,
+				`${pieza}: monta ${montaje.target ?? montaje} (${montaje.type ?? "?"}) y solo le toca el volumen de sus datos (/var/lib/atenea-${pieza})`
+			);
+		}
 		mirar(env.ATENEA_PUERTO === String(PUERTOS[pieza]), `${pieza}: ATENEA_PUERTO ${env.ATENEA_PUERTO} (tiene que ser ${PUERTOS[pieza]})`);
 		mirar(env.ATENEA_ESCUCHA === "0.0.0.0", `${pieza}: dentro del contenedor tiene que escuchar en 0.0.0.0 (es ${env.ATENEA_ESCUCHA})`);
 		mirar(env.ATENEA_DATOS === `/var/lib/atenea-${pieza}`, `${pieza}: ATENEA_DATOS ${env.ATENEA_DATOS}`);
@@ -91,6 +100,12 @@ export function comprobar(datos, opciones = {}) {
 		mirar(servicio.privileged !== true, `${pieza}: no puede ir en modo privilegiado`);
 		mirar(servicio.read_only === true, `${pieza}: el sistema de archivos tiene que ser de solo lectura`);
 		mirar((servicio.cap_drop ?? []).includes("ALL"), `${pieza}: falta cap_drop: [ALL]`);
+		// `cap_drop: [ALL]` no vale de nada si después se añade una capacidad, y los espacios de nombres del anfitrión (o
+		// su red) se saltan lo demás: sin capacidades, sin ganarlas y sin compartir nada de eso.
+		mirar((servicio.cap_add ?? []).length === 0, `${pieza}: no puede añadir capacidades (cap_add: ${(servicio.cap_add ?? []).join(", ")})`);
+		for (const espacio of ["pid", "ipc", "uts", "network_mode"]) {
+			mirar(servicio[espacio] === undefined, `${pieza}: no puede compartir el espacio de nombres del anfitrión (${espacio}: ${servicio[espacio]})`);
+		}
 		mirar((servicio.security_opt ?? []).some((opcion) => opcion.startsWith("no-new-privileges")), `${pieza}: falta no-new-privileges`);
 		mirar((servicio.tmpfs ?? []).some((montaje) => montaje === "/tmp" || montaje.startsWith("/tmp:")), `${pieza}: /tmp tiene que ser un tmpfs (el resto es de solo lectura)`);
 		mirar(!servicio.user || !/^(0|root)(:|$)/.test(servicio.user), `${pieza}: no puede correr como root («${servicio.user}»)`);
@@ -185,5 +200,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	console.log(`  publicado: ${publicados.join(", ")} (lo único que se ve desde fuera)`);
 	console.log("  red interna para las apps; cada salida con su servicio (puerta y correo)");
 	console.log("  datos en /var/lib/atenea-<pieza>; la clave compartida, solo como secreto de Docker");
-	console.log("  sin privilegios: sin capacidades, sin ganarlos, de solo lectura y con healthcheck");
+	console.log("  sin privilegios: sin capacidades (ni añadidas), sin espacios de nombres del anfitrión, de solo lectura,");
+	console.log("  con su único volumen de datos, /tmp en tmpfs y healthcheck");
 }

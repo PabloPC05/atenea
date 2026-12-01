@@ -298,11 +298,12 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
 - **`compose-config.sh`** resuelve el compose (`docker compose config --format json`, con una clave de mentira en una
   carpeta temporal, sin tocar `secretos/`) y comprueba: que solo la puerta publica y solo en `127.0.0.1`, que las apps están
   en la red interna y cada salida con un solo servicio, que cada pieza se construye con el `Dockerfile` de su repo, que los
-  puertos de las apps coinciden con los que usa la puerta, que los datos van a su volumen, que la clave compartida viaja solo
-  como secreto, que no hay privilegios de más ni root, y que hay `healthcheck`. Después **estropea ese mismo compose** de
-  veinte maneras (privilegiado, root, sin `cap_drop`, con la clave en claro, `Dockerfile` cambiado, puerto que no coincide…)
-  y exige que la comprobación las vea todas: si no, la prueba no valdría. También comprueba el compose de APNs y que sin
-  `ATENEA_DOMINIO` no arranca.
+  puertos de las apps coinciden con los que usa la puerta, que los datos van a su volumen **y a ningún otro sitio**, que la
+  clave compartida viaja solo como secreto, que no hay privilegios de más (ni root, ni capacidades añadidas, ni los espacios
+  de nombres del anfitrión) y que hay `healthcheck`. Después **estropea ese mismo compose** de veinticinco maneras
+  (privilegiado, root, sin `cap_drop`, con `cap_add`, con `/var/run/docker.sock` montado, con `pid: host`, con la clave en
+  claro, `Dockerfile` cambiado, puerto que no coincide…) y exige que la comprobación las vea todas: si no, la prueba no
+  valdría. También comprueba el compose de APNs y que sin `ATENEA_DOMINIO` no arranca.
 - **`nix-eval.sh`** evalúa un sistema NixOS con las cuatro piezas (`pruebas/sistema.nix`), incluido
   `config.system.build.toplevel` —lo mismo que evalúa `nixos-rebuild`—, con paquetes **falsos que sí traen
   `bin/atenea-<pieza>`**: así una ruta equivocada se nota. Mira `serviceConfig` pieza por pieza (usuario, grupo, carpeta de
