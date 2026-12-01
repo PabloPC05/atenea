@@ -10,7 +10,7 @@ versión y se avisa en cada repo. En caso de duda, manda este documento y se pre
 - **Aplicaciones**: **Correo** y **Archivos**, y las que vengan. Cada una tiene su servidor, su web y sus apps de Apple.
 - **La memoria** no es una aplicación: es una capa invisible que se construye a partir de los archivos, el correo y las
   conversaciones con agentes, y la usan los agentes. Nada automático por ahora: los agentes la escriben cuando se les pide.
-- **Lo que no es Atenea**: lo particular de una instalación (en la de Pablo, su terminal de agentes, sus otros servicios y su panel
+- **Lo que no es Atenea**: lo particular de cada instalación (por ejemplo, una terminal de agentes, otros servicios propios o un panel
   personal). Atenea no sabe nada de eso; al revés, sí: esas cosas usan Atenea por su comando y su MCP, como cualquier agente.
 
 ## 2. Repos
@@ -41,7 +41,7 @@ utilidades del contrato para Node que publica este repo.
                 └────────┘  └───────────┘  └──────────────┘   solo acepta peticiones firmadas por la puerta
 ```
 
-- **Una sola dirección pública** (en la instalación de Pablo, `atenea.ejemplo.com`), con HTTPS que pone el proxy de delante (Caddy
+- **Una sola dirección pública** (por ejemplo, `atenea.ejemplo.com`), con HTTPS que pone el proxy de delante (Caddy
   o el que use cada uno). Sin Tailscale ni VPN.
 - **La puerta** (este repo) es lo único expuesto. Rutas propias: `/auth/*` (passkeys), `/api/v1/dispositivos/*` (emparejar y revocar),
   `/api/v1/buscar` (búsqueda en todas las apps), `/api/v1/eventos` (eventos de todas), `/salud`. El resto lo reparte por prefijo:
