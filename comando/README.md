@@ -173,7 +173,7 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ```sh
 cd comando
 npm install          # solo para comprobar tipos y lanzar las pruebas
-npm test             # 63 pruebas, caja negra, contra la puerta de juguete
+npm test             # 67 pruebas, caja negra, contra la puerta de juguete
 npm run comprobar    # tsc: los tipos
 ```
 

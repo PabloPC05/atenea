@@ -108,7 +108,7 @@ ponga, y no atiende a navegadores (`Origin` o un `Content-Type` que no sea `appl
 ```sh
 cd mcp
 npm install
-npm test             # 32 pruebas: protocolo, permisos, herramientas, stdio, HTTP (token y navegadores) y arranque
+npm test             # 35 pruebas: protocolo, permisos, herramientas, stdio, HTTP (token, navegadores y clave revocada) y arranque
 npm run comprobar    # tsc: los tipos
 ```
 
