@@ -1,0 +1,128 @@
+// El cliente de la API: la clave de idempotencia en las escrituras (contrato §5), el cuerpo de cada tipo y los errores
+// con su código y su frase, que es lo que se enseña.
+
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import { claveNueva, escucharEventos, FalloApi, pedir } from '../src/api';
+
+/** La respuesta que daría `fetch`, montada a mano. */
+function respuesta(estado: number, cuerpo: unknown, cabeceras: Record<string, string> = {}): Response {
+  const texto = cuerpo === undefined ? '' : typeof cuerpo === 'string' ? cuerpo : JSON.stringify(cuerpo);
+  return new Response(texto, { status: estado, headers: { 'content-type': 'application/json', ...cabeceras } });
+}
+
+let llamadas: Array<{ url: string; opciones: RequestInit }> = [];
+
+beforeEach(() => {
+  llamadas = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, opciones: RequestInit) => {
+      llamadas.push({ url, opciones });
+      return respuesta(200, { bien: true });
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('pedir', () => {
+  test('va a la API de Archivos, en el mismo origen y con JSON', async () => {
+    const datos = await pedir<{ bien: boolean }>('/archivos?carpeta=Universidad');
+    expect(datos).toEqual({ bien: true });
+    expect(llamadas[0]?.url).toBe('/api/v1/archivos/archivos?carpeta=Universidad');
+    expect((llamadas[0]?.opciones.headers as Record<string, string>).accept).toBe('application/json');
+    expect(llamadas[0]?.opciones.method).toBe('GET');
+  });
+
+  test('una lectura no lleva clave de idempotencia; una escritura, sí, y una sola por acción', async () => {
+    await pedir('/carpetas', { metodo: 'POST', cuerpo: { carpeta: '', nombre: 'Notas' } });
+    const cabeceras = llamadas[0]?.opciones.headers as Record<string, string>;
+    expect(cabeceras['idempotency-key']).toMatch(/^[0-9a-zA-Z-]{8,}$/);
+    expect(cabeceras['content-type']).toBe('application/json');
+    expect(llamadas[0]?.opciones.body).toBe('{"carpeta":"","nombre":"Notas"}');
+
+    await pedir('/subidas/s_1/trozos?desde=0', { metodo: 'PUT', crudo: new Blob([new Uint8Array([1, 2, 3])]) });
+    const otra = llamadas[1]?.opciones.headers as Record<string, string>;
+    expect(otra['content-type']).toBe('application/octet-stream');
+    expect(otra['idempotency-key']).not.toBe(cabeceras['idempotency-key']);
+
+    // Y la misma clave se puede reutilizar si quien llama la trae.
+    await pedir('/mover', { metodo: 'POST', cuerpo: {}, clave: 'la-misma' });
+    expect((llamadas[2]?.opciones.headers as Record<string, string>)['idempotency-key']).toBe('la-misma');
+  });
+
+  test('un error se cuenta con el código y el mensaje del servidor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => respuesta(403, { error: { codigo: 'sin_permiso', mensaje: 'Esta acción necesita el permiso «gestionar».' } })),
+    );
+    await expect(pedir('/carpetas', { metodo: 'POST', cuerpo: {} })).rejects.toMatchObject({
+      name: 'FalloApi',
+      estado: 403,
+      codigo: 'sin_permiso',
+      message: 'Esta acción necesita el permiso «gestionar».',
+    });
+  });
+
+  test('un error sin cuerpo entendible no se queda sin frase', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => respuesta(502, 'no es json')));
+    await expect(pedir('/archivos')).rejects.toBeInstanceOf(FalloApi);
+    await expect(pedir('/archivos')).rejects.toMatchObject({ estado: 502, codigo: 'error_desconocido' });
+  });
+
+  test('si no hay con quién hablar, se dice', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('fallo de red');
+      }),
+    );
+    await expect(pedir('/archivos')).rejects.toMatchObject({ estado: 0, codigo: 'sin_conexion' });
+  });
+
+  test('una respuesta sin cuerpo (204) no se intenta leer', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
+    await expect(pedir('/compartir/e_1', { metodo: 'DELETE' })).resolves.toBeUndefined();
+  });
+});
+
+describe('la clave de idempotencia', () => {
+  test('es distinta cada vez', () => {
+    const claves = new Set(Array.from({ length: 50 }, () => claveNueva()));
+    expect(claves.size).toBe(50);
+  });
+});
+
+describe('los eventos', () => {
+  test('sin EventSource (o sin conexión) no se rompe nada: devuelve cómo parar', () => {
+    vi.stubGlobal('EventSource', undefined);
+    const parar = escucharEventos(() => {});
+    expect(typeof parar).toBe('function');
+    expect(() => parar()).not.toThrow();
+  });
+
+  test('lo que llega por el flujo, ya leído, se le pasa a quien escucha', () => {
+    const escuchas: Array<(mensaje: { data: string }) => void> = [];
+    class FuenteFalsa {
+      onmessage: ((mensaje: { data: string }) => void) | null = null;
+      cerrada = false;
+      constructor(readonly url: string) {
+        escuchas.push((mensaje) => this.onmessage?.(mensaje));
+      }
+      close(): void {
+        this.cerrada = true;
+      }
+    }
+    vi.stubGlobal('EventSource', FuenteFalsa as unknown as typeof EventSource);
+    const eventos: unknown[] = [];
+    const parar = escucharEventos((evento) => eventos.push(evento));
+    escuchas[0]?.({ data: JSON.stringify({ tipo: 'archivo_nuevo', id: 'f_7k2m9xqa', fecha: '2026-12-01T14:05:00Z', datos: { ruta: 'a.txt' } }) });
+    escuchas[0]?.({ data: 'esto no es json' });
+    expect(eventos).toHaveLength(1);
+    expect(eventos[0]).toMatchObject({ tipo: 'archivo_nuevo', datos: { ruta: 'a.txt' } });
+    parar();
+  });
+});

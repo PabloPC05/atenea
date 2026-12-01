@@ -1,0 +1,87 @@
+/*
+ * La hoja común de la suite: los colores de la puerta (`puerta/src/web/estilo.ts`), copiados tal cual, y la tipografía
+ * del sistema. La usan la web de Archivos (se importa desde `src/estilos.css`) y las páginas que genera el servidor
+ * para quien no tiene sesión: se copia a `dist/compartido.css` y la sirve él en `/publico/compartido.css`.
+ */
+
+:root {
+  color-scheme: light dark;
+  --fondo: #fbfbfa;
+  --texto: #1d1d1b;
+  --suave: #5d5d58;
+  --borde: #d8d8d2;
+  --acento: #2d5f4f;
+  --aviso: #8a2d2d;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fondo: #16161a;
+    --texto: #ecece8;
+    --suave: #a5a59f;
+    --borde: #33333a;
+    --acento: #7fc4a8;
+    --aviso: #e08c8c;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--fondo);
+  color: var(--texto);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+a {
+  color: var(--acento);
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0 0 0.2rem;
+}
+
+.pista {
+  color: var(--suave);
+  font-size: 0.95rem;
+  margin: 0.2rem 0 1rem;
+}
+
+/* Las páginas del servidor (un enlace para compartir): una columna corta y el mismo botón que en la web. */
+main.compartido {
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: 3rem 1rem 4rem;
+}
+
+.boton {
+  display: inline-block;
+  margin-top: 0.4rem;
+  padding: 0.6rem 1.2rem;
+  border-radius: 0.45rem;
+  background: var(--acento);
+  color: #fff;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.boton:hover {
+  filter: brightness(1.1);
+}
+
+@media (prefers-color-scheme: dark) {
+  .boton {
+    color: #101014;
+  }
+}
+
+code {
+  font: 0.95em ui-monospace, "SFMono-Regular", monospace;
+  padding: 0.1rem 0.25rem;
+  border: 1px solid var(--borde);
+  border-radius: 0.3rem;
+}

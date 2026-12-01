@@ -13,3 +13,11 @@ indice/
 result
 result-*
 .direnv/
+
+# La web: lo que deja la construcción (los estáticos van dentro de la imagen y del paquete, no en el repo) y lo que
+# dejan las pruebas de punta a punta. Las capturas de `web/capturas/` sí van: son la prueba de cómo se ve.
+web/dist/
+web/node_modules/
+web/test-results/
+web/playwright-report/
+web/.vite/
