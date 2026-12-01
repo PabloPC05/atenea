@@ -142,11 +142,15 @@ function numero(
   return Math.trunc(valor);
 }
 
-/** Un número opcional: ausente, `null` o imposible es «el de por defecto». */
+/**
+ * Un número opcional: ausente, `null` o lo que no sea un número de verdad es «el de por defecto».
+ *
+ * Un `true` de un JSON escrito a mano no puede acabar en 1 ms de plazo ni en 1 KiB de cuerpo: si el valor no
+ * es un número, manda el de por defecto.
+ */
 function numeroOpcional(valor: unknown, defecto: number): number {
-  if (valor === undefined || valor === null) return defecto;
-  const numero = Number(valor);
-  return Number.isFinite(numero) ? numero : defecto;
+  if (typeof valor !== 'number' || !Number.isFinite(valor)) return defecto;
+  return valor;
 }
 
 function booleano(

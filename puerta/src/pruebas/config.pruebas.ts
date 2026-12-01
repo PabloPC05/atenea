@@ -333,6 +333,30 @@ test('un null de un JSON generado no se traga el plazo ni el tamaño de cuerpo (
   });
 });
 
+test('un booleano en el JSON no se convierte en 1 ms de plazo ni en 1 KiB de cuerpo', () => {
+  conCarpeta((carpeta, escribir) => {
+    const clave = escribirClave(carpeta, 'correo', CLAVE);
+    // `Number(true)` es 1: si se cuela, la app queda con 1 ms y 1 KiB y nadie se entera.
+    const archivo = escribir('puerta.json', {
+      origen: 'https://atenea.ejemplo.com',
+      datos: carpeta,
+      apps: [
+        {
+          nombre: 'correo',
+          url: 'http://127.0.0.1:8791',
+          claveArchivo: clave,
+          plazoMs: true,
+          tamanoMaximo: true,
+        },
+      ],
+    });
+
+    const config = cargarConfig({ ATENEA_CONFIG: archivo });
+    assert.equal(config.apps[0]?.plazoMs, 2000, 'un «true» no es un plazo de 1 ms');
+    assert.equal(config.apps[0]?.tamanoMaximo, 25 * 1024 * 1024, 'un «true» no es un tope de 1 KiB');
+  });
+});
+
 test('el archivo de configuración tiene que ser JSON', () => {
   conCarpeta((carpeta) => {
     const ruta = join(carpeta, 'roto.json');
