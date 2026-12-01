@@ -1,4 +1,4 @@
-# El contrato común de Atenea (v0.1)
+# El contrato común de Atenea (v0.2)
 
 Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
 versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
@@ -49,6 +49,9 @@ utilidades del contrato para Node que publica este repo.
 - **Rutas públicas**: lo que una app declara público (por ejemplo, un enlace compartido de Archivos: `/compartido/<token>`) pasa por la
   puerta **sin sesión**, con `X-Atenea-Sujeto: anonimo` y sin permisos; la app comprueba el token y sus límites (caducidad, un solo
   uso). Cada app declara sus rutas públicas en su documentación y la puerta las lee de su configuración.
+- **Rutas raras, fuera**: la puerta rechaza (400) cualquier ruta con separadores codificados (`%2f`, `%5c`), `%00`, segmentos
+  vacíos (`//`) o `..`, antes de mirar a qué app va, y **nunca reenvía las cabeceras `X-Atenea-*` que mande el cliente**: las
+  quita y pone las suyas.
 - **Los servidores de las apps** escuchan solo en `127.0.0.1` (o un socket Unix) y **solo aceptan peticiones firmadas por la puerta**
   (sección 4.4). Nunca se exponen directamente.
 - **Puertos por defecto**: puerta 8790, correo 8791, archivos 8792, memoria 8781. Todos configurables.
@@ -78,7 +81,8 @@ Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permis
 - La puerta pasa a la app quién llama en cabeceras: `X-Atenea-Sujeto` (`sesion:<id>` | `dispositivo:<id>` | `agente:<id>` | `anonimo`),
   `X-Atenea-Permisos` (`leer,enviar,gestionar`), `X-Atenea-Hora` (epoch ms) y `X-Atenea-Firma` = HMAC-SHA256 en hex, con la clave
   compartida puerta↔app, de `<método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>`. La app rechaza (401)
-  cualquier petición sin firma válida o con más de 30 s de diferencia, y decide con `X-Atenea-Permisos` qué deja hacer (403 si no le
+  cualquier petición sin firma válida, con más de 30 s de diferencia o **con una firma que ya aceptó** (guarda las firmas aceptadas
+  durante la ventana, 60 s, para que una petición capturada no se pueda repetir), y decide con `X-Atenea-Permisos` qué deja hacer (403 si no le
   llega).
 - Cada app declara en su documentación qué permiso pide cada acción.
 
@@ -134,3 +138,8 @@ Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuel
 - **Nada contra servicios reales** en desarrollo ni en pruebas: juguetes y simuladores en `127.0.0.1`.
 - Pruebas para todo lo que se toque; nada se da por bueno sin pasarlas.
 - Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
+
+## Cambios
+- **v0.2** (2026-12-01): la puerta rechaza rutas con separadores codificados, `%00`, `//` o `..` y quita las `X-Atenea-*` del
+  cliente (§3); las apps rechazan una firma repetida dentro de la ventana (§4.4).
+- **v0.1** (2026-12-01): primera versión.
