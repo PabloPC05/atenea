@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: AGPL-3.0
+// Pruebas del vaivén con el servidor: bajar por páginas y subir lo escrito sin conexión.
+
+import Foundation
+import Testing
+
+@testable import AteneaKit
+
+@Suite("Sincronizador")
+struct PruebasSincronizador {
+    private func elemento(_ id: String, _ fecha: String, _ texto: String) -> ElementoLocal {
+        ElementoLocal(
+            coleccion: "mensajes",
+            id: id,
+            fecha: FormatoFecha.leerIso(fecha)!,
+            datos: Data(#"{"id":"\#(id)","asunto":"\#(texto)"}"#.utf8)
+        )
+    }
+
+    @Test("Bajar recorre las páginas, las guarda y apunta el cursor")
+    func bajarPorPaginas() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        let cajas = CajaDePaginas(
+            inicial: PaginaLocal(
+                elementos: [
+                    elemento("c_000000000001", "2026-11-01T10:00:00Z", "Uno"),
+                    elemento("c_000000000002", "2026-11-02T10:00:00Z", "Dos")
+                ],
+                siguiente: "p2"
+            ),
+            porCursor: ["p2": PaginaLocal(elementos: [elemento("c_000000000003", "2026-11-03T10:00:00Z", "Tres")])]
+        )
+
+        let resumen = try await sincronizador.bajar(coleccion: "mensajes") { cursor in
+            cajas.siguiente(cursor)
+        }
+        #expect(resumen.paginas == 2)
+        #expect(resumen.escritos == 3)
+        #expect(resumen.cursor == "p2")
+        #expect(try await copia.cuantos("mensajes") == 3)
+        #expect(try await copia.estado("cursor:mensajes") == "p2")
+        #expect(cajas.pedidos == [nil, "p2"])
+    }
+
+    @Test("La segunda pasada empieza por donde se quedó")
+    func reanudar() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        let cajas = CajaDePaginas(
+            inicial: PaginaLocal(elementos: [elemento("c_000000000001", "2026-11-01T10:00:00Z", "Uno")], siguiente: "p2")
+        )
+        _ = try await sincronizador.bajar(coleccion: "mensajes") { cajas.siguiente($0) }
+        cajas.reiniciar(
+            inicial: PaginaLocal(elementos: []),
+            porCursor: ["p2": PaginaLocal(elementos: [elemento("c_000000000002", "2026-11-02T10:00:00Z", "Dos")])]
+        )
+        _ = try await sincronizador.bajar(coleccion: "mensajes") { cajas.siguiente($0) }
+        #expect(cajas.pedidos.last == "p2")
+        #expect(try await copia.cuantos("mensajes") == 2)
+    }
+
+    @Test("Un servidor que repite el cursor no nos deja dando vueltas")
+    func cursorQueSeRepite() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        let cajas = CajaDePaginas(
+            inicial: PaginaLocal(elementos: [elemento("c_000000000001", "2026-11-01T10:00:00Z", "Uno")], siguiente: "p2"),
+            porCursor: ["p2": PaginaLocal(elementos: [elemento("c_000000000002", "2026-11-02T10:00:00Z", "Dos")], siguiente: "p2")]
+        )
+        let resumen = try await sincronizador.bajar(coleccion: "mensajes") { cajas.siguiente($0) }
+        #expect(resumen.paginas == 2)
+        #expect(cajas.pedidos.count == 2)
+    }
+
+    @Test("Subir manda lo pendiente en orden y lo quita de la cola")
+    func subir() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        try await copia.encolar(
+            CambioPendiente(id: "p1", coleccion: "envios", accion: "enviar", datos: Data(), creado: Date(timeIntervalSince1970: 1))
+        )
+        try await copia.encolar(
+            CambioPendiente(id: "p2", coleccion: "mensajes", accion: "marcar", datos: Data(), creado: Date(timeIntervalSince1970: 2))
+        )
+        let enviados = CajaDeIds()
+        let resumen = try await sincronizador.subir { cambio in
+            enviados.apunta(cambio.id)
+        }
+        #expect(resumen.enviados == 2)
+        #expect(resumen.fallidos == 0)
+        #expect(enviados.ids == ["p1", "p2"])
+        #expect(try await copia.cuantosPendientes() == 0)
+    }
+
+    @Test("Si el servidor rechaza uno, se queda en la cola y los demás siguen")
+    func rechazo() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        try await copia.encolar(
+            CambioPendiente(id: "p1", coleccion: "envios", accion: "enviar", datos: Data(), creado: Date(timeIntervalSince1970: 1))
+        )
+        try await copia.encolar(
+            CambioPendiente(id: "p2", coleccion: "mensajes", accion: "marcar", datos: Data(), creado: Date(timeIntervalSince1970: 2))
+        )
+        let resumen = try await sincronizador.subir { cambio in
+            if cambio.id == "p1" {
+                throw ErrorAtenea(codigo: "no_encontrado", mensaje: "ese correo ya no está", estado: 404)
+            }
+        }
+        #expect(resumen.enviados == 1)
+        #expect(resumen.fallidos == 1)
+        #expect(try await copia.cuantosPendientes() == 1)
+        #expect(try await copia.pendientes().first?.id == "p1")
+    }
+
+    @Test("Un corte de red para la pasada: lo de detrás espera")
+    func corteDeRed() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        for indice in 1 ... 3 {
+            try await copia.encolar(
+                CambioPendiente(
+                    id: "p\(indice)",
+                    coleccion: "envios",
+                    accion: "enviar",
+                    datos: Data(),
+                    creado: Date(timeIntervalSince1970: TimeInterval(indice))
+                )
+            )
+        }
+        let resumen = try await sincronizador.subir { cambio in
+            if cambio.id == "p2" { throw ErrorTransporte.sinConexion("se fue la luz") }
+        }
+        #expect(resumen.enviados == 1)
+        #expect(resumen.fallidos == 1)
+        #expect(try await copia.cuantosPendientes() == 2)
+    }
+}
+
+/// Una fuente de páginas que se acuerda de lo que le han pedido: la primera y las de cada cursor.
+private final class CajaDePaginas: @unchecked Sendable {
+    private let bloqueo = NSLock()
+    private var inicial: PaginaLocal
+    private var porCursor: [String: PaginaLocal]
+    private var vistos: [String?] = []
+
+    init(inicial: PaginaLocal, porCursor: [String: PaginaLocal] = [:]) {
+        self.inicial = inicial
+        self.porCursor = porCursor
+    }
+
+    func reiniciar(inicial: PaginaLocal, porCursor: [String: PaginaLocal] = [:]) {
+        bloqueo.withLock {
+            self.inicial = inicial
+            self.porCursor = porCursor
+        }
+    }
+
+    var pedidos: [String?] {
+        bloqueo.withLock { vistos }
+    }
+
+    func siguiente(_ cursor: String?) -> PaginaLocal {
+        bloqueo.withLock {
+            vistos.append(cursor)
+            guard let cursor else { return inicial }
+            return porCursor[cursor] ?? PaginaLocal(elementos: [])
+        }
+    }
+}
+
+/// Apunta los IDs que se han mandado.
+private final class CajaDeIds: @unchecked Sendable {
+    private let bloqueo = NSLock()
+    private var lista: [String] = []
+
+    func apunta(_ id: String) {
+        bloqueo.withLock { lista.append(id) }
+    }
+
+    var ids: [String] {
+        bloqueo.withLock { lista }
+    }
+}
