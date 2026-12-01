@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // La puerta de juguete: un servidor pequeño que imita la API del contrato (§5, §6, §7) y las rutas que el comando espera
 // de las apps, con sus permisos, su idempotencia y sus errores. Es lo único contra lo que se prueban el comando y el MCP:
 // nada de servicios reales, todo en 127.0.0.1 y en memoria.
@@ -62,6 +64,8 @@ export type Opciones = {
 	lentitud?: Record<string, number>;
 	/** Tamaño máximo del cuerpo en bytes (contrato §5: cada app documenta el suyo; 413 si se pasa). */
 	tamanoMaximo?: number;
+	/** Rutas que contestan un JSON enorme, con un campo de N bytes (para probar el tope de respuesta del comando). */
+	inflado?: Record<string, number>;
 };
 
 export type PuertaDeJuguete = {
@@ -317,6 +321,13 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		const fallo = opciones.fallos?.[ruta];
 		if (fallo) {
 			responderError(respuesta, fallo, "fallo_de_juguete", `esta ruta falla a propósito (${fallo})`);
+			return;
+		}
+
+		const relleno = opciones.inflado?.[ruta];
+		if (relleno) {
+			// Una respuesta enorme de verdad, para ver si el comando la corta o se la queda entera.
+			responderJson(respuesta, 200, { total: 0, resultados: [], relleno: "a".repeat(relleno) });
 			return;
 		}
 

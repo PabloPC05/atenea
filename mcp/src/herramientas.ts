@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // De la tabla de capacidades a herramientas de MCP: el mismo nombre, la misma descripción, el mismo permiso y un esquema
 // JSON sacado de los mismos parámetros que lee el comando. Nada se declara dos veces.
 
 import { ACCIONES, type Accion, type Permiso } from "../../comando/src/capacidades.ts";
-import type { Entrada } from "../../comando/src/opciones.ts";
+import { enteroValido, errorDeEntero, type Entrada } from "../../comando/src/opciones.ts";
 import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
 
 export type Herramienta = {
@@ -35,7 +37,7 @@ function esquemaDe(accion: Accion): Herramienta["esquema"] {
 			...tipoJson(parametro.tipo),
 			description: parametro.descripcion,
 			...(parametro.elecciones ? { enum: parametro.elecciones } : {}),
-			...(parametro.tipo === "entero" ? { minimum: 1, maximum: NUMERO_MAXIMO } : {})
+			...(parametro.tipo === "entero" ? { minimum: parametro.min ?? 0, maximum: parametro.max ?? NUMERO_MAXIMO } : {})
 		};
 		if (parametro.requerido) required.push(parametro.nombre);
 	}
@@ -107,9 +109,8 @@ export function entradaDe(accion: Accion, argumentos: Record<string, unknown>): 
 		if (valor === undefined || valor === null || valor === "") continue;
 		if (parametro.tipo === "entero") {
 			const numero = Number(valor);
-			if (!Number.isInteger(numero) || numero < 0) {
-				throw new Fallo(`«${parametro.nombre}» tiene que ser un entero de 0 en adelante`, CODIGOS.uso);
-			}
+			// El esquema JSON lo dice, pero un cliente puede saltárselo: se comprueba aquí también, como en el comando.
+			if (!enteroValido(parametro, numero)) throw errorDeEntero(parametro, `«${parametro.nombre}»`);
 			op[parametro.nombre] = numero;
 		} else if (parametro.tipo === "lista") {
 			const lista = Array.isArray(valor) ? valor.map((trozo) => String(trozo)) : String(valor).split(",");

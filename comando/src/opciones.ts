@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Leer las opciones de la línea de órdenes. Sin dependencias: lo mismo sirve para el comando y para el MCP (que saca de
 // la misma tabla el esquema JSON de cada herramienta).
 
@@ -14,6 +16,9 @@ export type Parametro = {
 	requerido?: boolean;
 	/** Valores admitidos; cualquier otro es un error de uso. */
 	elecciones?: readonly string[];
+	/** Para los enteros: el mínimo (por defecto 0) y el máximo (sin tope si no se dice). Los usan el comando y el MCP. */
+	min?: number;
+	max?: number;
 	/** Solo para el comando: el MCP no la ofrece (por ejemplo `--json`, `--si` o `--simular`). */
 	soloCli?: boolean;
 };
@@ -50,6 +55,22 @@ export function nombreDeOpcion(texto: string): string {
 
 const mencion = (p: Parametro) =>
 	`--${p.nombre.replace(/_/g, "-")}${p.tipo === "bool" ? "" : ` <${p.tipo === "entero" ? "N" : "valor"}>`}`;
+
+/** El rango de un entero, en palabras: «un entero entre 1 y 200» o «un entero de 0 en adelante». */
+export function rangoDe(p: Parametro): string {
+	const minimo = p.min ?? 0;
+	return p.max === undefined ? `un entero de ${minimo} en adelante` : `un entero entre ${minimo} y ${p.max}`;
+}
+
+/** ¿El número cae dentro de lo que admite el parámetro? */
+export function enteroValido(p: Parametro, numero: number): boolean {
+	return Number.isInteger(numero) && numero >= (p.min ?? 0) && (p.max === undefined || numero <= p.max);
+}
+
+/** El fallo de un entero fuera de rango. `como` es el nombre del sitio donde se dio (`--limite` o `«limite»`). */
+export function errorDeEntero(p: Parametro, como: string): Fallo {
+	return new Fallo(`${como} tiene que ser ${rangoDe(p)}`, CODIGOS.uso);
+}
 
 /**
  * Lee las opciones de una orden. `def` dice cuáles hay y de qué tipo; `posicional` dice si hace falta un valor suelto.
@@ -94,9 +115,7 @@ export function analizar(
 		if (valor === undefined) throw new Fallo(`--${nombre.replace(/_/g, "-")} necesita un valor`, CODIGOS.uso);
 		if (parametro.tipo === "entero") {
 			const numero = Number(valor);
-			if (!Number.isInteger(numero) || numero < 0) {
-				throw new Fallo(`--${nombre.replace(/_/g, "-")} tiene que ser un entero de 0 en adelante`, CODIGOS.uso);
-			}
+			if (!enteroValido(parametro, numero)) throw errorDeEntero(parametro, `--${nombre.replace(/_/g, "-")}`);
 			op[nombre] = numero;
 		} else if (parametro.tipo === "lista") {
 			op[nombre] = [...((op[nombre] as string[] | undefined) ?? []), ...String(valor).split(",").map((v) => v.trim()).filter(Boolean)];

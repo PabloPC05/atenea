@@ -1,9 +1,13 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // El transporte HTTP de MCP (Streamable HTTP, sin sesiones): `POST /mcp` con un mensaje JSON-RPC y su respuesta en JSON.
 // Sin flujo de servidor a cliente (`GET /mcp` contesta 405): este servidor no empuja nada, solo contesta.
 //
-// Escucha en 127.0.0.1 por defecto. Si se da un token (`ATENEA_MCP_TOKEN`), las peticiones tienen que traerlo.
+// Escucha en 127.0.0.1 y **siempre** exige token: si no se da uno, se genera al arrancar y se dice por stderr. Además no
+// acepta peticiones de un navegador (ni `Origin` ni `Content-Type` que no sea JSON): una página cualquiera del navegador del
+// dueño podría, si no, escribir en la memoria por `127.0.0.1` con una petición «simple» y sin preflight.
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { respuestaInvalida, type Manejador, type Mensaje } from "./manejador.ts";
@@ -11,13 +15,20 @@ import { respuestaInvalida, type Manejador, type Mensaje } from "./manejador.ts"
 export type OpcionesHttp = {
 	host?: string;
 	puerto?: number;
-	/** Si se da, hace falta `Authorization: Bearer <token>`. */
+	/** Si no se da, se genera uno al azar (el servidor nunca escucha sin token). */
 	token?: string;
 	/** Tamaño máximo de una petición (MCP no lleva binarios; 1 MiB sobra). */
 	maximo?: number;
 };
 
-export type ServidorHttp = { url: string; cerrar: () => Promise<void> };
+export type ServidorHttp = {
+	url: string;
+	/** El token que hay que mandar en `Authorization: Bearer <token>`, se haya dado o se haya generado. */
+	token: string;
+	/** ¿Lo ha generado el servidor? Entonces hay que enseñarlo, porque si no no lo sabe nadie. */
+	tokenGenerado: boolean;
+	cerrar: () => Promise<void>;
+};
 
 function leerCuerpo(peticion: IncomingMessage, maximo: number): Promise<string> {
 	return new Promise((resolver, rechazar) => {
@@ -47,11 +58,25 @@ function responderJson(respuesta: ServerResponse, estado: number, cuerpo: unknow
 	respuesta.end(texto);
 }
 
+/** ¿El `Content-Type` es JSON? Un navegador solo puede mandar `application/json` después de un preflight. */
+function esJson(cabecera: string | undefined): boolean {
+	return (cabecera ?? "").split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+
+/** Compara el token sin dar pistas por el tiempo que tarda. */
+function tokenIgual(recibido: string, esperado: string): boolean {
+	const a = Buffer.from(recibido, "utf8");
+	const b = Buffer.from(esperado, "utf8");
+	return a.byteLength === b.byteLength && timingSafeEqual(a, b);
+}
+
 /** Levanta el servidor HTTP de MCP. */
 export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}): Promise<ServidorHttp> {
 	const host = opciones.host ?? "127.0.0.1";
 	const puerto = opciones.puerto ?? 0;
 	const maximo = opciones.maximo ?? 1024 * 1024;
+	const tokenGenerado = !opciones.token;
+	const token = opciones.token ?? randomBytes(32).toString("base64url");
 
 	const servidor = createServer(async (peticion, respuesta) => {
 		const url = new URL(peticion.url ?? "/", `http://${host}`);
@@ -65,6 +90,20 @@ export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}):
 			responderJson(respuesta, 404, { error: { codigo: "no_encontrado", mensaje: "aquí se habla MCP en /mcp" } });
 			return;
 		}
+		// Lo primero, la puerta de atrás del navegador: una página puede mandar un `POST` «simple» (sin preflight) con
+		// `Content-Type: text/plain`, pero no puede quitarse de encima la cabecera `Origin`.
+		if (peticion.headers.origin !== undefined) {
+			responderJson(respuesta, 403, {
+				error: { codigo: "origen_no_admitido", mensaje: "este servidor no atiende peticiones de un navegador: usa un cliente de MCP" }
+			});
+			return;
+		}
+		if (metodo === "POST" && !esJson(peticion.headers["content-type"])) {
+			responderJson(respuesta, 415, {
+				error: { codigo: "tipo_no_admitido", mensaje: "el cuerpo tiene que ir en application/json" }
+			});
+			return;
+		}
 		if (metodo === "GET" || metodo === "DELETE") {
 			respuesta.writeHead(405, { Allow: "POST", "Content-Type": "application/json; charset=utf-8" });
 			respuesta.end(JSON.stringify({ error: { codigo: "metodo_no_admitido", mensaje: "este servidor no tiene flujo: usa POST /mcp" } }));
@@ -75,12 +114,10 @@ export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}):
 			respuesta.end();
 			return;
 		}
-		if (opciones.token) {
-			const autorizacion = peticion.headers.authorization ?? "";
-			if (autorizacion !== `Bearer ${opciones.token}`) {
-				responderJson(respuesta, 401, { error: { codigo: "no_autorizado", mensaje: "falta el token de este servidor MCP" } });
-				return;
-			}
+		const autorizacion = peticion.headers.authorization ?? "";
+		if (!tokenIgual(autorizacion, `Bearer ${token}`)) {
+			responderJson(respuesta, 401, { error: { codigo: "no_autorizado", mensaje: "falta el token de este servidor MCP" } });
+			return;
 		}
 
 		let texto: string;
@@ -103,8 +140,9 @@ export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}):
 			return;
 		}
 
-		const sesion = (peticion.headers["mcp-session-id"] as string | undefined) ?? randomUUID();
-		const cabeceras: Record<string, string> = { "Mcp-Session-Id": sesion };
+		// Este servidor no tiene sesiones: si el cliente trae una, se le devuelve la misma; si no, no se inventa ninguna.
+		const sesion = peticion.headers["mcp-session-id"];
+		const cabeceras: Record<string, string> = typeof sesion === "string" && sesion !== "" ? { "Mcp-Session-Id": sesion } : {};
 
 		const contestacion = await manejador.manejar(mensaje);
 		if (!contestacion) {
@@ -122,6 +160,8 @@ export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}):
 			const visible = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
 			resolver({
 				url: `http://${visible}:${direccion.port}`,
+				token,
+				tokenGenerado,
 				cerrar: () =>
 					new Promise((cerrado) => {
 						servidor.close(() => cerrado());

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // El cliente de la puerta: una petición HTTP cada vez, con la clave del agente en la cabecera `Authorization` y el
 // `Idempotency-Key` en las escrituras (contrato §4.2 y §5). Se usa `node:https` a pelo (y no `fetch`) para poder dar un
 // certificado propio de la instalación sin dependencias.
@@ -22,6 +24,9 @@ export type Peticion = {
 };
 
 const AGENTE = "atenea/0.1";
+
+/** Tope de una respuesta de la puerta: una puerta comprometida o un error de una app no se comen la memoria del agente. */
+export const MAXIMO_RESPUESTA = 32 * 1024 * 1024;
 
 /** El cuerpo JSON de una respuesta, o el texto si no era JSON. */
 function interpretar(texto: string): unknown {
@@ -49,6 +54,16 @@ const deRed = (error: NodeJS.ErrnoException & { motivo?: string }): boolean =>
 	["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EPIPE", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT"].includes(
 		error.code ?? ""
 	);
+
+/**
+ * Los fallos que significan «la puerta no dice los permisos de la clave»: no existe la ruta, contesta un 500, va lenta
+ * (429) o no contesta. Con esos no se bloquea la orden: se manda la petición y decide la puerta con su 403.
+ */
+const CODIGOS_SIN_PERMISOS: readonly number[] = [CODIGOS.fallo, CODIGOS.no_encontrado, CODIGOS.red, CODIGOS.demasiadas];
+
+export function sinPermisos(error: unknown): boolean {
+	return error instanceof Fallo && CODIGOS_SIN_PERMISOS.includes(error.codigo);
+}
 
 export class Cliente {
 	readonly config: Configuracion;
@@ -99,9 +114,10 @@ export class Cliente {
 	/**
 	 * Los permisos de la clave (`GET /api/v1/agentes/yo`), una vez por proceso. `permisos` es `undefined` si la puerta
 	 * contesta pero no los dice: entonces no se supone nada y decide ella con el 403.
+	 * Con `refrescar` se pregunta otra vez (el MCP lo hace en cada `tools/list`: los permisos pueden cambiar).
 	 */
-	async permisos(): Promise<{ id?: string; nombre?: string; permisos: string[] | undefined }> {
-		if (this.#permisos !== undefined) {
+	async permisos(opciones: { refrescar?: boolean } = {}): Promise<{ id?: string; nombre?: string; permisos: string[] | undefined }> {
+		if (!opciones.refrescar && this.#permisos !== undefined) {
 			return { permisos: this.#permisos ?? undefined };
 		}
 		const datos = (await this.pedir({ metodo: "GET", ruta: "/api/v1/agentes/yo" })) as
@@ -132,6 +148,13 @@ export class Cliente {
 	#enviar(peticion: Peticion, claveIdempotencia: string | undefined): Promise<{ estado: number; texto: string }> {
 		const cuerpo = peticion.cuerpo === undefined ? undefined : Buffer.from(JSON.stringify(peticion.cuerpo), "utf8");
 		const url = new URL(this.config.url + rutaConConsulta(peticion));
+		// La puerta reparte por prefijo (contrato §3): si la ruta final no es la que se pidió (un `..` en un valor suelto, que
+		// `new URL` colapsa), no se manda nada. La segunda barrera está en `ruta()` (capacidades.ts).
+		const prefijo = new URL(this.config.url).pathname.replace(/\/+$/, "");
+		const esperada = `${prefijo}${peticion.ruta}`;
+		if (url.pathname !== esperada) {
+			throw new Fallo(`la ruta «${peticion.ruta}» se sale de ${prefijo || "/"}: no la mando`, CODIGOS.uso);
+		}
 		const cabeceras: Record<string, string> = {
 			Accept: "application/json",
 			"Accept-Encoding": "identity",
@@ -158,7 +181,21 @@ export class Cliente {
 		return new Promise((resolver, rechazar) => {
 			const solicitud = (esHttps ? solicitudHttps : solicitudHttp)(opcionesSolicitud, (respuesta) => {
 				const trozos: Buffer[] = [];
-				respuesta.on("data", (trozo: Buffer) => trozos.push(trozo));
+				let tamano = 0;
+				respuesta.on("data", (trozo: Buffer) => {
+					tamano += trozo.byteLength;
+					if (tamano > MAXIMO_RESPUESTA) {
+						respuesta.destroy();
+						rechazar(
+							new Fallo(
+								`la respuesta de la puerta pasa de ${MAXIMO_RESPUESTA / (1024 * 1024)} MiB (${peticion.metodo} ${peticion.ruta}): la corto sin quedármela en memoria`,
+								CODIGOS.fallo
+							)
+						);
+						return;
+					}
+					trozos.push(trozo);
+				});
 				respuesta.on("end", () => resolver({ estado: respuesta.statusCode ?? 0, texto: Buffer.concat(trozos).toString("utf8") }));
 				respuesta.on("error", (error: NodeJS.ErrnoException) => rechazar(this.#falloDeRed(error)));
 			});

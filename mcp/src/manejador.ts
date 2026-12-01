@@ -1,8 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // El manejador de MCP: JSON-RPC 2.0 con `initialize`, `tools/list` y `tools/call`, que son las tres cosas que un cliente
 // de MCP necesita para usar Atenea. Sin dependencias: el protocolo es pequeño y aquí está lo que se usa, con las versiones
 // que hablan los clientes de hoy (2025-06-18).
 
-import { Cliente } from "../../comando/src/cliente.ts";
+import { Cliente, sinPermisos } from "../../comando/src/cliente.ts";
 import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
 import { ejecutarAccion, type Resultado } from "../../comando/src/capacidades.ts";
 import { entradaDe, herramientas, permitePermiso, type Herramienta } from "./herramientas.ts";
@@ -35,25 +37,34 @@ const CODIGOS_JSONRPC = {
 
 export type Manejador = {
 	/** Las herramientas que se ofrecen a esta clave (para probar y para enseñar). */
-	herramientas: Herramienta[];
+	readonly herramientas: Herramienta[];
 	/** Los permisos que la puerta dijo de la clave; `undefined` si no los dice. */
-	permisos: string[] | undefined;
+	readonly permisos: string[] | undefined;
 	manejar: (mensaje: Mensaje) => Promise<Respuesta | undefined>;
 };
 
 /**
  * Prepara el manejador: pregunta a la puerta quién es la clave y con qué permisos, para no ofrecer lo que no puede hacer.
- * Si la puerta no lo dice (404) o no contesta, se ofrecen todas y decide ella con su 403.
+ * Los permisos se vuelven a preguntar en cada `tools/list`: si el dueño los cambia o revoca la clave, las herramientas que
+ * se ofrecen cambian sin reiniciar el servidor. Si la puerta no los dice (404, un 500, un 429) o no contesta, se ofrecen
+ * todas y decide ella con su 403.
  */
 export async function crearManejador(cliente: Cliente, opciones: { version?: string } = {}): Promise<Manejador> {
 	let permisos: string[] | undefined;
-	try {
-		permisos = (await cliente.permisos()).permisos;
-	} catch (error) {
-		if (!(error instanceof Fallo) || (error.codigo !== CODIGOS.no_encontrado && error.codigo !== CODIGOS.red)) throw error;
-		permisos = undefined;
+	let disponibles: Herramienta[] = [];
+
+	async function refrescar(): Promise<Herramienta[]> {
+		try {
+			permisos = (await cliente.permisos({ refrescar: true })).permisos;
+		} catch (error) {
+			if (!sinPermisos(error)) throw error;
+			permisos = undefined;
+		}
+		disponibles = herramientas(permisos);
+		return disponibles;
 	}
-	const disponibles = herramientas(permisos);
+
+	await refrescar();
 	const version = opciones.version ?? VERSION;
 
 	async function llamar(nombre: unknown, argumentos: unknown): Promise<Respuesta["result"]> {
@@ -127,14 +138,17 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 				return undefined;
 			case "ping":
 				return esNotificacion ? undefined : responder({});
-			case "tools/list":
+			case "tools/list": {
+				// Los permisos de la clave pueden haber cambiado: se preguntan otra vez antes de ofrecer nada.
+				const actuales = await refrescar();
 				return responder({
-					tools: disponibles.map((herramienta) => ({
+					tools: actuales.map((herramienta) => ({
 						name: herramienta.nombre,
 						description: herramienta.descripcion,
 						inputSchema: herramienta.esquema
 					}))
 				});
+			}
 			case "tools/call": {
 				const parametros = (mensaje.params ?? {}) as { name?: unknown; arguments?: unknown };
 				try {
@@ -156,7 +170,15 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 		}
 	}
 
-	return { herramientas: disponibles, permisos, manejar };
+	return {
+		get herramientas() {
+			return disponibles;
+		},
+		get permisos() {
+			return permisos;
+		},
+		manejar
+	};
 }
 
 /** Un mensaje de JSON-RPC que llegó mal (JSON roto, o cualquier cosa que no sea un objeto). */

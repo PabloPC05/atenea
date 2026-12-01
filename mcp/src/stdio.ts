@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // El transporte stdio de MCP: un mensaje JSON-RPC por línea, la respuesta por línea, y nada más en la salida (lo que se
 // escriba ahí que no sea JSON-RPC rompe el cliente).
 

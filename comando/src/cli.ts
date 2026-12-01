@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // La entrada del comando `atenea`: lee la línea de órdenes, busca la orden en la tabla de capacidades, comprueba lo que
 // toca (permiso declarado, `--si`, configuración) y la ejecuta contra la puerta. Aquí no hay ninguna petición HTTP: eso
 // está en capacidades.ts y cliente.ts, que es lo que también usa el servidor MCP.
 
 import { CODIGOS, Fallo } from "./errores.ts";
 import { cargarConfiguracion } from "./configuracion.ts";
-import { Cliente } from "./cliente.ts";
+import { Cliente, sinPermisos } from "./cliente.ts";
 import { analizar, esAyuda, si, texto, type Definicion, type Parametro } from "./opciones.ts";
 import { ACCIONES, PARTES, accionesDe, ejecutarAccion, type Accion, type Parte, type Resultado } from "./capacidades.ts";
 
@@ -231,8 +233,8 @@ export async function principal(
 				);
 			}
 		} catch (error) {
-			// Si la puerta no sabe decir quién es la clave (404) o no contesta (red), manda la petición y que conteste ella.
-			if (!(error instanceof Fallo) || (error.codigo !== CODIGOS.no_encontrado && error.codigo !== CODIGOS.red)) throw error;
+			// Si la puerta no dice quién es la clave (404, un 500, un 429) o no contesta, manda la petición y contesta ella.
+			if (!sinPermisos(error)) throw error;
 		}
 	}
 

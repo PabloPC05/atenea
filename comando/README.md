@@ -35,13 +35,14 @@ Hace falta Node 22.18 o posterior. En Nix, el paquete del repo expone `atenea` (
 |---|---|
 | `ATENEA_URL` | **Obligatoria.** La dirección de tu puerta: `https://atenea.ejemplo.com`. Solo se admite `http://` en tu propia máquina (`127.0.0.1`), o con `ATENEA_PERMITIR_HTTP=1` para pruebas. |
 | `ATENEA_CLAVE` | La clave del agente. Cómoda para agentes en un contenedor, pero lo suyo es el archivo. |
-| `ATENEA_CLAVE_ARCHIVO` | Un archivo con la clave, si no está en `~/.config/atenea/clave`. |
+| `ATENEA_CLAVE_ARCHIVO` | Un archivo con la clave, si no está en `~/.config/atenea/clave` (también tiene que estar en 0600). |
 | `ATENEA_CA` | Un archivo con el certificado de tu instalación, si la CA no es la del sistema (Caddy con su CA interna, por ejemplo). |
 | `ATENEA_PLAZO` | Plazo de cada petición en milisegundos (por defecto 10000). |
 | `ATENEA_PERMITIR_HTTP` | `1` para hablar sin TLS con una puerta de pruebas. |
 
 Por defecto la clave se lee de `~/.config/atenea/clave` (o `$XDG_CONFIG_HOME/atenea/clave`), y **tiene que estar en 0600**:
-si la puede leer más gente, el comando no la usa y lo dice (`chmod 600 ...`).
+si la puede leer más gente, el comando no la usa y lo dice (`chmod 600 ...`). La comprobación vale igual si la das en
+`ATENEA_CLAVE_ARCHIVO`: no se salta por decir la ruta a mano.
 
 Para conseguir la clave: en la web, el dueño crea un dispositivo **de tipo agente** con sus permisos y la puerta da la clave
 una sola vez (contrato §4.2 y §4.3). Se guarda así:
@@ -56,7 +57,7 @@ chmod 600 ~/.config/atenea/clave
 ## Órdenes
 
 ```
-atenea buscar <texto…> [--en correo,archivos,memoria] [--limite N] [--json]
+atenea buscar <texto…> [--en correo,archivos,memoria] [--limite N] [--json]     N: de 1 a 200 (§5)
 atenea leer <f_… | c_… | nota>       la ficha y, debajo, el texto
 atenea usos <f_… | c_…>              qué notas citan ese documento o correo
 atenea citar <f_… | c_… | nota>      la cita lista para pegar en la memoria (contrato §6)
@@ -82,6 +83,17 @@ atenea archivos subir ./informe.pdf --a Facturas            # pide permiso gesti
 atenea archivos compartir f_7k2m9xqa --horas 48 --si
 atenea memoria escribir temas/cafe.md --texto - --json < nota.md
 ```
+
+## Límites
+
+- **`--limite`, de 1 a 200** (contrato §5). Por encima o por debajo es un error de uso (2): lo comprueban el comando y la
+  herramienta del MCP, no solo el esquema JSON.
+- **Una respuesta de más de 32 MiB se corta** con un mensaje y el código 1: una puerta comprometida o un error de una app no
+  se comen la memoria del agente.
+- **Una subida de más de 32 MiB no se manda** (código 2): el archivo va entero en una petición, en `contenido_base64`. Si la
+  app tiene un tope menor, lo dirá con un 413.
+- Lo que se sube por la **entrada estándar** (`archivos subir -`) viaja byte a byte, sin pasar por texto: un PNG, un zip o un
+  PDF llegan igual que por archivo.
 
 ## Salida
 
@@ -159,7 +171,7 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ```sh
 cd comando
 npm install          # solo para comprobar tipos y lanzar las pruebas
-npm test             # 46 pruebas, caja negra, contra la puerta de juguete
+npm test             # 63 pruebas, caja negra, contra la puerta de juguete
 npm run comprobar    # tsc: los tipos
 ```
 
@@ -172,3 +184,5 @@ con claves de juguete para cada permiso, idempotencia, paginación y errores. Na
   falta, será otra orden.
 - No empareja dispositivos ni registra passkeys: eso es de la web de la puerta (§4.1 y §4.2).
 - Los reintentos son uno y solo para fallos de red o 502/503/504; no hay espera entre intentos.
+- **El paquete no se publica** (`private`): se instala por ruta (`npm install -g ./comando`). El día que se publique, el MCP
+  y él tendrán que ir en un paquete que lleve las dos carpetas (el MCP importa `../comando/src`).

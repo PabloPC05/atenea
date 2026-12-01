@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Pruebas del comando: caja negra, lanzando `atenea` de verdad contra la puerta de juguete en 127.0.0.1.
 // Nada de servicios reales ni de la configuración de nadie: cada prueba tiene su carpeta temporal.
 
@@ -24,7 +26,7 @@ afterEach(async () => {
 });
 
 /** Corre `atenea` contra la puerta de juguete con la clave que se diga. */
-function atenea(args: string[], opciones: { clave?: string; entorno?: Record<string, string>; entrada?: string } = {}): Promise<Corrida> {
+function atenea(args: string[], opciones: { clave?: string; entorno?: Record<string, string>; entrada?: string | Buffer } = {}): Promise<Corrida> {
 	return correr(args, {
 		ATENEA_URL: puerta.url,
 		ATENEA_CLAVE: opciones.clave ?? CLAVE_GESTIONAR,
@@ -92,7 +94,6 @@ describe("uso y configuración", () => {
 		assert.equal(codigo, 2);
 		assert.match(error, /opción desconocida --raro/);
 	});
-
 	it("una orden que no existe sugiere lo que hay (2)", async () => {
 		const { codigo, error } = await atenea(["enviar"]);
 		assert.equal(codigo, 2);
@@ -448,5 +449,144 @@ describe("archivos y memoria", () => {
 		const lineas = salida.trim().split("\n");
 		assert.equal(lineas.length, 3);
 		assert.match(lineas[0] as string, /^proyectos\/alfa\.md · 2026-11-26 · nota · Alfa/);
+	});
+});
+
+// Lo que salió de la auditoría del PR: cada bloque reproduce el fallo tal y como se encontró, para que no vuelva.
+
+describe("seguridad: la clave en un archivo que se indica a mano", () => {
+	it("ATENEA_CLAVE_ARCHIVO también tiene que estar en 0600", async () => {
+		const { writeFile, chmod } = await import("node:fs/promises");
+		const ruta = `${temporal.raiz}/clave-abierta`;
+		await writeFile(ruta, `${CLAVE_GESTIONAR}\n`, "utf8");
+		await chmod(ruta, 0o644);
+
+		const abierta = await atenea(["buscar", "factura"], {
+			entorno: { ATENEA_CLAVE_ARCHIVO: ruta, ATENEA_CLAVE: "" }
+		});
+		assert.equal(abierta.codigo, 3);
+		assert.match(abierta.error, /chmod 600/);
+		assert.equal(puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/buscar").length, 0);
+
+		await chmod(ruta, 0o600);
+		const buena = await atenea(["buscar", "factura"], { entorno: { ATENEA_CLAVE_ARCHIVO: ruta, ATENEA_CLAVE: "" } });
+		assert.equal(buena.codigo, 0);
+		assert.match(buena.salida, /Factura de noviembre/);
+	});
+});
+
+describe("seguridad: las rutas se quedan en su prefijo", () => {
+	it("un «..» en un valor suelto es un error de uso y no sale ninguna petición", async () => {
+		const intentos: [string[], RegExp][] = [
+			[["memoria", "leer", "../../agentes/yo"], /no vale en una ruta/],
+			[["memoria", "escribir", "../../../fuera", "--texto", "x"], /no vale en una ruta/],
+			[["memoria", "borrar", "../otra.md", "--si"], /no vale en una ruta/],
+			[["correo", "leer", "c_3hq8z0v2k1ma/../../agentes/yo"], /no vale en una ruta/],
+			[["archivos", "leer", "f_7k2m9xqa/../x"], /no es un documento/]
+		];
+		for (const [args, mensaje] of intentos) {
+			const { codigo, error } = await atenea(args);
+			assert.equal(codigo, 2, `«${args.join(" ")}» tenía que ser error de uso`);
+			assert.match(error, mensaje);
+		}
+		// Ni una escritura fuera de su sitio (antes: PUT /api/fuera) ni una lectura fuera del prefijo (antes: /api/salud).
+		assert.equal(escrituras().length, 0);
+		const fuera = await atenea(["memoria", "leer", "../../../api/salud"]);
+		assert.equal(fuera.codigo, 2);
+		assert.ok(!puerta.peticiones.some((peticion) => peticion.ruta === "/api/salud"), "ninguna petición se sale del prefijo");
+	});
+
+	it("un «.» suelto tampoco lista la carpeta entera", async () => {
+		const { codigo, error } = await atenea(["memoria", "leer", "."]);
+		assert.equal(codigo, 2);
+		assert.match(error, /no vale en una ruta/);
+		assert.equal(puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/memoria/notas").length, 0);
+	});
+
+	it("--simular tampoco enseña rutas que se salgan del prefijo", async () => {
+		const { codigo } = await atenea(["memoria", "escribir", "../fuera.md", "--texto", "x", "--simular"]);
+		assert.equal(codigo, 2);
+	});
+});
+
+describe("seguridad: subir por la entrada estándar", () => {
+	it("un binario por la entrada estándar llega byte a byte", async () => {
+		// La firma de un PNG más bytes que no son UTF-8 válido: leerla como texto la destruye.
+		const binario = Buffer.from("89504e470d0a1a0afffe8000c328", "hex");
+		const { codigo } = await atenea(["archivos", "subir", "-", "--a", "Notas", "--nombre", "firma.png"], { entrada: binario });
+		assert.equal(codigo, 0);
+		const subido = puerta.datos.archivos.find((documento) => documento.nombre === "firma.png");
+		assert.equal(subido?.contenido_base64, binario.toString("base64"));
+		assert.equal(Buffer.from(subido?.contenido_base64 ?? "", "base64").toString("hex"), binario.toString("hex"));
+	});
+});
+
+describe("seguridad: tope de respuesta", () => {
+	it("una respuesta de más de 32 MiB se corta con un mensaje y el código 1", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ inflado: { "/api/v1/memoria/notas": 33 * 1024 * 1024 } });
+		const { codigo, salida, error } = await atenea(["memoria", "listar"]);
+		assert.equal(codigo, 1);
+		assert.match(error, /pasa de 32 MiB/);
+		assert.equal(salida, "", "no puede imprimir lo que no se ha quedado");
+	});
+});
+
+describe("contrato: --limite y los IDs", () => {
+	it("--limite acepta de 1 a 200 (§5) y lo demás es error de uso", async () => {
+		const alto = await atenea(["correo", "listar", "--limite", "201"]);
+		assert.equal(alto.codigo, 2);
+		assert.match(alto.error, /entre 1 y 200/);
+
+		const cero = await atenea(["correo", "listar", "--limite", "0"]);
+		assert.equal(cero.codigo, 2);
+		assert.match(cero.error, /entre 1 y 200/);
+
+		const negado = await atenea(["buscar", "e", "--limite", "-3"]);
+		assert.equal(negado.codigo, 2);
+
+		const justo = await atenea(["correo", "listar", "--limite", "200"]);
+		assert.equal(justo.codigo, 0);
+		const ultimo = puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/correo/mensajes").at(-1);
+		assert.equal(ultimo?.consulta.limite, "200");
+	});
+
+	it("una nota que se llama f_2026 no se manda a los archivos", async () => {
+		const { codigo, error } = await atenea(["leer", "f_2026"]);
+		assert.equal(codigo, 6, "no existe esa nota: la busca en la memoria");
+		assert.match(error, /no hay ninguna nota/);
+		assert.ok(
+			puerta.peticiones.some((peticion) => peticion.ruta === "/api/v1/memoria/notas/f_2026"),
+			"tiene que ir a la memoria"
+		);
+		assert.ok(!puerta.peticiones.some((peticion) => peticion.ruta.startsWith("/api/v1/archivos/resolver/f_2026")));
+	});
+
+	it("un c_… de 8 caracteres tampoco es un correo", async () => {
+		await atenea(["leer", "c_2026"]);
+		assert.ok(puerta.peticiones.some((peticion) => peticion.ruta === "/api/v1/memoria/notas/c_2026"));
+	});
+
+	it("archivos leer un f_… corto es un error de uso, no una petición a medias", async () => {
+		const { codigo, error } = await atenea(["archivos", "leer", "f_2026"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /no es un documento/);
+	});
+});
+
+describe("la puerta que no dice los permisos", () => {
+	it("un 500 en /agentes/yo no bloquea una orden de solo lectura", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 500 } });
+		const { codigo, salida } = await atenea(["buscar", "factura"]);
+		assert.equal(codigo, 0);
+		assert.match(salida, /Factura de noviembre/);
+	});
+
+	it("un 429 en /agentes/yo tampoco bloquea", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 429 } });
+		const { codigo } = await atenea(["buscar", "factura"]);
+		assert.equal(codigo, 0);
 	});
 });

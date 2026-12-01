@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // El arranque del servidor MCP: elige transporte (`stdio` por defecto, `http` con `--http` o `ATENEA_MCP_TRANSPORTE=http`),
 // lee la configuración de la clave del agente y prepara las herramientas.
 
@@ -36,8 +38,11 @@ export async function arrancar(argv: string[] = process.argv.slice(2)): Promise<
 		puerto,
 		...(process.env.ATENEA_MCP_TOKEN ? { token: process.env.ATENEA_MCP_TOKEN } : {})
 	});
+	const comoSeEntra = servidor.tokenGenerado
+		? `token generado para esta ejecución: ${servidor.token} (o pon el tuyo en ATENEA_MCP_TOKEN)`
+		: "token de ATENEA_MCP_TOKEN";
 	process.stderr.write(
-		`atenea-mcp: escuchando en ${servidor.url}/mcp con ${manejador.herramientas.length} herramientas (${process.env.ATENEA_URL})\n`
+		`atenea-mcp: escuchando en ${servidor.url}/mcp con ${manejador.herramientas.length} herramientas (${process.env.ATENEA_URL}); ${comoSeEntra}\n`
 	);
 }
 

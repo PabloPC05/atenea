@@ -24,7 +24,7 @@ La configuración es la misma que la del comando (`../comando/README.md`): `ATEN
 | `ATENEA_MCP_TRANSPORTE` | `stdio` (por defecto) o `http`. `--http` hace lo mismo. |
 | `ATENEA_MCP_HOST` | Dónde escucha el HTTP. Por defecto `127.0.0.1`. |
 | `ATENEA_MCP_PUERTO` | Puerto del HTTP. Por defecto 8793 (la puerta es 8790, correo 8791, archivos 8792, memoria 8781). |
-| `ATENEA_MCP_TOKEN` | Si se da, el HTTP exige `Authorization: Bearer <token>`. |
+| `ATENEA_MCP_TOKEN` | El token que exige el HTTP. Si no se da, **se genera uno al arrancar y se dice por stderr**: el transporte nunca escucha sin token. |
 
 Si la configuración está mal, el servidor no arranca y lo dice por stderr con el código 3 (configuración).
 
@@ -47,7 +47,11 @@ Un cliente de MCP por stdio (el `claude_desktop_config.json` o el `mcp.json` de 
 }
 ```
 
-Por HTTP, la dirección es `http://127.0.0.1:8793/mcp` (con `Authorization: Bearer $ATENEA_MCP_TOKEN` si hay token).
+Por HTTP, la dirección es `http://127.0.0.1:8793/mcp` y **hace falta el token** en `Authorization: Bearer <token>` (el de
+`ATENEA_MCP_TOKEN`, o el que salga en el stderr del servidor si no lo pusiste). Además, el servidor solo habla con clientes de
+verdad: **rechaza las peticiones con cabecera `Origin`** (son de un navegador) y las que no lleven `Content-Type:
+application/json`. Así una página web cualquiera no puede llamar a `127.0.0.1` con una petición «simple» y escribir en la
+memoria: el navegador no puede quitarse la cabecera de encima.
 
 ## Las herramientas
 
@@ -72,9 +76,13 @@ Cada herramienta tiene su esquema JSON (los mismos parámetros que las opciones 
 `simular: true` (enseña la petición y no hace nada) y `clave_idempotencia` (contrato §5).
 
 **Permisos.** Al arrancar, el servidor pregunta a la puerta quién es la clave (`GET /api/v1/agentes/yo`) y solo lista las
-herramientas que puede usar: a una clave de solo lectura no se le ofrece `atenea_correo_borrar`, ni siquiera aparece. Si la
-puerta no dice los permisos (404) o no contesta, se ofrecen todas y decide ella con su 403. Un 403 llega como
-`isError: true` con el permiso que faltaba.
+herramientas que puede usar: a una clave de solo lectura no se le ofrece `atenea_correo_borrar`, ni siquiera aparece. **Vuelve
+a preguntarlo en cada `tools/list`**, así que si el dueño cambia los permisos o revoca la clave, la lista cambia sin reiniciar
+(el servidor no guarda una idea vieja de lo que puedes). Si la puerta no dice los permisos (404, un 500, un 429) o no
+contesta, se ofrecen todas y decide ella con su 403. Un 403 llega como `isError: true` con el permiso que faltaba.
+
+El `limite` de las herramientas es de 1 a 200 (contrato §5): el esquema JSON lo dice y el servidor lo comprueba también, por
+si el cliente se salta el esquema.
 
 ## El protocolo
 
@@ -83,20 +91,25 @@ JSON-RPC 2.0, versión `2025-06-18`. Se implementa lo que usa un cliente: `initi
 
 - **stdio**: un mensaje por línea, una respuesta por línea, y nada más en la salida estándar (lo demás rompería el cliente).
   Los registros van por stderr.
-- **HTTP**: `POST /mcp` con el mensaje y la respuesta en JSON (`Mcp-Session-Id` en la respuesta). Sin flujo de servidor a
-  cliente: `GET /mcp` contesta 405, porque este servidor no empuja nada. `GET /salud` contesta si está en pie.
+- **HTTP**: `POST /mcp` con el mensaje y la respuesta en JSON. Este servidor no tiene sesiones: si el cliente manda
+  `Mcp-Session-Id`, se le devuelve la misma, y si no, no se inventa ninguna. Sin flujo de servidor a cliente: `GET /mcp`
+  contesta 405, porque este servidor no empuja nada. `GET /salud` contesta si está en pie.
 - Un fallo de una herramienta **no** es un error de JSON-RPC: se devuelve `isError: true` con el texto y el código de
   Atenea en `_meta["atenea/codigo"]`, que es lo que esperan los clientes.
 
-Escuchar en `127.0.0.1` por defecto es a propósito: el MCP no se expone. Si lo pones en otra interfaz, pon `ATENEA_MCP_TOKEN`.
+Escuchar en `127.0.0.1` por defecto es a propósito: el MCP no se expone. El transporte HTTP exige token se ponga donde se
+ponga, y no atiende a navegadores (`Origin` o un `Content-Type` que no sea `application/json` es un 403 o un 415).
 
 ## Pruebas
 
 ```sh
 cd mcp
 npm install
-npm test             # 25 pruebas: protocolo, permisos, herramientas, stdio, HTTP y arranque
+npm test             # 32 pruebas: protocolo, permisos, herramientas, stdio, HTTP (token y navegadores) y arranque
 npm run comprobar    # tsc: los tipos
 ```
 
 Se prueban contra la puerta de juguete de `../comando/pruebas/puerta-juguete.ts` (en 127.0.0.1, sin servicios reales).
+
+**El paquete no se publica** (`private`): se instala por ruta (`npm install ./mcp`), que deja un enlace al repo y así encuentra
+`../comando/src`. Publicarlo tal cual no funcionaría: `npm pack` solo lleva `mcp/`, y sus módulos importan de `comando/`.

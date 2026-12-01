@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Pruebas del servidor MCP: el manejador (initialize, tools/list, tools/call), los dos transportes (stdio y HTTP) y que
 // los permisos de la clave se respetan sin que la puerta tenga que decir 403.
 
@@ -271,27 +273,84 @@ describe("transporte stdio", () => {
 });
 
 describe("transporte HTTP", () => {
-	it("POST /mcp contesta JSON-RPC y da sesión", async () => {
+	/** Un POST a /mcp con las cabeceras que se digan. */
+	async function enviar(url: string, cuerpo: unknown, cabeceras: Record<string, string> = {}): Promise<Response> {
+		return fetch(`${url}/mcp`, {
+			method: "POST",
+			headers: { Accept: "application/json, text/event-stream", ...cabeceras },
+			body: typeof cuerpo === "string" ? cuerpo : JSON.stringify(cuerpo)
+		});
+	}
+
+	it("si no se le da token, se lo inventa: el transporte nunca escucha abierto", async () => {
 		const manejador = await manejadorCon();
 		const servidor = await levantarHttp(manejador);
 		try {
-			const inicializar = await fetch(`${servidor.url}/mcp`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
-				body: JSON.stringify(pedir("initialize", { protocolVersion: "2025-06-18" }))
-			});
-			assert.equal(inicializar.status, 200);
-			assert.ok(inicializar.headers.get("mcp-session-id"), "tiene que dar Mcp-Session-Id");
-			const datos = (await inicializar.json()) as Respuesta;
-			assert.equal((datos.result as { serverInfo: { name: string } }).serverInfo.name, "atenea");
+			assert.equal(servidor.tokenGenerado, true);
+			assert.ok(servidor.token.length > 20, "el token tiene que ser largo para no adivinarlo");
 
-			const lista = await fetch(`${servidor.url}/mcp`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(pedir("tools/list"))
+			const sinToken = await enviar(servidor.url, pedir("tools/list"), { "Content-Type": "application/json" });
+			assert.equal(sinToken.status, 401);
+
+			const conToken = await enviar(servidor.url, pedir("initialize", { protocolVersion: "2025-06-18" }), {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${servidor.token}`
 			});
-			const herramientas = herramientasDe((await lista.json()) as Respuesta);
-			assert.ok(herramientas.length > 10);
+			assert.equal(conToken.status, 200);
+			const datos = (await conToken.json()) as Respuesta;
+			assert.equal((datos.result as { serverInfo: { name: string } }).serverInfo.name, "atenea");
+		} finally {
+			await servidor.cerrar();
+		}
+	});
+
+	it("una página web no puede escribir en la memoria aunque tenga el token", async () => {
+		const manejador = await manejadorCon();
+		const servidor = await levantarHttp(manejador);
+		try {
+			// La petición «simple» de la auditoría: sin preflight, `text/plain` y una cabecera `Origin` de una web cualquiera.
+			const crudo = JSON.stringify(
+				llamar("atenea_memoria_escribir", { nota: "desde-la-web.md", texto: "escrito por una página", confirmar: true })
+			);
+			const desdeLaWeb = await enviar(servidor.url, crudo, {
+				"Content-Type": "text/plain",
+				Origin: "https://malo.ejemplo",
+				Authorization: `Bearer ${servidor.token}`
+			});
+			assert.equal(desdeLaWeb.status, 403);
+			assert.match(((await desdeLaWeb.json()) as { error: { codigo: string } }).error.codigo, /origen_no_admitido/);
+
+			// Y sin el tipo JSON tampoco, aunque no venga de un navegador.
+			const tipoRaro = await enviar(servidor.url, crudo, {
+				"Content-Type": "text/plain",
+				Authorization: `Bearer ${servidor.token}`
+			});
+			assert.equal(tipoRaro.status, 415);
+
+			assert.ok(!puerta.datos.notas.some((nota) => nota.ruta === "desde-la-web.md"), "no se puede haber escrito la nota");
+		} finally {
+			await servidor.cerrar();
+		}
+	});
+
+	it("la sesión se devuelve solo si el cliente la manda (no se inventa)", async () => {
+		const manejador = await manejadorCon();
+		const servidor = await levantarHttp(manejador);
+		try {
+			const conSesion = await enviar(servidor.url, pedir("tools/list"), {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${servidor.token}`,
+				"Mcp-Session-Id": "la-del-cliente"
+			});
+			assert.equal(conSesion.status, 200);
+			assert.equal(conSesion.headers.get("mcp-session-id"), "la-del-cliente");
+
+			const sinSesion = await enviar(servidor.url, pedir("tools/list"), {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${servidor.token}`
+			});
+			assert.equal(sinSesion.status, 200);
+			assert.equal(sinSesion.headers.get("mcp-session-id"), null, "no se inventa una sesión que no se usa");
 		} finally {
 			await servidor.cerrar();
 		}
@@ -301,10 +360,9 @@ describe("transporte HTTP", () => {
 		const manejador = await manejadorCon();
 		const servidor = await levantarHttp(manejador);
 		try {
-			const respuesta = await fetch(`${servidor.url}/mcp`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })
+			const respuesta = await enviar(servidor.url, { jsonrpc: "2.0", method: "notifications/initialized" }, {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${servidor.token}`
 			});
 			assert.equal(respuesta.status, 202);
 			assert.equal(await respuesta.text(), "");
@@ -317,7 +375,7 @@ describe("transporte HTTP", () => {
 		const manejador = await manejadorCon();
 		const servidor = await levantarHttp(manejador);
 		try {
-			const respuesta = await fetch(`${servidor.url}/mcp`);
+			const respuesta = await fetch(`${servidor.url}/mcp`, { headers: { Authorization: `Bearer ${servidor.token}` } });
 			assert.equal(respuesta.status, 405);
 			assert.equal(respuesta.headers.get("allow"), "POST");
 			const salud = await fetch(`${servidor.url}/salud`);
@@ -327,22 +385,24 @@ describe("transporte HTTP", () => {
 		}
 	});
 
-	it("con token, sin token no se entra", async () => {
+	it("con token propio, se usa ese y no otro", async () => {
 		const manejador = await manejadorCon();
 		const servidor = await levantarHttp(manejador, { token: "secreto-local" });
 		try {
-			const sin = await fetch(`${servidor.url}/mcp`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify(pedir("tools/list"))
-			});
+			assert.equal(servidor.tokenGenerado, false);
+			assert.equal(servidor.token, "secreto-local");
+			const sin = await enviar(servidor.url, pedir("tools/list"), { "Content-Type": "application/json" });
 			assert.equal(sin.status, 401);
-			const con = await fetch(`${servidor.url}/mcp`, {
-				method: "POST",
-				headers: { "Content-Type": "application/json", Authorization: "Bearer secreto-local" },
-				body: JSON.stringify(pedir("tools/list"))
+			const con = await enviar(servidor.url, pedir("tools/list"), {
+				"Content-Type": "application/json",
+				Authorization: "Bearer secreto-local"
 			});
 			assert.equal(con.status, 200);
+			const otro = await enviar(servidor.url, pedir("tools/list"), {
+				"Content-Type": "application/json",
+				Authorization: "Bearer otro-token-cualquiera"
+			});
+			assert.equal(otro.status, 401);
 		} finally {
 			await servidor.cerrar();
 		}
@@ -361,4 +421,64 @@ describe("arranque", () => {
 		assert.equal(sinUrl.codigo, 3);
 		assert.match(sinUrl.error, /falta ATENEA_URL/);
 	});
+});
+
+// Lo que salió de la auditoría del PR: los permisos al día, el límite de verdad y una puerta que dice 500 en la identidad.
+
+describe("los permisos, al día", () => {
+	it("tools/list vuelve a preguntar: si revocan la clave, deja de ofrecer lo que escribía", async () => {
+		const manejador = await manejadorCon();
+		const antes = herramientasDe(await manejador.manejar(pedir("tools/list"))).map((herramienta) => herramienta.name);
+		assert.ok(antes.includes("atenea_correo_borrar"));
+
+		const agente = puerta.agentes.find((candidato) => candidato.clave === CLAVE_GESTIONAR);
+		assert.ok(agente, "el agente de juguete tiene que existir");
+		agente.permisos = ["leer"];
+
+		const despues = herramientasDe(await manejador.manejar(pedir("tools/list"))).map((herramienta) => herramienta.name);
+		assert.ok(despues.includes("atenea_buscar"));
+		assert.ok(!despues.includes("atenea_correo_borrar"), "ya no puede borrar: no se ofrece");
+		assert.ok(!despues.includes("atenea_memoria_escribir"));
+
+		const intento = contenido(await manejador.manejar(llamar("atenea_memoria_escribir", { nota: "x.md", texto: "x" })));
+		assert.equal(intento.isError, true);
+		// O ya no está la herramienta (lo correcto) o la puerta dice 403: lo que no puede es escribir.
+		assert.ok(!puerta.datos.notas.some((nota) => nota.ruta === "x.md"));
+	});
+});
+
+describe("el límite del contrato (§5)", () => {
+	it("el esquema dice de 1 a 200 y el servidor lo cumple aunque el cliente se lo salte", async () => {
+		const manejador = await manejadorCon();
+		const herramientas = herramientasDe(await manejador.manejar(pedir("tools/list")));
+		const listar = herramientas.find((herramienta) => herramienta.name === "atenea_correo_listar");
+		const limite = listar?.inputSchema.properties.limite as { minimum?: number; maximum?: number } | undefined;
+		assert.equal(limite?.minimum, 1);
+		assert.equal(limite?.maximum, 200);
+
+		const respuesta = await manejador.manejar(llamar("atenea_correo_listar", { limite: 5000 }));
+		const { text, isError } = contenido(respuesta);
+		assert.equal(isError, true);
+		assert.match(text, /entre 1 y 200/);
+		assert.equal((respuesta?.result as { _meta?: Record<string, number> })._meta?.["atenea/codigo"], 2);
+
+		const cero = contenido(await manejador.manejar(llamar("atenea_correo_listar", { limite: 0 })));
+		assert.equal(cero.isError, true);
+
+		const bien = contenido(await manejador.manejar(llamar("atenea_correo_listar", { limite: 2 })));
+		assert.equal(bien.isError, false);
+	});
+});
+
+describe("la puerta que no dice los permisos", () => {
+	for (const estado of [404, 500, 429]) {
+		it(`un ${estado} en /agentes/yo no impide arrancar: se ofrecen todas y decide su 403`, async () => {
+			await puerta.cerrar();
+			puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": estado } });
+			const manejador = await manejadorCon(CLAVE_LEER);
+			const nombres = herramientasDe(await manejador.manejar(pedir("tools/list"))).map((herramienta) => herramienta.name);
+			assert.ok(nombres.includes("atenea_buscar"));
+			assert.ok(nombres.includes("atenea_correo_borrar"));
+		});
+	}
 });

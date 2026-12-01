@@ -1,13 +1,18 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Cómo se cuenta lo que devuelve la puerta: una línea por elemento, fechas cortas y nada de tablas. Lo usan el comando y
 // el MCP (el texto que se le da al modelo es este mismo).
 
-/** Los IDs del contrato (§6): `f_` documentos, `c_` correo; cualquier otra cosa es una nota. */
+/**
+ * Los IDs del contrato (§6): `f_` documentos (8 caracteres base32 detrás) y `c_` correo (12); cualquier otra cosa es una
+ * nota. Las longitudes se comprueban para no mandar a la app equivocada una nota que se llame `f_2026`.
+ */
 export type TipoId = "documento" | "correo" | "nota";
 
 export function tipoDeId(texto: string): TipoId {
 	const limpio = texto.trim();
-	if (/^f_[a-z0-9]+$/.test(limpio)) return "documento";
-	if (/^c_[a-z0-9]+$/.test(limpio)) return "correo";
+	if (/^f_[a-z0-9]{8}$/.test(limpio)) return "documento";
+	if (/^c_[a-z0-9]{12}$/.test(limpio)) return "correo";
 	return "nota";
 }
 
@@ -21,8 +26,13 @@ export function parteDeId(id: string): "archivos" | "correo" | "memoria" {
 export function fechaCorta(valor: unknown): string {
 	const texto = typeof valor === "string" ? valor.trim() : "";
 	if (!texto) return "";
-	const iso = /^(\d{4}-\d{2}-\d{2})/.exec(texto);
-	if (iso) return iso[1] as string;
+	const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(texto);
+	if (iso) {
+		// Un `2026-99-99` o un `2026-02-30` no es una fecha: se recorta solo si lo es de verdad.
+		const corta = `${iso[1]}-${iso[2]}-${iso[3]}`;
+		const fecha = new Date(`${corta}T00:00:00Z`);
+		if (!Number.isNaN(fecha.getTime()) && fecha.toISOString().slice(0, 10) === corta) return corta;
+	}
 	const fecha = new Date(texto);
 	if (Number.isNaN(fecha.getTime())) return texto;
 	return fecha.toISOString().slice(0, 10);

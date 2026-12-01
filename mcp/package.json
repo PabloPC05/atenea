@@ -2,6 +2,7 @@
 	"name": "atenea-mcp",
 	"version": "0.1.0",
 	"description": "El servidor MCP de Atenea: buscar, leer, correo, archivos y memoria como herramientas, con los permisos de la clave",
+	"private": true,
 	"license": "AGPL-3.0-only",
 	"type": "module",
 	"bin": {

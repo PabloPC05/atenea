@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // La configuración del comando: a qué puerta se habla y con qué clave. Solo secretos en archivos (contrato §9); la clave
 // puede venir de `ATENEA_CLAVE` por comodidad, pero lo recomendado es el archivo 0600 de `~/.config/atenea/`.
 
@@ -52,9 +54,10 @@ function leerClaveDeArchivo(ruta: string, porDefecto: boolean): string {
 		}
 		throw new Fallo(`no pude leer la clave de ${ruta} (${codigo ?? "error"})`, CODIGOS.configuracion);
 	}
-	// Un archivo de secretos que puede leer todo el mundo no es un archivo de secretos (contrato §9).
+	// Un archivo de secretos que puede leer todo el mundo no es un archivo de secretos (contrato §9). Vale igual para el
+	// archivo de `ATENEA_CLAVE_ARCHIVO`: la comprobación no se salta por decir la ruta a mano.
 	const modo = statSync(ruta).mode & 0o777;
-	if (porDefecto && (modo & 0o077) !== 0) {
+	if ((modo & 0o077) !== 0) {
 		throw new Fallo(
 			`la clave de ${ruta} la puede leer más gente que tú (permisos ${modo.toString(8)}): ponla en 0600 con \`chmod 600 ${ruta}\``,
 			CODIGOS.configuracion

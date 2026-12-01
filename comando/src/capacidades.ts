@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Las capacidades de Atenea, en una sola tabla: qué órdenes hay, qué permiso pide cada una, qué petición hace a la puerta
 // y cómo se cuenta lo que vuelve. De aquí salen el comando (`atenea`) y las herramientas del servidor MCP: se añade una
 // orden en un sitio y aparece en los dos, con los mismos permisos y las mismas comprobaciones.
@@ -74,13 +76,22 @@ export type Accion = {
 
 // --- utilidades de las rutas ------------------------------------------------------------------
 
-/** Une segmentos a una ruta, escapando cada uno (las notas llevan `/` en su ruta y se respeta). */
+/**
+ * Une segmentos a una ruta, escapando cada uno (las notas llevan `/` en su ruta y se respeta). Un segmento `.` o `..` es un
+ * fallo de uso: `new URL` colapsa los `..` y la petición acabaría fuera de su prefijo, en una ruta que el comando no debe
+ * tocar (contrato §3).
+ */
 function ruta(base: string, ...segmentos: string[]): string {
 	const limpios = segmentos
 		.filter((segmento) => segmento !== undefined && segmento !== "")
 		.flatMap((segmento) => String(segmento).split("/"))
 		.filter((segmento) => segmento !== "")
-		.map((segmento) => encodeURIComponent(segmento));
+		.map((segmento) => {
+			if (segmento === "." || segmento === "..") {
+				throw new Fallo(`«${segmento}» no vale en una ruta: no me voy a salir de ${base}`, CODIGOS.uso);
+			}
+			return encodeURIComponent(segmento);
+		});
 	return [base.replace(/\/+$/, ""), ...limpios].join("/");
 }
 
@@ -140,11 +151,29 @@ function leerEntradaEstandar(): string {
 	}
 }
 
+/** La entrada estándar en crudo: un binario se sube tal cual (leerlo como texto rompería cualquier byte que no sea UTF-8). */
+function leerEntradaEstandarBinaria(): Buffer {
+	try {
+		return readFileSync(0);
+	} catch {
+		return Buffer.alloc(0);
+	}
+}
+
 /** El parámetro de texto que llevan casi todas las escrituras. */
 const TEXTO: Parametro = { nombre: "texto", tipo: "texto", descripcion: "el texto (- para leerlo de la entrada estándar)" };
 const ARCHIVO: Parametro = { nombre: "archivo", tipo: "texto", descripcion: "un archivo de donde leer el texto" };
-const LIMITE: Parametro = { nombre: "limite", tipo: "entero", descripcion: "cuántos como mucho (por defecto 50, máximo 200)" };
+const LIMITE: Parametro = {
+	nombre: "limite",
+	tipo: "entero",
+	min: 1,
+	max: 200,
+	descripcion: "cuántos como mucho (por defecto 50, máximo 200)"
+};
 const DESPUES: Parametro = { nombre: "despues", tipo: "texto", descripcion: "cursor opaco para seguir por donde iba" };
+
+/** Tope de lo que se sube en una petición: el cuerpo va en base64 y se monta entero en memoria antes de mandarlo. */
+export const MAXIMO_SUBIDA = 32 * 1024 * 1024;
 
 // --- la tabla ---------------------------------------------------------------------------------
 
@@ -657,7 +686,13 @@ registrar({
 					}
 					return { carpeta: texto(entrada.op, "a"), nombre, contenido: `<${tamano}>` };
 				}
-				const contenido = cual === "-" ? Buffer.from(leerEntradaEstandar(), "utf8") : readFileSync(cual);
+				const contenido = cual === "-" ? leerEntradaEstandarBinaria() : readFileSync(cual);
+				if (contenido.byteLength > MAXIMO_SUBIDA) {
+					throw new Fallo(
+						`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando sube el archivo en una sola petición y no lo mando (la app puede tener un tope menor)`,
+						CODIGOS.uso
+					);
+				}
 				return { carpeta: texto(entrada.op, "a"), nombre, contenido_base64: contenido.toString("base64") };
 			}
 		}
@@ -979,5 +1014,6 @@ function urlDe(cliente: Cliente, peticion: PeticionDeAccion): string {
 		consulta.set(nombre, String(valor));
 	}
 	const texto = consulta.toString();
-	return `${cliente.config.url}${peticion.ruta}${texto ? `?${texto}` : ""}`;
+	// `new URL` normaliza igual que el cliente: lo que enseña el simulacro es lo que se enviaría.
+	return new URL(`${cliente.config.url}${peticion.ruta}${texto ? `?${texto}` : ""}`).toString();
 }

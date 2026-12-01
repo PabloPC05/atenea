@@ -2,6 +2,7 @@
 	"name": "atenea-comando",
 	"version": "0.1.0",
 	"description": "El comando `atenea`: búsqueda, lectura, correo, archivos y memoria por la puerta de Atenea, con la clave de un agente",
+	"private": true,
 	"license": "AGPL-3.0-only",
 	"type": "module",
 	"bin": {

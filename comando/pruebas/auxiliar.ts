@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Lo común de las pruebas del comando: lanzarlo de verdad (como lo lanzaría un agente) y una carpeta temporal para la
 // configuración, para no tocar la de nadie.
 
@@ -14,9 +16,9 @@ export type Corrida = { codigo: number; salida: string; error: string };
 
 /**
  * Lanza `atenea` con un entorno mínimo y limpio (nada de `ATENEA_*` heredado): el que se pase y poco más.
- * `entrada` va por la entrada estándar, para `--texto -`.
+ * `entrada` va por la entrada estándar, para `--texto -`: puede ser texto o bytes (un binario que subir).
  */
-export function correr(args: string[], entorno: Record<string, string> = {}, entrada = ""): Promise<Corrida> {
+export function correr(args: string[], entorno: Record<string, string> = {}, entrada: string | Buffer = ""): Promise<Corrida> {
 	return new Promise((resolver, rechazar) => {
 		const hijo = spawn(process.execPath, [RUTA_BIN, ...args], {
 			cwd: RAIZ,

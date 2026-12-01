@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 // Fallos del comando y códigos de salida. Los códigos son parte de la interfaz: los usan los agentes para decidir qué
 // hacer (reintentar, pedir permiso, avisar). No se cambian sin decirlo en el README y en el contrato.
 
