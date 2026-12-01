@@ -18,7 +18,12 @@ if (!objetivo || plantillas.length === 0) {
 
 // `link` + `rename` en vez de `unlink` + `symlink`: el nombre no se queda sin nada en ningún momento (eso daría 404 de
 // más, que no es lo que se prueba) y cada vuelta son dos llamadas al sistema, así que la ventana se pisa muchas veces.
+//
+// Y se para solo a los 60 s: si la prueba que lo lanzó se va sin matarlo (un cuelgue, un `kill` de fuera), no se queda
+// girando en la máquina de nadie.
+const limite = Date.now() + 60_000;
 for (;;) {
+  if (Date.now() > limite) process.exit(0);
   for (const plantilla of plantillas) {
     try {
       linkSync(plantilla, `${objetivo}.cambiando`);
