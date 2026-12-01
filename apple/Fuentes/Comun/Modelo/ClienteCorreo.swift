@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: AGPL-3.0
+// El cliente del correo: las acciones del prototipo, por la puerta y con la clave del dispositivo.
+
+import AteneaKit
+import Foundation
+
+/// Habla con el servidor del correo a través de la puerta.
+///
+/// Cada acción va a `POST /api/v1/correo/acciones/<accion>`, con los argumentos del prototipo en el cuerpo y su resultado en la
+/// respuesta. Es la única pieza que hay que tocar si el servidor decide montar las acciones de otra manera: el resto de la app no
+/// sabe de rutas.
+public struct ClienteCorreo: Sendable {
+    /// El prefijo de la app en la puerta (§3).
+    public static let app = "correo"
+
+    public let cliente: ClienteAtenea
+
+    public init(cliente: ClienteAtenea) {
+        self.cliente = cliente
+    }
+
+    public init(credencial: CredencialDispositivo, transporte: (any Transporte)? = nil) {
+        cliente = credencial.cliente(transporte: transporte)
+    }
+
+    // MARK: - Lectura
+
+    /// `cuentas`: todas las cuentas, con su estado.
+    public func cuentas() async throws -> [Cuenta] {
+        try await accion("cuentas")
+    }
+
+    /// `carpetas`: las de una cuenta o las de todas.
+    public func carpetas(cuenta: String? = nil) async throws -> [CarpetasDeCuenta] {
+        try await accion("carpetas", argumentos(cuenta: cuenta))
+    }
+
+    /// `buscar`: la copia local del servidor, con la sintaxis de siempre.
+    public func buscar(
+        consulta: String? = nil,
+        cuenta: String? = nil,
+        carpeta: String? = nil,
+        limite: Int = 50,
+        noLeidos: Bool = false,
+        destacados: Bool = false
+    ) async throws -> (mensajes: [MensajeResumen], total: Int) {
+        var argumentos = argumentos(cuenta: cuenta)
+        argumentos["consulta"] = consulta.map(ValorJSON.texto)
+        argumentos["carpeta"] = carpeta.map(ValorJSON.texto)
+        argumentos["limite"] = .numero(Double(limite))
+        argumentos["con_total"] = .booleano(true)
+        if noLeidos { argumentos["no_leidos"] = .booleano(true) }
+        if destacados { argumentos["destacados"] = .booleano(true) }
+        return try await accionQuePuedeSerLista("buscar", argumentos)
+    }
+
+    /// `leer`: el mensaje entero. `marcarLeido` lo marca como leído de paso (hace falta `gestionar`).
+    public func leer(id: String, marcarLeido: Bool = false) async throws -> MensajeCompleto {
+        var argumentos: [String: ValorJSON] = ["id": .texto(id)]
+        argumentos["marcar_leido"] = .booleano(marcarLeido)
+        return try await accion("leer", argumentos)
+    }
+
+    /// `hilo`: la conversación entera, del más viejo al más nuevo.
+    public func hilo(id: String) async throws -> [MensajeDeHilo] {
+        try await accion("hilo", ["id": .texto(id)])
+    }
+
+    /// `preparar`: lo que hace falta para responder o reenviar. No manda nada.
+    public func preparar(id: String, modo: ModoRespuesta, aTodos: Bool = false) async throws -> Preparado {
+        try await accion(
+            "preparar",
+            ["id": .texto(id), "modo": .texto(modo.rawValue), "a_todos": .booleano(aTodos)]
+        )
+    }
+
+    /// `adjunto`: los bytes de un adjunto, en texto o en base64.
+    public func adjunto(id: String, indice: Int) async throws -> ContenidoAdjunto {
+        try await accion("adjunto", ["id": .texto(id), "indice": .numero(Double(indice))])
+    }
+
+    /// `borradores`: los que hay en la carpeta de borradores.
+    public func borradores(cuenta: String? = nil, limite: Int = 20) async throws -> [MensajeResumen] {
+        var argumentos = argumentos(cuenta: cuenta)
+        argumentos["limite"] = .numero(Double(limite))
+        return try await accion("borradores", argumentos)
+    }
+
+    // MARK: - Escritura
+
+    /// `enviar`: el mensaje sale por el proveedor de la cuenta. Lleva su clave de idempotencia.
+    public func enviar(_ envio: Envio, idempotencia: String) async throws -> ResultadoEnvio {
+        try await accion("enviar", envio.argumentos, idempotencia: idempotencia)
+    }
+
+    /// `marcar`: leído y destacado.
+    public func marcar(ids: [String], leido: Bool? = nil, destacado: Bool? = nil) async throws -> ResultadoAccion {
+        var argumentos: [String: ValorJSON] = ["ids": .lista(ids.map(ValorJSON.texto))]
+        argumentos["leido"] = leido.map(ValorJSON.booleano)
+        argumentos["destacado"] = destacado.map(ValorJSON.booleano)
+        return try await accion("marcar", argumentos)
+    }
+
+    /// `mover`: a una carpeta, o a uno de los usos de siempre (`archivar`, `papelera`, `entrada`, `spam`).
+    public func mover(ids: [String], destino: String) async throws -> ResultadoAccion {
+        try await accion("mover", ["ids": .lista(ids.map(ValorJSON.texto)), "destino": .texto(destino)])
+    }
+
+    /// `etiquetar`: poner o quitar una carpeta o etiqueta.
+    public func etiquetar(ids: [String], carpeta: String, quitar: Bool = false) async throws -> ResultadoAccion {
+        try await accion(
+            "etiquetar",
+            ["ids": .lista(ids.map(ValorJSON.texto)), "carpeta": .texto(carpeta), "quitar": .booleano(quitar)]
+        )
+    }
+
+    /// `guardar_borrador`: dejar el mensaje en Borradores sin enviarlo.
+    public func guardarBorrador(_ envio: Envio) async throws -> ResultadoEnvio {
+        try await accion("guardar_borrador", envio.argumentos)
+    }
+
+    /// `enviar_borrador`.
+    public func enviarBorrador(id: String) async throws -> ResultadoEnvio {
+        try await accion("enviar_borrador", ["id": .texto(id)])
+    }
+
+    /// `borrar_borrador`.
+    public func borrarBorrador(id: String) async throws -> ResultadoAccion {
+        try await accion("borrar_borrador", ["id": .texto(id)])
+    }
+
+    /// `deshacer_envio`: lo que hace el «deshacer» de unos segundos, cuando el servidor guarda el envío.
+    ///
+    /// No está en el prototipo: lo pone el servidor para cumplir lo de «la retención de unos segundos y deshacer» del encargo. Si
+    /// la acción no existe, la app esconde el botón y no pasa nada más.
+    public func deshacerEnvio(id: String) async throws {
+        let _: ValorJSON = try await accion("deshacer_envio", ["id": .texto(id)])
+    }
+
+    /// El resumen de salud del servidor del correo (lo usa la pantalla de Ajustes).
+    public func salud() async throws -> ValorJSON {
+        try await accion("salud")
+    }
+
+    // MARK: - Los bajos
+
+    /// Una acción cualquiera, con sus argumentos. Devuelve el resultado tal cual (JSON).
+    public func accionJSON(
+        _ nombre: String,
+        _ argumentos: [String: ValorJSON] = [:],
+        idempotencia: String? = nil
+    ) async throws -> ValorJSON {
+        try await cliente.pedir(
+            en: Self.app,
+            metodo: "POST",
+            ruta: "/acciones/\(Ruta.escapes(nombre))",
+            cuerpo: argumentos,
+            idempotencia: idempotencia
+        )
+    }
+
+    /// Una acción cuyo resultado se lee como un tipo concreto.
+    public func accion<T: Decodable>(
+        _ nombre: String,
+        _ argumentos: [String: ValorJSON] = [:],
+        idempotencia: String? = nil
+    ) async throws -> T {
+        let bruto = try await accionJSON(nombre, argumentos, idempotencia: idempotencia)
+        return try DecodificadorCorreo.leer(T.self, de: bruto)
+    }
+
+    private func accionQuePuedeSerLista(
+        _ nombre: String,
+        _ argumentos: [String: ValorJSON]
+    ) async throws -> (mensajes: [MensajeResumen], total: Int) {
+        let bruto = try await accionJSON(nombre, argumentos)
+        if let correos = bruto["correos"], case .lista = correos, let total = bruto["total"]?.entero {
+            return (try DecodificadorCorreo.leer([MensajeResumen].self, de: correos), total)
+        }
+        if case .lista = bruto {
+            let mensajes = try DecodificadorCorreo.leer([MensajeResumen].self, de: bruto)
+            return (mensajes, mensajes.count)
+        }
+        let mensajes: [MensajeResumen] = try DecodificadorCorreo.leer([MensajeResumen].self, de: bruto)
+        return (mensajes, mensajes.count)
+    }
+
+    private func argumentos(cuenta: String?) -> [String: ValorJSON] {
+        var argumentos: [String: ValorJSON] = [:]
+        argumentos["cuenta"] = cuenta.map(ValorJSON.texto)
+        return argumentos
+    }
+}
+
+/// Lee las respuestas del correo sin pelearse con las formas: acepta el resultado suelto o dentro de `resultado`.
+enum DecodificadorCorreo {
+    static func leer<T: Decodable>(_ tipo: T.Type, de valor: ValorJSON) throws -> T {
+        let datos = try JSONEncoder().encode(valor)
+        if let sobre = try? JSONDecoder().decode(Sobre<T>.self, from: datos) {
+            return sobre.resultado
+        }
+        return try JSONDecoder().decode(T.self, from: datos)
+    }
+
+    private struct Sobre<T: Decodable>: Decodable {
+        let resultado: T
+    }
+}
+
+/// Qué se quiere hacer con un mensaje.
+public enum ModoRespuesta: String, Sendable, CaseIterable {
+    case responder
+    case reenviar
+}
+
+/// Lo que se manda al enviar: lo justo, con los nombres del prototipo.
+public struct Envio: Hashable, Sendable {
+    public var cuenta: String
+    public var de: String?
+    public var para: [String]
+    public var cc: [String]
+    public var cco: [String]
+    public var asunto: String
+    public var texto: String
+    /// La firma del original, ya citada, si es una respuesta.
+    public var enRespuestaA: String?
+    public var referencias: [String]
+    public var hilo: String?
+
+    public init(
+        cuenta: String,
+        de: String? = nil,
+        para: [String] = [],
+        cc: [String] = [],
+        cco: [String] = [],
+        asunto: String = "",
+        texto: String = "",
+        enRespuestaA: String? = nil,
+        referencias: [String] = [],
+        hilo: String? = nil
+    ) {
+        self.cuenta = cuenta
+        self.de = de
+        self.para = para
+        self.cc = cc
+        self.cco = cco
+        self.asunto = asunto
+        self.texto = texto
+        self.enRespuestaA = enRespuestaA
+        self.referencias = referencias
+        self.hilo = hilo
+    }
+
+    /// Los argumentos, con los nombres que entiende el servidor.
+    public var argumentos: [String: ValorJSON] {
+        var argumentos: [String: ValorJSON] = [
+            "cuenta": .texto(cuenta),
+            "para": .lista(para.map(ValorJSON.texto)),
+            "cc": .lista(cc.map(ValorJSON.texto)),
+            "cco": .lista(cco.map(ValorJSON.texto)),
+            "asunto": .texto(asunto),
+            "texto": .texto(texto)
+        ]
+        argumentos["de"] = de.map(ValorJSON.texto)
+        argumentos["en_respuesta_a"] = enRespuestaA.map(ValorJSON.texto)
+        argumentos["referencias"] = .lista(referencias.map(ValorJSON.texto))
+        argumentos["hilo"] = hilo.map(ValorJSON.texto)
+        return argumentos
+    }
+
+    /// Si se puede mandar: hace falta una cuenta y a quién.
+    public var estaListo: Bool {
+        !cuenta.isEmpty && !para.isEmpty
+    }
+}
