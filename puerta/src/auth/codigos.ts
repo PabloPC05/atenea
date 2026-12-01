@@ -28,6 +28,8 @@ export type CodigoCreado = {
   /** Lo que se le enseña al dueño: el código legible o el testigo del enlace. */
   valor: string;
   caducaEn: number;
+  /** Cuántos códigos vivos del mismo tipo se han quemado para dejar este como el único. */
+  quemados: number;
 };
 
 /** El alfabeto del código de arranque: sin letras ni números que se confundan al copiarlo a mano. */
@@ -50,11 +52,15 @@ export function normalizarCodigo(valor: string): string {
 /**
  * Crea un código de arranque (12 caracteres legibles) o de recuperación (un testigo largo, que va en el
  * enlace). Se guarda el sha256; el valor en claro solo sale de aquí una vez.
+ *
+ * Un código nuevo quema los vivos del mismo tipo, venga del arranque o de la orden de la instalación: como
+ * mucho hay uno válido a la vez, que es lo que ya hacía el arranque.
  */
 export function crearCodigo(
   base: BaseDeDatos,
   opciones: { tipo: TipoCodigo; ahoraMs: number; minutos: number; meta?: Record<string, unknown> },
 ): CodigoCreado {
+  const quemados = invalidarCodigos(base, opciones.tipo, opciones.ahoraMs);
   const id = identificador(16);
   const valor = opciones.tipo === 'arranque' ? codigoLegible(12) : testigoAleatorio(32);
   const normalizado = opciones.tipo === 'arranque' ? normalizarCodigo(valor) : valor;
@@ -68,7 +74,7 @@ export function crearCodigo(
     caducaEn,
     opciones.meta ? JSON.stringify(opciones.meta) : null,
   );
-  return { id, valor, caducaEn };
+  return { id, valor, caducaEn, quemados };
 }
 
 /** Busca un código válido (sin consumirlo). */

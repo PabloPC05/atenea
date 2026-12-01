@@ -97,6 +97,41 @@ test('la orden del código de arranque da un código que la puerta acepta', asyn
   }
 });
 
+test('la orden del código de arranque quema el que había: solo uno vale a la vez', async () => {
+  const { entorno, borrar } = configurar();
+  try {
+    const primero = await ejecutar(['orden', 'codigo-arranque'], entorno);
+    assert.equal(primero.codigo, 0, primero.errores);
+    const viejo = /([2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4})/.exec(primero.salida)?.[1];
+    assert.ok(viejo, `no hay código en la salida: ${primero.salida}`);
+
+    const segundo = await ejecutar(['orden', 'codigo-arranque'], entorno);
+    assert.equal(segundo.codigo, 0, segundo.errores);
+    const nuevo = /([2-9A-Z]{4}-[2-9A-Z]{4}-[2-9A-Z]{4})/.exec(segundo.salida)?.[1];
+    assert.ok(nuevo, `no hay código en la salida: ${segundo.salida}`);
+    assert.notEqual(nuevo, viejo);
+
+    const config = cargarConfig({ ...entorno });
+    const puerta = await crearPuerta({ config, registro: REGISTRO_MUDO, sinCentinela: true });
+    try {
+      const conElViejo = await pedir(`${puerta.urlLocal}/auth/registro/opciones`, {
+        metodo: 'POST',
+        json: { codigo: viejo },
+      });
+      assert.equal(conElViejo.estado, 401, 'el código de antes deja de valer');
+      const conElNuevo = await pedir(`${puerta.urlLocal}/auth/registro/opciones`, {
+        metodo: 'POST',
+        json: { codigo: nuevo },
+      });
+      assert.equal(conElNuevo.estado, 200, conElNuevo.texto);
+    } finally {
+      await puerta.cerrar();
+    }
+  } finally {
+    borrar();
+  }
+});
+
 test('la orden del enlace de recuperación da una dirección con su testigo', async () => {
   const { entorno, borrar } = configurar();
   try {
