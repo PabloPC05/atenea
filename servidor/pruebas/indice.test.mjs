@@ -3,7 +3,7 @@
 // Cada prueba trabaja en su propia carpeta temporal, así que se pueden pasar todas a la vez.
 
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { abrirIndice } from "../src/indice/indice.mjs";
@@ -239,5 +239,20 @@ test("registrar da un ID en el acto a un archivo recién escrito, sin esperar al
     const resumen = await indice.escanear();
     assert.equal(resumen.nuevos, 0);
     assert.equal(indice.porRuta("recien-llegado.txt").id, fila.id);
+  });
+});
+
+test("registrar no le da un ID a un enlace simbólico", async () => {
+  await conIndice(async ({ indice, raiz, carpeta }) => {
+    const secreto = join(carpeta, "secreto.txt");
+    writeFileSync(secreto, "esto está fuera de la carpeta de archivos");
+    symlinkSync(secreto, join(raiz, "enlace.txt"));
+
+    // El escaneo no indexa enlaces; `registrar` (que usa `/id`) tampoco puede.
+    assert.throws(() => indice.registrar("enlace.txt"), /enlace simbólico/);
+    assert.equal(indice.porRuta("enlace.txt"), null);
+    const resumen = await indice.escanear();
+    assert.equal(resumen.total, 0);
+    assert.equal(indice.vivos().length, 0);
   });
 });

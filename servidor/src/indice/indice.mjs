@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ESQUEMA, ESQUEMA_VERSION } from "./esquema.mjs";
 import { nuevoId } from "../ids.mjs";
-import { METADATOS, carpetaDe } from "../rutas.mjs";
+import { METADATOS, absolutaDe, carpetaDe } from "../rutas.mjs";
 import { ahoraIso, isoAMs, msAIso, plano } from "../tiempo.mjs";
 
 /** Lo que no se indexa: herramientas y sincronizadores, no documentos. Se puede ampliar con un JSON en la configuración. */
@@ -177,7 +177,8 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
   function registrar(rel) {
     const existente = porRuta(rel);
     if (existente) return existente;
-    const absoluta = join(raiz, rel);
+    // Por `absolutaDe`: un enlace simbólico (a un archivo de fuera, sobre todo) no es un documento y no puede tener ID.
+    const { absoluta } = absolutaDe(raiz, rel);
     let st;
     try {
       st = statSync(absoluta, { bigint: true });

@@ -1,6 +1,6 @@
 // Las rutas de la carpeta raíz: limpias, relativas y sin poder salirse de ella (tampoco por un enlace simbólico).
 
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { malPeticion, noEsta } from "./errores.mjs";
 
@@ -40,17 +40,27 @@ function comprobarDentro(raiz, absoluta, rel) {
     return r === "" || (!r.startsWith(`..${sep}`) && r !== ".." && !isAbsolute(r));
   };
   if (!dentro(raiz, absoluta)) throw malPeticion("La ruta se sale de la carpeta de archivos.");
-  // Lo que ya existe se comprueba además por su camino real: un enlace simbólico no puede sacar de la raíz.
-  if (existsSync(absoluta)) {
-    let real;
-    try {
-      real = realpathSync(absoluta);
-    } catch {
-      return;
-    }
-    if (!dentro(realpathSync(raiz), real)) {
-      throw malPeticion(`«${rel}» apunta fuera de la carpeta de archivos (enlace simbólico).`);
-    }
+  // El último tramo tampoco puede ser un enlace simbólico: `statSync` lo seguiría y un enlace a un archivo de fuera se
+  // serviría como si fuera un documento de la carpeta. Se mira con `lstatSync`, que no lo sigue. (La propia raíz sí
+  // puede ser un enlace, que es como alguna gente monta sus datos.)
+  let propio;
+  try {
+    propio = lstatSync(absoluta);
+  } catch {
+    return; // todavía no existe: la creará quien corresponda (una subida, una carpeta nueva)
+  }
+  if (rel !== "" && propio.isSymbolicLink()) {
+    throw malPeticion(`«${rel}» es un enlace simbólico: no es un documento de la carpeta.`);
+  }
+  // Y lo que ya existe se comprueba además por su camino real: ningún tramo puede sacar de la raíz.
+  let real;
+  try {
+    real = realpathSync(absoluta);
+  } catch {
+    return;
+  }
+  if (!dentro(realpathSync(raiz), real)) {
+    throw malPeticion(`«${rel}» apunta fuera de la carpeta de archivos (enlace simbólico).`);
   }
 }
 

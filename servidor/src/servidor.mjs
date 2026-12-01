@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Fallo, noEsta } from "./errores.mjs";
+import { absolutaDe } from "./rutas.mjs";
 import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
 import { comprobarFirma, sha256Hex } from "./puerta.mjs";
 
@@ -65,6 +66,16 @@ async function aTemporal(req, { carpeta, maximo, que }) {
 export function crearServidor({ config, indice, api, enlaces, operaciones, idempotencia, version }) {
   const carpetaTemporal = join(config.raiz, config.metadatos, "subidas");
 
+  /** La ruta absoluta de lo que sirve un enlace: por `absolutaDe`, para que un enlace simbólico no lo saque de la raíz.
+   * Como es una ruta pública, cualquier cosa que no sea un documento de la carpeta es un 404, sin explicar nada. */
+  function absolutaDeLoPublico(rel) {
+    try {
+      return absolutaDe(config.raiz, rel).absoluta;
+    } catch {
+      throw noEsta("El documento de este enlace ya no está.");
+    }
+  }
+
   /** Sirve un enlace público: descarga, subida o un HEAD que no gasta el uso. */
   async function atenderPublica({ req, res, metodo, token, url }) {
     const fila = enlaces.porToken(token);
@@ -80,7 +91,7 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
         res.end();
       };
       if (fila.tipo === "descarga") {
-        const absoluta = join(config.raiz, fila.ruta);
+        const absoluta = absolutaDeLoPublico(fila.ruta);
         if (!existsSync(absoluta)) throw noEsta("El documento de este enlace ya no está.");
         const datos = statSync(absoluta);
         contestar({ "content-type": tipoDe(fila.ruta), "content-length": datos.size, "content-disposition": disposicion(fila.ruta.split("/").pop()) });
@@ -91,7 +102,7 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
     }
 
     if (metodo === "GET" && fila.tipo === "descarga") {
-      const absoluta = join(config.raiz, fila.ruta);
+      const absoluta = absolutaDeLoPublico(fila.ruta);
       if (!existsSync(absoluta)) throw noEsta("El documento de este enlace ya no está.");
       const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
       const datos = statSync(absoluta);

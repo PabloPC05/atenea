@@ -5,7 +5,10 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { ahoraIso, msAIso } from "../src/tiempo.mjs";
 import { cabecerasDeLaPuerta, conServidor, docxConTexto, pdfConTexto } from "./apoyo.mjs";
 
 test("sin la firma de la puerta no se hace nada: 401 con el error del contrato", async () => {
@@ -505,5 +508,49 @@ test("el mismo archivo se llama igual en la base y en el disco, y su sha256 es e
     assert.equal(fila.sha256, createHash("sha256").update(contenido).digest("hex"));
     assert.equal(fila.ruta, "hash.txt");
     void config;
+  });
+});
+
+test("un enlace simbólico a un archivo no saca el servidor de la carpeta raíz", async () => {
+  // El confinement de la raíz se hacía comprobando la carpeta padre y luego uniendo el nombre: el último tramo de la
+  // ruta nunca pasaba por la comprobación, y `statSync` sigue los enlaces. Con un enlace a un archivo de fuera, `/leer`,
+  // `/descargar` y la ruta pública (sin firma) servían el archivo de fuera.
+  await conServidor(async ({ pedir, base, indice, enlaces, config }) => {
+    const SECRETO = "ESTO-ESTA-FUERA-DE-LA-RAIZ";
+    const fuera = join(dirname(config.raiz), "secreto.txt");
+    writeFileSync(fuera, SECRETO);
+    const enlace = join(config.raiz, "enlace.txt");
+    symlinkSync(fuera, enlace);
+    // Un enlace a una carpeta de fuera: ese ya se rechazaba, y tiene que seguir rechazándose.
+    const fueraDir = join(dirname(config.raiz), "carpeta-de-fuera");
+    mkdirSync(fueraDir, { recursive: true });
+    writeFileSync(join(fueraDir, "dentro.txt"), SECRETO);
+    symlinkSync(fueraDir, join(config.raiz, "carpeta-enlazada"));
+
+    // Las tres rutas que iban de la ruta del usuario al disco.
+    for (const ruta of ["/leer?ruta=enlace.txt", "/descargar?ruta=enlace.txt", "/id?ruta=enlace.txt"]) {
+      const respuesta = await pedir({ ruta });
+      assert.equal(respuesta.estado, 400, `${ruta} no puede seguir un enlace simbólico`);
+      assert.ok(!respuesta.texto.includes(SECRETO), `${ruta} no puede devolver el archivo de fuera`);
+    }
+    const carpeta = await pedir({ ruta: "/archivos?carpeta=carpeta-enlazada" });
+    assert.equal(carpeta.estado, 400, "una carpeta enlazada tampoco se lista");
+
+    // La búsqueda por el texto tampoco puede abrir un documento de fuera, aunque el índice tenga su fila.
+    indice.bd
+      .prepare("INSERT INTO archivos (id, ruta, inodo, tamano, mtime_ns, sha256, creado, visto, borrado, borrado_ruta) VALUES (?, ?, NULL, ?, NULL, NULL, ?, ?, NULL, NULL)")
+      .run("f_00000001", "enlace.txt", SECRETO.length, ahoraIso(), ahoraIso());
+    const buscado = await pedir({ ruta: "/buscar?q=fuera" });
+    assert.equal(buscado.estado, 200);
+    assert.equal(buscado.datos.total, 0, "la búsqueda no puede leer lo que hay fuera de la raíz");
+
+    // Y la ruta pública, que no pide firma, tampoco: con un enlace creado a mano sobre esa ruta, da 404 sin el archivo.
+    const token = "t".repeat(43);
+    indice.bd
+      .prepare("INSERT INTO enlaces (id, token_sha256, tipo, archivo_id, ruta, carpeta, nombre, creado, caduca, usos, usos_hechos) VALUES (?, ?, 'descarga', ?, ?, NULL, ?, ?, ?, 1, 0)")
+      .run("e_00000001", enlaces.hashToken(token), "f_00000001", "enlace.txt", "enlace.txt", ahoraIso(), msAIso(Date.now() + 3600 * 1000));
+    const publica = await fetch(`${base}/publico/${token}`);
+    assert.equal(publica.status, 404);
+    assert.ok(!(await publica.text()).includes(SECRETO));
   });
 });

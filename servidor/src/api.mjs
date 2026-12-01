@@ -9,7 +9,7 @@ import { pipeline } from "node:stream/promises";
 import { conflicto, malPeticion, noEsta, noSePuede } from "./errores.mjs";
 import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
 import { exigirPermiso } from "./puerta.mjs";
-import { METADATOS, limpiarRuta, nombreDe } from "./rutas.mjs";
+import { METADATOS, absolutaDe, limpiarRuta, nombreDe } from "./rutas.mjs";
 import { SinTexto, extraerTexto, podeLeerTexto, trozoAlrededor } from "./texto.mjs";
 import { ahoraIso, msAIso, plano } from "./tiempo.mjs";
 
@@ -89,8 +89,7 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     } else {
       throw malPeticion("Dime qué documento: `?id=f_…` o `?ruta=Carpeta/archivo.pdf`.");
     }
-    const { absoluta } = operaciones.carpetaExistente(fila.ruta === "" ? "" : fila.ruta.split("/").slice(0, -1).join("/"));
-    const absolutaArchivo = join(absoluta, nombreDe(fila.ruta));
+    const { absoluta: absolutaArchivo } = absolutaDe(indice.raiz, fila.ruta);
     if (!existsSync(absolutaArchivo)) throw noEsta(`El archivo de ${fila.id} ya no está en disco.`);
     if (!statSync(absolutaArchivo).isFile()) throw noEsta(`${fila.id} no es un archivo.`);
     return { fila, absoluta: absolutaArchivo };
@@ -171,7 +170,13 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       for (const fila of candidatos) {
         if (abiertos >= MAX_DOCUMENTOS_CONTENIDO) break;
         abiertos++;
-        const absoluta = join(indice.raiz, fila.ruta);
+        let absoluta;
+        try {
+          // Por `absolutaDe`, no por un `join`: un enlace simbólico no puede sacar la búsqueda de la raíz.
+          absoluta = absolutaDe(indice.raiz, fila.ruta).absoluta;
+        } catch {
+          continue;
+        }
         if (!existsSync(absoluta)) continue;
         let texto;
         try {
@@ -232,10 +237,9 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   function idDeRuta({ url }) {
     const rel = limpiarRuta(exigirParametro(url, "ruta"));
     if (rel === "") throw malPeticion("La carpeta raíz no tiene ID.");
-    const { absoluta } = operaciones.carpetaExistente(rel.split("/").slice(0, -1).join("/"));
-    const completa = join(absoluta, nombreDe(rel));
-    if (!existsSync(completa)) throw noEsta(`No existe «${rel}».`);
-    if (statSync(completa).isDirectory()) throw noSePuede(`«${rel}» es una carpeta: el contrato da IDs a los documentos, no a las carpetas.`);
+    const { absoluta } = absolutaDe(indice.raiz, rel);
+    if (!existsSync(absoluta)) throw noEsta(`No existe «${rel}».`);
+    if (statSync(absoluta).isDirectory()) throw noSePuede(`«${rel}» es una carpeta: el contrato da IDs a los documentos, no a las carpetas.`);
     const fila = indice.registrar(rel);
     if (!fila) throw noEsta(`No existe el archivo «${rel}».`);
     return documento(fila);
