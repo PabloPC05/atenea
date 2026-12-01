@@ -188,15 +188,17 @@ export async function crearServicio({ config = configuracion(), log = config.log
         salud: async () => ({
             servicio: "atenea-correo",
             version: "1",
-            contrato: "0.1",
+            // La versión del contrato que cumple esta compilación. Las firmas de un solo uso son de la v0.2, y la v0.3 no cambia
+            // nada de lo que hace una app (es de la puerta y de las passkeys), así que lo que comprobaba la batería sigue valiendo.
+            // Estaba en «0.1» con la v0.2 ya cumplida, y es lo que se mira cuando algo no llega (comprobación del PR #2, 2.6).
+            contrato: "0.3",
             solo_lectura: config.soloLectura,
             clave_puerta: Boolean(clave()),
             cuentas: sincronizador.salud(),
             cola: almacen.colaPendiente(),
-            envios: {
-                ...motor.saludEnvios(),
-                sin_confirmar: almacen.colaSinConfirmar()
-            },
+            // Los envíos, con lo que de verdad cuenta: los retenidos, los dudosos y los que están hablando con el proveedor. El
+            // «sin confirmar» de la cola es código muerto desde el arreglo del 3.8 y siempre valía 0: no se cuenta.
+            envios: motor.saludEnvios(),
             eventos: almacen.eventos({ limite: 1 }).at(-1)?.id ?? 0
         })
     });
