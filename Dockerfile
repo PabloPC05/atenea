@@ -7,16 +7,30 @@
 # `/var/lib/atenea-correo/secretos/clave-puerta` y, si hay cuentas con contraseña u OAuth, los suyos.
 # No se publica fuera de 127.0.0.1: solo la puerta de Atenea habla con este puerto.
 
+# --- la web, construida aparte ---------------------------------------------------------------------------------------------
+# La imagen final no lleva npm ni la caché de dependencias: aquí se construye `web/dist` y se copia ya hecho. Necesita red en
+# tiempo de construcción (`npm ci`), como cualquier imagen con Node.
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
+
+# --- el servicio -----------------------------------------------------------------------------------------------------------
 FROM node:22-slim
 
 # Sin dependencias: el servidor es JavaScript a secas y la base la trae Node (`node:sqlite`).
 WORKDIR /app
 COPY servidor/ ./servidor/
+# La web construida, donde el servidor la busca por defecto (`<repo>/web/dist`).
+COPY --from=web /web/dist ./web/dist
 
 ENV NODE_ENV=production \
     ATENEA_CORREO_DATOS=/var/lib/atenea-correo \
     ATENEA_CORREO_HOST=0.0.0.0 \
-    ATENEA_CORREO_PUERTO=8791
+    ATENEA_CORREO_PUERTO=8791 \
+    ATENEA_CORREO_WEB=/app/web/dist
 
 # La carpeta de datos, del usuario sin privilegios (el 1000 de la imagen es `node`).
 RUN mkdir -p "$ATENEA_CORREO_DATOS" \

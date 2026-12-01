@@ -5,7 +5,7 @@ sincronizada en tu servidor; apps para iPhone y Mac (SwiftUI) y web.
 
 Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/main/docs/CONTRATO.md). Licencia: AGPL-3.0.
 
-> En desarrollo (fase 1: el servidor).
+> En desarrollo (fase 1: el servidor y la web).
 
 ## Qué hay
 
@@ -22,15 +22,34 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
   primera sincronización no cabe, no se apunta el `historyId` a propósito y `/salud` lo cuenta.
 - **Modo solo lectura**, que cubre también las carpetas y la sincronización a la fuerza.
 
+`web/` es la web: Preact y TypeScript, construida con Vite, servida por el mismo servidor en `/correo/` detrás de la puerta (el
+servidor no sabe de dominios: usa `X-Atenea-Ruta-Original`, contrato §3).
+
+- **La bandeja de todas las cuentas**, con los colores de cada una, búsqueda, hilos, adjuntos y paginación al bajar.
+- **Leer con el HTML de verdad**, pero sin que el correo pueda hacer nada: `DOMPurify`, un `iframe` con `sandbox` y una CSP propia; las
+  imágenes remotas no se piden hasta que se dice, y los enlaces se abren fuera con `rel="noopener noreferrer"`.
+- **Escribir, responder, responder a todos y reenviar**, con borradores que se guardan solos con su versión y envíos con su
+  retención, su cuenta atrás y su «deshacer».
+- **Cuentas, reglas y envíos sin confirmar**, y los eventos en vivo por SSE.
+- **Claro y oscuro**, teclado (`j`/`k`/`x`/Intro/`c`/`/`/`?`/`Esc`) y móvil: en pantallas estrechas el lateral empieza plegado.
+
 ## Probarlo
 
 ```sh
 cd servidor
 node --test prueba/*.test.mjs          # todo contra juguetes en 127.0.0.1: nada real
+
+cd web
+npm ci
+npm run pruebas                       # unitarias (vitest, jsdom)
+npm run build                         # dist/ (lo que sirve el servidor)
+npm run pruebas:e2e                   # de punta a punta (Playwright, contra el juguete del puerto 8799)
 ```
 
-Los juguetes (Gmail, IMAP, SMTP) están en `servidor/prueba/`. No se habla con ningún proveedor de verdad, ni en desarrollo ni en las
-pruebas (contrato §11).
+Los juguetes (Gmail, IMAP, SMTP y la puerta) están en `servidor/prueba/` y `web/pruebas/e2e/juguete/`. No se habla con ningún
+proveedor de verdad, ni en desarrollo ni en las pruebas (contrato §11).
+
+Las capturas del PR se rehacen con `npm run capturas` (escritorio y móvil, claro y oscuro) y quedan en `web/capturas/`.
 
 ## Arrancarlo
 
@@ -58,7 +77,7 @@ copias de seguridad) está en [`docs/INSTALACION.md`](docs/INSTALACION.md).
 
 - **Docker**: `docker build -t atenea-correo .` (el `Dockerfile` de la raíz).
 - **NixOS**: `nixosModules.default` (`servidor` como paquete `default`), con los datos en `/var/lib/atenea-correo` y los secretos en
-  archivos.
+  archivos. La web construida se le pasa con `services.atenea-correo.web`.
 
 En los dos casos el puerto se queda en `127.0.0.1`: la que habla con las apps es la puerta, no este servidor.
 
@@ -76,7 +95,14 @@ servidor/
 ├── cuentas.mjs / cuentas-api.mjs / oauth.mjs / credenciales.mjs
 ├── mime.mjs / ids.mjs / permisos.mjs / memoria.mjs / cuota.mjs
 ├── imap.mjs / smtp.mjs / gmail.mjs
+├── web.mjs             la web construida (rutas con base, CSP y 404)
 └── prueba/             los juguetes y las pruebas
+
+web/
+├── src/                la web: api/, estado/, modelo/, componentes/, vistas/
+├── pruebas/            unitarias (vitest) y de punta a punta (Playwright)
+├── capturas/           las capturas del PR (escritorio y móvil, claro y oscuro)
+└── dist/               lo construido (`npm run build`); no se guarda en el repo
 ```
 
-Los documentos se despliegan en la puerta; aquí solo se sirve la API.
+Arriba, la API. La web va al lado (`web.mjs` la sirve cuando hay `dist`), y los documentos se despliegan en la puerta.

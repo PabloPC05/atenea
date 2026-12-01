@@ -114,6 +114,15 @@ in
       description = "La carpeta de la memoria, para `usos` (qué notas citan un correo).";
     };
 
+    web = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        La web ya construida (`web/dist`), si esta instalación la sirve ella misma. Se pasa como `ATENEA_CORREO_WEB`. Sin ella, el
+        servicio contesta la API y no la web (la puerta puede servir la suya). Para construirla: `cd web && npm ci && npm run build`.
+      '';
+    };
+
     entorno = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -186,6 +195,8 @@ in
         ATENEA_CLAVE_PUERTA = "%d/clave-puerta";
       } // lib.optionalAttrs (cfg.memoria != null) {
         ATENEA_MEMORIA = toString cfg.memoria;
+      } // lib.optionalAttrs (cfg.web != null) {
+        ATENEA_CORREO_WEB = toString cfg.web;
       } // cfg.entorno;
     };
 

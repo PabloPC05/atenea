@@ -50,6 +50,7 @@ archivos sueltos: van en la base.
 | `ATENEA_CORREO_COLA` | `30000` | cada cuánto se reintentan las escrituras pendientes (ms) |
 | `ATENEA_CORREO_ENVIOS` | `5000` | cada cuánto se miran los envíos retenidos (ms) |
 | `ATENEA_CORREO_CUENTAS` | — | un catálogo de cuentas (JSON) para sembrar la instalación: no pisa lo que ya hay y no trae secretos |
+| `ATENEA_CORREO_WEB` | `<repo>/web/dist` | la web construida que sirve este servidor en `/correo/` (si no existe, la web contesta 404 y la API sigue igual) |
 | `ATENEA_MEMORIA` | — | la carpeta de la memoria, para `usos` |
 | `ATENEA_GOOGLE_CLIENTE` / `ATENEA_GOOGLE_SECRETO` | — | el cliente OAuth de Google y **la ruta** a su secreto |
 | `ATENEA_MICROSOFT_CLIENTE` / `_SECRETO` / `_INQUILINO` | — | lo mismo para Microsoft |
@@ -121,6 +122,9 @@ docker run --rm -p 127.0.0.1:8791:8791 \
 El puerto **no** se publica a internet: escucha en `127.0.0.1` y solo la puerta de Atenea habla con él (o un proxy delante, si la
 puerta está en otra máquina). Los secretos, en archivos montados, no en variables.
 
+La imagen construye la web en una etapa aparte (`npm ci && npm run build`) y copia `dist` a `/app/web/dist`: la imagen final no lleva
+npm. Esa etapa necesita red al construir la imagen.
+
 ## NixOS
 
 ```nix
@@ -138,6 +142,33 @@ puerta está en otra máquina). Los secretos, en archivos montados, no en variab
 
 El módulo crea el usuario `atenea-correo`, su carpeta (`/var/lib/atenea-correo`, `0700`), el servicio con `Restart=always` y los
 secretos por archivo. No abre el puerto: escucha en `127.0.0.1:8791`.
+
+## La web
+
+La web se sirve desde el mismo servidor, en `/correo/`, y por defecto busca lo construido en `<repo>/web/dist` (o donde diga
+`ATENEA_CORREO_WEB`). No hace falta un servidor de estáticos aparte: `servidor/web.mjs` quita el prefijo de la puerta
+(`X-Atenea-Ruta-Original`, contrato §3), sirve `index.html` con `<base href="/correo/">` y pone las cabeceras de seguridad de la
+suite (CSP, `nosniff`, `Referrer-Policy`).
+
+Para construirla hace falta Node 22 y red (para `npm ci`):
+
+```sh
+cd web
+npm ci
+npm run build            # deja web/dist
+```
+
+Si la instalación no sirve la web (por ejemplo, porque la pone la puerta), no se pone `ATENEA_CORREO_WEB` y todo lo demás funciona
+igual: la API no depende de la web.
+
+En NixOS, el módulo la recibe ya construida:
+
+```nix
+services.atenea-correo = {
+  enable = true;
+  web = /srv/atenea-correo/web/dist;   # `cd web && npm ci && npm run build` antes
+};
+```
 
 ## Copia de seguridad
 

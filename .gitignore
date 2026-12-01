@@ -10,3 +10,8 @@ result-*
 .direnv/
 node_modules/
 *.log
+
+# La web: lo generado no se guarda (las capturas del PR sí).
+web/dist/
+web/test-results/
+web/playwright-report/

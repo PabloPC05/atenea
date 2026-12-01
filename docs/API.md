@@ -68,6 +68,7 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 | `POST` | `/cuentas/<id>/autorizar` | `crear_cuenta` | devuelve `{ url }` del consentimiento OAuth |
 | `GET` | `/oauth/volver?code=&state=` | **pública** (§3: sin sesión, sin permisos, sujeto `anonimo`) | la vuelta del consentimiento: canjea el código con PKCE y guarda el refresco |
 | `DELETE` | `/cuentas/<id>` | `borrar_cuenta` | **baja** de la cuenta aquí (el buzón del proveedor no se toca) |
+| `GET` | `/correo/…` (fuera de `/api/v1/correo`) | — | **la web**, si la instalación la sirve (`ATENEA_CORREO_WEB`): ver [La web](#la-web) |
 
 Las acciones del prototipo se llaman igual y se pueden pedir de dos formas: `POST /api/v1/correo/<accion>` (la de siempre) o
 `POST /api/v1/correo/acciones/<accion>`. La respuesta es **el resultado de la acción tal cual**, sin envoltorio.
@@ -199,6 +200,22 @@ Esta ruta **viene sin `Idempotency-Key`**: la protege el `state`, no la clave.
   `400 falta_cliente_oauth`, `400 falta_oauth`.
 
 Guías: [`AUTORIZACION-GOOGLE.md`](AUTORIZACION-GOOGLE.md) y [`AUTORIZACION-MICROSOFT.md`](AUTORIZACION-MICROSOFT.md).
+
+## La web
+
+La web va en el mismo servidor, pero **no** es API: no lleva `/api/v1` ni se firma. La ruta pública del contrato §3 es `/correo/…`, y
+la puerta pasa a este servidor la ruta tal y como la pidió el navegador en `X-Atenea-Ruta-Original` (que puede no ser la que llega,
+porque la puerta quita su prefijo).
+
+- `GET`/`HEAD` de `/correo/` y de cualquier ruta de la app (`/correo/c/enviados`, `/correo/correo/<id>`, …) devuelve `index.html`
+  (la app es de una sola página) con `<base href="/correo/">`.
+- `GET` de `/correo/assets/…` y del resto de lo construido, tal cual, con su tipo.
+- Todo lo demás, `404`; los métodos que no son `GET`/`HEAD`, `405`. Las rutas con `..`, `%2f` o una barra doble, `404` (no se sale de
+  la carpeta de la web).
+- Las cabeceras de seguridad de la suite (CSP, `X-Content-Type-Options`, `Referrer-Policy`) van también en la web.
+
+Si la web no está construida, esas rutas contestan `404` y la API funciona igual. La web habla con la API por `/api/v1/correo/…`
+(su propia ruta pública), así que no depende de dónde esté.
 
 ## Paginación
 
