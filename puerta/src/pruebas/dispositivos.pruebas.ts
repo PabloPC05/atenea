@@ -1,0 +1,342 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { levantarJuguete } from '@atenea/contrato/servidor-juguete';
+
+import type { BaseDeDatos } from '../db.js';
+import {
+  CLAVE_CORREO,
+  appConfig,
+  codigoDeError,
+  crearAgente,
+  crearPuertaDePrueba,
+  pedir,
+  registrarDueno,
+} from './ayuda.js';
+
+/**
+ * Los dispositivos y agentes emparejados (contrato §4.2 y §4.3): el código de un solo uso, la clave que se
+ * enseña una vez, los permisos y la revocación que vale en la petición siguiente.
+ */
+
+type Contexto = { url: string; base: BaseDeDatos; reloj: { ahora: number } };
+
+async function conLaPuerta(
+  hacer: (contexto: Contexto) => Promise<void>,
+  opciones: { minutos?: number } = {},
+): Promise<void> {
+  const correo = await levantarJuguete({ clave: CLAVE_CORREO, nombre: 'correo' });
+  const reloj = { ahora: Date.now() };
+  const puerta = await crearPuertaDePrueba({
+    apps: [appConfig('correo', correo.url, CLAVE_CORREO)],
+    config: opciones.minutos !== undefined ? { emparejamientoMinutos: opciones.minutos } : {},
+    reloj: () => reloj.ahora,
+  });
+  try {
+    await hacer({ url: puerta.url, base: puerta.base, reloj });
+  } finally {
+    await puerta.cerrar();
+    await correo.cerrar();
+  }
+}
+
+async function crearPareja(
+  url: string,
+  cookie: string,
+  datos: { tipo?: string; permisos?: string[] } = {},
+): Promise<{ id: string; codigo: string; caduca: string; qr: string; enlace: string; permisos: string }> {
+  const respuesta = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+    metodo: 'POST',
+    json: { tipo: datos.tipo ?? 'dispositivo', permisos: datos.permisos ?? ['leer'] },
+    cabeceras: { cookie, 'sec-fetch-site': 'same-origin' },
+  });
+  assert.equal(respuesta.estado, 201, respuesta.texto);
+  return respuesta.json() as { id: string; codigo: string; caduca: string; qr: string; enlace: string; permisos: string };
+}
+
+test('el código de emparejamiento es de ocho caracteres, cinco minutos y con su QR', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie, { permisos: ['leer', 'enviar'] });
+
+    assert.match(pareja.codigo, /^[2-9A-Z]{4}-[2-9A-Z]{4}$/);
+    const caduca = new Date(pareja.caduca).getTime();
+    assert.ok(caduca > Date.now() + 4 * 60_000, 'cinco minutos, no menos');
+    assert.ok(caduca <= Date.now() + 5 * 60_000 + 5_000);
+
+    assert.match(pareja.enlace, /^atenea:\/\/emparejar\?/);
+    assert.match(pareja.enlace, /servidor=https%3A%2F%2Fatenea\.ejemplo\.com/);
+    assert.match(pareja.qr, /^data:image\/svg\+xml;base64,/);
+    const svg = Buffer.from((pareja.qr.split(',')[1] ?? ''), 'base64').toString('utf8');
+    assert.match(svg, /^<svg /);
+    assert.match(svg, /<path fill="#000000" d="M/);
+    assert.equal(pareja.permisos, 'leer,enviar');
+  });
+});
+
+test('canjear el código da una clave de 32 bytes, que se enseña una sola vez', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie, { permisos: ['enviar'] });
+
+    const emparejado = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'iPhone de ejemplo' },
+    });
+    assert.equal(emparejado.estado, 201, emparejado.texto);
+    const cuerpo = emparejado.json() as {
+      id: string;
+      tipo: string;
+      nombre: string;
+      sujeto: string;
+      permisos: string;
+      clave: string;
+    };
+    assert.equal(cuerpo.tipo, 'dispositivo');
+    assert.equal(cuerpo.nombre, 'iPhone de ejemplo');
+    assert.equal(cuerpo.permisos, 'leer,enviar', 'enviar incluye leer');
+    assert.equal(cuerpo.sujeto, `dispositivo:${cuerpo.id}`);
+    assert.equal(Buffer.from(cuerpo.clave, 'base64url').length, 32);
+
+    const lista = await pedir(`${url}/api/v1/dispositivos`, { cabeceras: { cookie } });
+    const datos = lista.json() as { total: number; dispositivos: Array<Record<string, unknown>> };
+    assert.equal(datos.total, 1);
+    assert.equal(datos.dispositivos[0]?.['nombre'], 'iPhone de ejemplo');
+    assert.equal(datos.dispositivos[0]?.['clave'], undefined);
+    assert.doesNotMatch(lista.texto, /clave_sha256/);
+    assert.equal((datos.dispositivos[0]?.['revocado'] ?? null), null);
+  });
+});
+
+test('el código no vale dos veces y tampoco si se pasa del tiempo', async () => {
+  await conLaPuerta(async ({ url, base, reloj }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie);
+
+    const primero = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'Uno' },
+    });
+    assert.equal(primero.estado, 201);
+
+    const repetido = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'Dos' },
+    });
+    assert.equal(repetido.estado, 401);
+    assert.equal(codigoDeError(repetido.json()), 'codigo_usado');
+
+    const otra = await crearPareja(url, cookie);
+    reloj.ahora += 5 * 60_000 + 1;
+    const caducado = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: otra.codigo, nombre: 'Tarde' },
+    });
+    assert.equal(caducado.estado, 401);
+    assert.equal(codigoDeError(caducado.json()), 'codigo_caducado');
+  });
+});
+
+test('un código mal escrito no vale, y se admite sin guiones ni mayúsculas', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie);
+
+    const malo = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: 'AAAA-AAAA', nombre: 'Nadie' },
+    });
+    assert.equal(malo.estado, 401);
+    assert.equal(codigoDeError(malo.json()), 'codigo_invalido');
+
+    const corto = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: 'ABC', nombre: 'Nadie' },
+    });
+    assert.equal(corto.estado, 400);
+
+    const sinNombre = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo },
+    });
+    assert.equal(sinNombre.estado, 400);
+
+    const bueno = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo.toLowerCase().replace('-', ' '), nombre: 'Con espacios' },
+    });
+    assert.equal(bueno.estado, 201, bueno.texto);
+  });
+});
+
+test('la clave vale para llamar a las apps con su sujeto y sus permisos', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie, { permisos: ['gestionar'] });
+    const emparejado = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'Mac' },
+    });
+    const { clave, sujeto } = emparejado.json() as { clave: string; sujeto: string };
+
+    const quien = await pedir(`${url}/api/v1/dispositivos/quien`, {
+      cabeceras: { authorization: `Bearer ${clave}` },
+    });
+    assert.equal(quien.estado, 200);
+    const datos = quien.json() as { sujeto: string; permisos: string };
+    assert.equal(datos.sujeto, sujeto);
+    assert.equal(datos.permisos, 'leer,enviar,gestionar');
+
+    const buscar = await pedir(`${url}/api/v1/buscar?q=factura`, {
+      cabeceras: { authorization: `Bearer ${clave}` },
+    });
+    assert.equal(buscar.estado, 200);
+  });
+});
+
+test('un agente se empareja igual, con su tipo y sus permisos', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie, { tipo: 'agente', permisos: ['leer'] });
+    assert.equal(pareja.permisos, 'leer');
+
+    const emparejado = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'Comando atenea' },
+    });
+    const cuerpo = emparejado.json() as { tipo: string; sujeto: string };
+    assert.equal(cuerpo.tipo, 'agente');
+    assert.match(cuerpo.sujeto, /^agente:/);
+  });
+});
+
+test('revocar vale desde la petición siguiente', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const pareja = await crearPareja(url, cookie);
+    const emparejado = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'Portátil' },
+    });
+    const { id, clave } = emparejado.json() as { id: string; clave: string };
+
+    const antes = await pedir(`${url}/api/v1/dispositivos/quien`, {
+      cabeceras: { authorization: `Bearer ${clave}` },
+    });
+    assert.equal(antes.estado, 200);
+
+    const revocado = await pedir(`${url}/api/v1/dispositivos/${id}`, {
+      metodo: 'DELETE',
+      cabeceras: { cookie, 'sec-fetch-site': 'same-origin' },
+    });
+    assert.equal(revocado.estado, 204);
+
+    const despues = await pedir(`${url}/api/v1/dispositivos/quien`, {
+      cabeceras: { authorization: `Bearer ${clave}` },
+    });
+    assert.equal(despues.estado, 401);
+
+    const lista = await pedir(`${url}/api/v1/dispositivos`, { cabeceras: { cookie } });
+    const datos = lista.json() as { dispositivos: Array<{ revocado: string | null }> };
+    assert.ok(datos.dispositivos[0]?.revocado, 'la fecha de revocación queda apuntada');
+  });
+});
+
+test('crear códigos y revocar pide sesión o «gestionar», no basta con leer', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const soloLectura = crearAgente(base, { permisos: ['leer'] });
+    const sinPermiso = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+      metodo: 'POST',
+      json: { permisos: ['leer'] },
+      cabeceras: { authorization: `Bearer ${soloLectura.clave}` },
+    });
+    assert.equal(sinPermiso.estado, 403);
+    assert.equal(codigoDeError(sinPermiso.json()), 'sin_permiso');
+
+    const gestor = crearAgente(base, { permisos: ['gestionar'] });
+    const conPermiso = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+      metodo: 'POST',
+      json: { permisos: ['leer'] },
+      cabeceras: { authorization: `Bearer ${gestor.clave}` },
+    });
+    assert.equal(conPermiso.estado, 201);
+
+    const sinNada = await pedir(`${url}/api/v1/dispositivos`, {});
+    assert.equal(sinNada.estado, 401);
+  });
+});
+
+test('un tipo o unos permisos que no son del contrato dan 400', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const cabeceras = { cookie, 'sec-fetch-site': 'same-origin' };
+
+    const tipo = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+      metodo: 'POST',
+      json: { tipo: 'impresora', permisos: ['leer'] },
+      cabeceras,
+    });
+    assert.equal(tipo.estado, 400);
+    assert.equal(codigoDeError(tipo.json()), 'tipo_invalido');
+
+    const permiso = await pedir(`${url}/api/v1/dispositivos/parejas`, {
+      metodo: 'POST',
+      json: { permisos: ['borrar'] },
+      cabeceras,
+    });
+    assert.equal(permiso.estado, 400);
+    assert.equal(codigoDeError(permiso.json()), 'permisos_invalidos');
+  });
+});
+
+test('demasiados intentos de emparejamiento desde el mismo sitio se cortan', async () => {
+  await conLaPuerta(async ({ url }) => {
+    let ultima = 0;
+    for (let intento = 0; intento < 25; intento += 1) {
+      const respuesta = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+        metodo: 'POST',
+        json: { codigo: 'AAAA-AAAA', nombre: 'A la fuerza' },
+      });
+      ultima = respuesta.estado;
+      if (ultima === 429) break;
+    }
+    assert.equal(ultima, 429);
+  });
+});
+
+test('un agente con «gestionar» puede revocarse a sí mismo', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const agente = crearAgente(base, { permisos: ['gestionar'] });
+    const revocado = await pedir(`${url}/api/v1/dispositivos/${agente.id}`, {
+      metodo: 'DELETE',
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    assert.equal(revocado.estado, 204);
+
+    const despues = await pedir(`${url}/api/v1/dispositivos/quien`, {
+      cabeceras: { authorization: `Bearer ${agente.clave}` },
+    });
+    assert.equal(despues.estado, 401);
+  });
+});
+
+test('revocar algo que no existe da 404, y revocar dos veces no se queja', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const { cookie } = await registrarDueno(url, base);
+    const cabeceras = { cookie, 'sec-fetch-site': 'same-origin' };
+    const pareja = await crearPareja(url, cookie);
+    const emparejado = await pedir(`${url}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      json: { codigo: pareja.codigo, nombre: 'Repetido' },
+    });
+    const { id } = emparejado.json() as { id: string };
+
+    const uno = await pedir(`${url}/api/v1/dispositivos/${id}`, { metodo: 'DELETE', cabeceras });
+    assert.equal(uno.estado, 204);
+    const dos = await pedir(`${url}/api/v1/dispositivos/${id}`, { metodo: 'DELETE', cabeceras });
+    assert.equal(dos.estado, 204);
+
+    const ninguno = await pedir(`${url}/api/v1/dispositivos/no-existe`, { metodo: 'DELETE', cabeceras });
+    assert.equal(ninguno.estado, 404);
+  });
+});
