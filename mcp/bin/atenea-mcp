@@ -1,0 +1,11 @@
+#!/usr/bin/env node
+// El servidor MCP de Atenea. Por defecto habla MCP por la entrada y la salida estándar; con `--http` (o
+// `ATENEA_MCP_TRANSPORTE=http`) escucha en /mcp. La clave del agente, como el comando: `ATENEA_CLAVE` o
+// `~/.config/atenea/clave` (0600), y la puerta en `ATENEA_URL`.
+
+import("../src/main.ts")
+	.then((modulo) => modulo.arrancarDesdeCli())
+	.catch((error) => {
+		process.stderr.write(`atenea-mcp: ${error?.message ?? error}\n`);
+		process.exitCode = 3;
+	});

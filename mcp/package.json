@@ -1,0 +1,25 @@
+{
+	"name": "atenea-mcp",
+	"version": "0.1.0",
+	"description": "El servidor MCP de Atenea: buscar, leer, correo, archivos y memoria como herramientas, con los permisos de la clave",
+	"license": "AGPL-3.0-only",
+	"type": "module",
+	"bin": {
+		"atenea-mcp": "./bin/atenea-mcp"
+	},
+	"engines": {
+		"node": ">=22.18"
+	},
+	"files": [
+		"bin",
+		"src"
+	],
+	"scripts": {
+		"test": "node --test \"pruebas/*.test.ts\"",
+		"comprobar": "tsc -p tsconfig.json"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.5",
+		"typescript": "^7.0.2"
+	}
+}
