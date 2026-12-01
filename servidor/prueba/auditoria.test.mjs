@@ -569,3 +569,125 @@ test("2.3: dos ediciones simultáneas del mismo borrador con la misma versión: 
         await s.cerrar();
     }
 });
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 2.4. El flujo de eventos no repite lo que ya pasó                                                                   */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+/** Lee del flujo de eventos hasta ver `cuantos` eventos (o colgarse). Devuelve los `id:` que llegaron. */
+async function leerIdsDelFlujo({ puerto, hora, lastEventId, cuantos, ruta = "/api/v1/correo/eventos" }) {
+    const control = new AbortController();
+    const firma = firmar(CLAVE_PUERTA, {
+        metodo: "GET", ruta, sujeto: "agente:pruebas", permisos: "leer", hora, cuerpo: Buffer.alloc(0)
+    });
+    const cabeceras = {
+        "X-Atenea-Sujeto": "agente:pruebas", "X-Atenea-Permisos": "leer", "X-Atenea-Hora": String(hora), "X-Atenea-Firma": firma
+    };
+    if (lastEventId !== undefined) cabeceras["Last-Event-ID"] = String(lastEventId);
+    let texto = "";
+    try {
+        const r = await fetch(`http://127.0.0.1:${puerto}${ruta}`, { headers: cabeceras, signal: control.signal });
+        assert.equal(r.status, 200);
+        const lector = r.body.getReader();
+        const limite = Date.now() + 3_000;
+        while (Date.now() < limite) {
+            const { value, done } = await Promise.race([
+                lector.read(),
+                new Promise(r2 => setTimeout(() => r2({ value: undefined, done: false }), 200))
+            ]);
+            if (value) texto += Buffer.from(value).toString("utf8");
+            if ((texto.match(/^id: /gm) ?? []).length >= cuantos || done) break;
+        }
+    } catch {
+        /* el corte del flujo es lo normal */
+    } finally {
+        control.abort();
+    }
+    return [...texto.matchAll(/^id: (\d+)$/gm)].map(m => Number(m[1]));
+}
+
+test("2.4: el flujo de eventos no repite lo que ya pasó y Last-Event-ID sirve para no perder nada", async () => {
+    const s = montarSencillo();
+    // Los eventos, como los monta el servicio (servidor.mjs): el replay va **dentro** de `suscribir`, con su `desde`.
+    const comoElServicio = e => ({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos });
+    const eventos = {
+        suscribir: (fn, { desde = 0 } = {}) => {
+            for (const e of s.almacen.eventos({ desde, limite: 100 })) fn(comoElServicio(e));
+            return s.almacen.escuchar(e => fn(comoElServicio(e)));
+        },
+        pasados: ({ desde = 0 } = {}) => s.almacen.eventos({ desde, limite: 100 }).map(comoElServicio)
+    };
+    const api = await levantarApiDeJuguete({
+        llamar: async () => ({}),
+        eventos,
+        idempotencia: s.almacen.idempotencia, guardarIdempotencia: s.almacen.guardarIdempotencia,
+        reservarIdempotencia: s.almacen.reservarIdempotencia, liberarIdempotencia: s.almacen.liberarIdempotencia
+    });
+    try {
+        for (let i = 0; i < 3; i += 1) s.almacen.anotarEvento({ tipo: "correo_nuevo", cuenta: "aaaa111122", datos: { ids: [`c_${i}`], cuantos: 1, avisar: true } });
+        // Desde el principio: los tres, una vez cada uno.
+        const todos = await leerIdsDelFlujo({ puerto: api.puerto, hora: Date.now(), lastEventId: 0, cuantos: 3 });
+        assert.deepEqual(todos, [1, 2, 3], `el flujo mandó ${JSON.stringify(todos)}`);
+        // Y con `Last-Event-ID: 2`, solo el que falta.
+        const resto = await leerIdsDelFlujo({ puerto: api.puerto, hora: Date.now() + 1, lastEventId: 2, cuantos: 1 });
+        assert.deepEqual(resto, [3], `con Last-Event-ID: 2 el flujo mandó ${JSON.stringify(resto)}`);
+    } finally {
+        api.cerrar();
+        s.cerrar();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 2.5. Guardar un borrador con el id de un correo recibido                                                            */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("2.5: guardar_borrador con el id de un correo recibido contesta 409 y no toca la copia", async () => {
+    const s = montarSencillo();
+    try {
+        const id = "aaaa111122.0123456789.7";
+        s.almacen.guardarMensaje({
+            id, cuenta: "aaaa111122", message_id: "<recibido@ejemplo.com>", asunto: "Recibido",
+            de_correo: "luis@ejemplo.com", fecha: Date.now(), ruta: "INBOX", uid: 7, carpetas: ["INBOX"], usos: ["entrada"], leido: true
+        });
+        const c = s.almacen.mensaje(id).id_c;
+        await assert.rejects(
+            () => s.motor.llamar("guardar_borrador", { id: c, cuenta: "aaaa111122", version: 0, para: ["luis@ejemplo.com"], asunto: "No", texto: "No." }),
+            e => {
+                assert.equal(e.http, 409, `contestó ${e.http}: ${e.message}`);
+                assert.equal(e.codigoTexto, "no_es_borrador");
+                return true;
+            }
+        );
+        const sigue = s.almacen.mensaje(c);
+        assert.ok(sigue, "la fila del correo recibido desapareció");
+        assert.equal(sigue.asunto, "Recibido");
+        assert.equal(sigue.en_borradores, false);
+    } finally {
+        s.cerrar();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 2.6. Editar un borrador por IMAP no deja el anterior en la carpeta                                                   */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("2.6: editar un borrador por IMAP deja un solo borrador en la carpeta del proveedor", async () => {
+    const s = await montar({ retencionMs: 0 });
+    try {
+        const alta = await s.motor.llamar("guardar_borrador", {
+            cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Borrador", texto: "Primera versión."
+        });
+        assert.equal(alta.version, 1, JSON.stringify(alta));
+        const edicion = await s.motor.llamar("guardar_borrador", {
+            id: alta.id, cuenta: CUENTA.id, version: 1, para: ["luis@ejemplo.com"], asunto: "Borrador editado", texto: "Segunda versión."
+        });
+        assert.equal(edicion.version, 2, JSON.stringify(edicion));
+        // En la carpeta Borradores del proveedor tiene que quedar **uno** (antes quedaban dos: el viejo con el mismo Message-ID).
+        const cuenta = s.imap.estado.cuentas.find(c => c.usuario === "ana@ejemplo.com");
+        const enBorradores = cuenta.carpetas.get("Borradores").mensajes;
+        assert.equal(enBorradores.length, 1, `quedan ${enBorradores.length} mensajes en Borradores`);
+        assert.match(enBorradores[0].fuente.toString("utf8"), /Borrador editado/, "el que queda es el bueno");
+    } finally {
+        await s.cerrar();
+    }
+});

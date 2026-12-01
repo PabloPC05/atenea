@@ -183,8 +183,10 @@ export function crearApi({
         res.write(": flujo del correo de Atenea\n\n");
         const desde = Number(req.headers["last-event-id"] ?? url.searchParams.get("desde") ?? 0) || 0;
         const escribir = e => res.write(`id: ${e.id}\ndata: ${JSON.stringify(e)}\n\n`);
-        for (const e of eventos.pasados?.({ desde }) ?? []) escribir(e);
-        const quitar = eventos.suscribir(escribir);
+        // **Un solo camino**: `suscribir` recibe el `desde` y se encarga del replay. Antes se mandaba `pasados` y además se
+        // suscribía sin `desde`, que volvía a mandar los últimos 100: el flujo daba `1,2,3,1,2,3` y con `Last-Event-ID: 2` también
+        // los viejos (auditoría del PR #2, punto 2.4).
+        const quitar = eventos.suscribir(escribir, { desde });
         let vivo = true;
         let latido = null;
         const terminar = () => {

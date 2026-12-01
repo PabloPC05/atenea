@@ -275,11 +275,17 @@ test("las cláusulas del contrato que esta app puede cumplir sola", async t => {
             return s.motor.llamar(accion, argumentos, contexto);
         },
         idempotencia: s.almacen.idempotencia, guardarIdempotencia: s.almacen.guardarIdempotencia,
-        // Los eventos, en la forma del contrato (§8): `fecha` ISO y no el `hora` de dentro.
+        // Los eventos, en la forma del contrato (§8): `fecha` ISO y no el `hora` de dentro. `suscribir` hace el replay con su
+        // `desde`, como el servicio de verdad: un juguete que no lo hace no prueba el `Last-Event-ID` (era el pero de la auditoría).
         eventos: {
             pasados: ({ desde = 0 } = {}) => s.almacen.eventos({ desde, limite: 100 })
                 .map(e => ({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos })),
-            suscribir: () => () => {}
+            suscribir: (fn, { desde = 0 } = {}) => {
+                for (const e of s.almacen.eventos({ desde, limite: 100 })) {
+                    fn({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos });
+                }
+                return () => {};
+            }
         },
         salud: () => ({ sincronizacion: {} })
     });

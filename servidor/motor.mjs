@@ -1236,6 +1236,14 @@ export function crearMotor({
         const para = lista(a.para);
         const remitente = remitenteDe(cuenta, a.de);
         const existente = a.id ? exigirMensaje(a.id) : null;
+        // Solo se edita un borrador: con el `c_` de un correo recibido (o enviado), guardar encima se llevaba por delante la copia
+        // del recibido, porque el id nuevo se quedaba con el mismo `c_` (auditoría del PR #2, punto 2.5).
+        if (existente && !existente.en_borradores) {
+            throw new FalloApi(
+                `«${a.id}» no es un borrador (es un correo de la carpeta ${existente.ruta ?? existente.carpetas?.[0] ?? "?"}): no se guarda encima`,
+                1, { http: 409, codigoTexto: "no_es_borrador" }
+            );
+        }
         let version = 1;
         // La versión se **reserva antes** de hablar con el proveedor (y en una transacción): dos ediciones a la vez con la misma
         // versión no pueden pasar las dos (auditoría del PR #2, punto 2.3).
@@ -1291,7 +1299,17 @@ export function crearMotor({
             try {
                 const borradores = almacen.rutaDeUso(cuenta.id, "borradores");
                 if (!borradores) throw new FalloApi(`la cuenta ${cuenta.correo} no tiene carpeta de Borradores`, 2);
+                await imap.abrir(borradores);
                 const uid = await imap.anadir(borradores, fuente, ["\\Draft", "\\Seen"]);
+                // El borrador anterior de este mismo mensaje (el UID viejo) se va: si no, se queda con el mismo `Message-ID` y la
+                // carpeta del dueño se llena de copias (auditoría del PR #2, punto 2.6).
+                if (existente?.uid && existente.ruta === borradores) {
+                    try {
+                        await imap.borrar([existente.uid]);
+                    } catch (e) {
+                        log("no pude quitar el borrador anterior del proveedor", { cuenta: cuenta.id, uid: existente.uid, error: e.message });
+                    }
+                }
                 id = uid ? `${cuenta.id}.${corto(borradores)}.${uid}` : (id ?? `${cuenta.id}.${corto(borradores)}.0`);
             } finally {
                 await imap.cerrar();

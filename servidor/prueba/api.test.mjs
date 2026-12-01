@@ -284,7 +284,11 @@ test("`eventos` (§8): SSE con la forma del contrato y `Last-Event-ID` para no p
     const eventos = {
         pasados: ({ desde = 0 } = {}) => s.almacen.eventos({ desde, limite: 100 })
             .map(e => ({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos })),
-        suscribir: fn => {
+        suscribir: (fn, { desde = 0 } = {}) => {
+            // Con su `desde`, como el servicio de verdad: el flujo ya está mandando lo que pasó al suscribirse.
+            for (const e of s.almacen.eventos({ desde, limite: 100 })) {
+                fn({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos });
+            }
             const envuelto = e => fn({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos });
             oyentes.add(envuelto);
             return () => oyentes.delete(envuelto);

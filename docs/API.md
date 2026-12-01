@@ -154,7 +154,11 @@ por correo, aunque llegue por dos cuentas.
 
 - `400 falta_version` si no viene;
 - `409 conflicto_de_version` si la que mandas no es la actual (con `detalle.version_actual`);
-- `409 borrador_enviado` / `409 borrador_borrado` si mientras tanto se envió o se borró en otro sitio.
+- `409 borrador_enviado` / `409 borrador_borrado` si mientras tanto se envió o se borró en otro sitio;
+- `409 no_es_borrador` si el `id` es de un correo que no es un borrador (no se guarda encima de la copia de un recibido).
+
+La versión se reserva **antes** de hablar con el proveedor, así que dos ediciones a la vez con la misma versión no pueden pasar las
+dos (la segunda recibe el `409`).
 
 Así una edición vieja no pisa una nueva.
 
@@ -209,7 +213,8 @@ id: 12
 data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":{"ids":["c_3hq8z0v2k1ma"],"cuantos":1,"avisar":true}}
 ```
 
-- `Last-Event-ID` (o `?desde=`) pide los que ya pasaron: no se pierde nada al reconectar.
+- `Last-Event-ID` (o `?desde=`) pide los que ya pasaron: no se pierde nada al reconectar, y no se repite lo que ya llegó (cada
+  evento va una sola vez).
 - `correo_nuevo` lleva `datos.avisar: true`: es el que la puerta convierte en aviso al iPhone.
 - Hay un cupo de flujos abiertos aparte del de peticiones: si se llena, `503 demasiados_flujos`.
 - Un latido cada 25 s para que no se caiga la conexión.
