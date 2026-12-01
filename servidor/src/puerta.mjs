@@ -1,0 +1,101 @@
+// La puerta (§4.4 del contrato): quién llama, qué puede hacer y que la petición venga firmada de verdad.
+//
+//   X-Atenea-Sujeto    sesion:<id> | dispositivo:<id> | agente:<id>
+//   X-Atenea-Permisos  leer,enviar,gestionar
+//   X-Atenea-Hora      epoch ms
+//   X-Atenea-Firma     HMAC-SHA256 en hex, con la clave compartida puerta↔app, de
+//                      <método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>
+//
+// Se rechaza (401) cualquier petición sin firma válida o con más de 30 s de diferencia con el reloj del servidor. Los
+// permisos se comprueban aparte (403): primero se sabe quién es, y luego qué le dejan hacer.
+
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { sinFirma, sinPermiso } from "./errores.mjs";
+
+/** Lo que incluye cada permiso: `gestionar` incluye los otros dos, y `enviar` incluye leer. */
+export const ALCANCE = {
+  leer: ["leer"],
+  enviar: ["enviar", "leer"],
+  gestionar: ["gestionar", "enviar", "leer"],
+};
+
+export const PERMISOS_VALIDOS = Object.keys(ALCANCE);
+
+/** El máximo desfase de reloj que se admite, en milisegundos (30 s, §4.4). */
+export const DESFASE_MAXIMO_MS = 30_000;
+
+/** El sha256 de un cuerpo, en hex (lo que entra en el mensaje firmado). */
+export const sha256Hex = (cuerpo) => createHash("sha256").update(cuerpo ?? Buffer.alloc(0)).digest("hex");
+
+/**
+ * La firma que corresponde a una petición. `ruta` es «ruta con consulta», tal cual: `/buscar?q=tasa`.
+ */
+export function firmar({ clave, metodo, ruta, sujeto, permisos, hora, sha256Cuerpo }) {
+  const mensaje = [String(metodo).toUpperCase(), ruta, sujeto, permisos, String(hora), sha256Cuerpo].join("\n");
+  return createHmac("sha256", clave).update(mensaje).digest("hex");
+}
+
+/** Compara dos hexadecimales sin que el tiempo diga cuánto se parece. */
+function iguales(a, b) {
+  const uno = Buffer.from(String(a ?? ""), "utf8");
+  const otro = Buffer.from(String(b ?? ""), "utf8");
+  if (uno.length !== otro.length) return false;
+  return timingSafeEqual(uno, otro);
+}
+
+/**
+ * Comprueba la firma. `rutas` son las formas aceptables de «ruta con consulta»: la petición puede llegar con el prefijo
+ * de la app puesto (`/api/v1/archivos/buscar`) o ya quitado por la puerta (`/buscar`), y la puerta puede haber firmado
+ * cualquiera de las dos. Se acepta la que cuadre; el resto de la firma tiene que ser exacta.
+ *
+ * Devuelve `{ sujeto, permisos, hora }` si vale; si no, lanza 401 con el motivo.
+ */
+export function comprobarFirma({ clave, cabeceras, metodo, rutas, sha256Cuerpo, ahora = Date.now(), desfaseMs = DESFASE_MAXIMO_MS }) {
+  if (!clave) throw sinFirma("El servidor no tiene la clave de la puerta: no se puede comprobar nada.");
+
+  const sujeto = cabeceras["x-atenea-sujeto"];
+  const permisos = cabeceras["x-atenea-permisos"];
+  const hora = cabeceras["x-atenea-hora"];
+  const firma = cabeceras["x-atenea-firma"];
+
+  if (!sujeto || !permisos || !hora || !firma) {
+    throw sinFirma("Falta la firma de la puerta: esta petición no viene de ella.");
+  }
+  if (!/^(sesion|dispositivo|agente):.+$/.test(sujeto)) throw sinFirma("El sujeto de la petición no tiene la forma del contrato.");
+  if (!/^\d+$/.test(String(hora))) throw sinFirma("La hora de la petición no es un número de milisegundos.");
+  const desfase = Math.abs(ahora - Number(hora));
+  if (desfase > desfaseMs) {
+    throw sinFirma(`La firma es de hace ${Math.round(desfase / 1000)} s y solo vale 30 s: mira el reloj.`);
+  }
+
+  const esperadas = (Array.isArray(rutas) ? rutas : [rutas]).map((ruta) => firmar({ clave, metodo, ruta, sujeto, permisos, hora, sha256Cuerpo }));
+  if (!esperadas.some((esperada) => iguales(esperada, firma))) {
+    throw sinFirma("La firma no cuadra con esta petición.");
+  }
+
+  return { sujeto, permisos: permisosDe(permisos), permisosTexto: permisos, hora: Number(hora) };
+}
+
+/**
+ * Los permisos que trae la cabecera, ya con lo que incluye cada uno. Si trae alguno que no existe, no se tiene en
+ * cuenta (nunca se gana permiso por escribir una palabra).
+ */
+export function permisosDe(texto) {
+  const pedidos = String(texto ?? "")
+    .split(",")
+    .map((p) => p.trim().toLowerCase())
+    .filter(Boolean);
+  const conjunto = new Set();
+  for (const pedido of pedidos) {
+    for (const incluido of ALCANCE[pedido] ?? []) conjunto.add(incluido);
+  }
+  return conjunto;
+}
+
+/** Que quien llama tenga el permiso que hace falta para esta acción; si no, 403. */
+export function exigirPermiso(permisos, necesario, { que = null } = {}) {
+  const tiene = permisos instanceof Set ? permisos : permisosDe(permisos);
+  if (tiene.has(necesario)) return;
+  const frase = que ?? `Esta acción necesita el permiso «${necesario}».`;
+  throw sinPermiso(frase);
+}

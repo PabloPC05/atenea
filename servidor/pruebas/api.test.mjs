@@ -1,0 +1,509 @@
+// La API de Archivos de punta a punta: por HTTP, en un puerto libre de 127.0.0.1, con la firma de la puerta de verdad.
+//
+// Aquí se prueba lo que el contrato pide en cada sección: la firma (§4.4), los permisos (§4.4), los IDs (§6), la
+// búsqueda (§7), los eventos (§8), la idempotencia y la paginación (§5), los enlaces y lo público.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { cabecerasDeLaPuerta, conServidor, docxConTexto, pdfConTexto } from "./apoyo.mjs";
+
+test("sin la firma de la puerta no se hace nada: 401 con el error del contrato", async () => {
+  await conServidor(async ({ base, pedir }) => {
+    const sinFirma = await fetch(`${base}/archivos`);
+    assert.equal(sinFirma.status, 401);
+    const cuerpo = await sinFirma.json();
+    assert.equal(cuerpo.error.codigo, "sin_firma");
+    assert.ok(cuerpo.error.mensaje.length > 0, "el error lleva una frase en español");
+
+    const ajena = await pedir({ ruta: "/archivos", firmaMal: true });
+    assert.equal(ajena.estado, 401, "una firma con otra clave no vale");
+
+    const tarde = await pedir({ ruta: "/archivos", hora: Date.now() - 120_000 });
+    assert.equal(tarde.estado, 401, "una firma de hace dos minutos no vale");
+
+    const bien = await pedir({ ruta: "/archivos" });
+    assert.equal(bien.estado, 200);
+    assert.equal(bien.datos.carpeta, "");
+  });
+});
+
+test("/salud no pide firma y no dice nada de nadie", async () => {
+  await conServidor(async ({ base }) => {
+    const respuesta = await fetch(`${base}/salud`);
+    assert.equal(respuesta.status, 200);
+    const datos = await respuesta.json();
+    assert.equal(datos.estado, "bien");
+    assert.equal(datos.app, "archivos");
+    assert.ok(!JSON.stringify(datos).includes("archivos/"), "no cuenta rutas de nadie");
+  });
+});
+
+test("los permisos: con «leer» no se escribe, y «gestionar» incluye los otros dos", async () => {
+  await conServidor(async ({ pedir }) => {
+    const soloLectura = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Nueva" }, permisos: "leer" });
+    assert.equal(soloLectura.estado, 403);
+    assert.equal(soloLectura.datos.error.codigo, "sin_permiso");
+
+    const lector = await pedir({ ruta: "/archivos", permisos: "leer" });
+    assert.equal(lector.estado, 200);
+
+    const soloEnviar = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Otra" }, permisos: "enviar" });
+    assert.equal(soloEnviar.estado, 403, "«enviar» no lleva escribir");
+
+    const jefe = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Sí" }, permisos: "gestionar" });
+    assert.equal(jefe.estado, 200);
+    assert.equal(jefe.datos.ruta, "Sí");
+
+    // Compartir necesita «enviar».
+    const enlacesConLeer = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { ruta: "Sí" }, permisos: "leer" });
+    assert.equal(enlacesConLeer.estado, 403);
+  });
+});
+
+test("subir, listar, encontrar, leer y descargar un archivo de texto", async () => {
+  await conServidor(async ({ pedir, indice }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Universidad" } });
+    const subida = await pedir({
+      metodo: "POST",
+      ruta: "/subir?carpeta=Universidad&nombre=apuntes.txt",
+      cuerpo: Buffer.from("Los apuntes de la asignatura", "utf8"),
+    });
+    assert.equal(subida.estado, 200);
+    assert.match(subida.datos.id, /^f_[0-9a-hjkmnp-tv-z]{8}$/);
+    assert.equal(subida.datos.ruta, "Universidad/apuntes.txt");
+
+    const lista = await pedir({ ruta: "/archivos?carpeta=Universidad" });
+    assert.equal(lista.estado, 200);
+    assert.equal(lista.datos.total, 1);
+    assert.equal(lista.datos.elementos[0].id, subida.datos.id);
+    assert.equal(lista.datos.elementos[0].tipo, "archivo");
+
+    const encontrado = await pedir({ ruta: `/buscar?q=apuntes` });
+    assert.equal(encontrado.estado, 200);
+    assert.equal(encontrado.datos.total, 1);
+    assert.equal(encontrado.datos.resultados[0].id, subida.datos.id);
+    assert.equal(encontrado.datos.resultados[0].tipo, "archivo");
+    assert.equal(encontrado.datos.resultados[0].ruta_web, "/archivos/Universidad/apuntes.txt");
+    assert.ok(encontrado.datos.resultados[0].fecha.includes("T"));
+
+    const leido = await pedir({ ruta: `/leer?id=${subida.datos.id}` });
+    assert.equal(leido.estado, 200);
+    assert.equal(leido.datos.texto, "Los apuntes de la asignatura");
+    assert.equal(leido.datos.total, 28);
+
+    await indice.escanear();
+    const descarga = await pedir({ ruta: "/descargar?id=" + subida.datos.id });
+    assert.equal(descarga.estado, 200);
+    assert.equal(descarga.texto, "Los apuntes de la asignatura");
+    assert.match(descarga.cabeceras.get("content-disposition"), /attachment; filename="apuntes.txt"/);
+    assert.match(descarga.cabeceras.get("content-type"), /text\/plain/);
+  });
+});
+
+test("la búsqueda mira dentro del texto de los documentos, y dice en qué acertó", async () => {
+  await conServidor(async ({ pedir }) => {
+    const texto = await pedir({ metodo: "POST", ruta: "/subir?nombre=carta.txt", cuerpo: Buffer.from("Querida Ana: el torneo de ajedrez empieza el martes.", "utf8") });
+    assert.equal(texto.estado, 200);
+    await pedir({ metodo: "POST", ruta: "/subir?nombre=otra.txt", cuerpo: Buffer.from("Esto no habla de nada parecido.", "utf8") });
+
+    const porNombre = await pedir({ ruta: "/buscar?q=carta" });
+    assert.equal(porNombre.datos.total, 1);
+    assert.equal(porNombre.datos.resultados[0].en, "nombre");
+
+    const porTexto = await pedir({ ruta: "/buscar?q=ajedrez" });
+    assert.equal(porTexto.datos.total, 1, "la palabra solo está dentro del documento");
+    assert.equal(porTexto.datos.resultados[0].id, texto.datos.id);
+    assert.equal(porTexto.datos.resultados[0].en, "texto");
+    assert.match(porTexto.datos.resultados[0].resumen, /ajedrez/);
+
+    const sinContenido = await pedir({ ruta: "/buscar?q=ajedrez&contenido=0" });
+    assert.equal(sinContenido.datos.total, 0, "con contenido=0 solo se mira el nombre");
+
+    // La búsqueda no distingue mayúsculas ni acentos: «ÁNA» encuentra «Ana» dentro del texto.
+    const acentos = await pedir({ ruta: "/buscar?q=%C3%81NA" });
+    assert.equal(acentos.datos.total, 1);
+    assert.equal(acentos.datos.resultados[0].en, "texto");
+  });
+});
+
+test("la búsqueda quita acentos y mayúsculas, como se escribe", async () => {
+  await conServidor(async ({ pedir }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Universidad" } });
+    await pedir({ metodo: "POST", ruta: "/subir?carpeta=Universidad&nombre=Matrícula.pdf", cuerpo: pdfConTexto("tasa") });
+    const sinAcento = await pedir({ ruta: "/buscar?q=matricula" });
+    assert.equal(sinAcento.datos.total, 1);
+    const conAcentoMayuscula = await pedir({ ruta: "/buscar?q=MATRÍCULA" });
+    assert.equal(conAcentoMayuscula.datos.total, 1);
+  });
+});
+
+test("el texto de un PDF y de un Word (con pdftotext y unzip)", async (t) => {
+  await conServidor(async ({ pedir, indice }) => {
+    const pdf = await pedir({ metodo: "POST", ruta: "/subir?nombre=tramite.pdf", cuerpo: pdfConTexto("Certificado de notas") });
+    assert.equal(pdf.estado, 200);
+    const leidoPdf = await pedir({ ruta: `/leer?id=${pdf.datos.id}` });
+    if (leidoPdf.estado === 422) {
+      t.diagnostic("sin pdftotext en esta máquina: la respuesta es 422 y no se comprueba el texto del PDF");
+      assert.match(leidoPdf.datos.error.mensaje, /pdftotext|poppler/);
+    } else {
+      assert.equal(leidoPdf.estado, 200);
+      assert.match(leidoPdf.datos.texto, /Certificado de notas/);
+      const buscado = await pedir({ ruta: "/buscar?q=certificado" });
+      assert.ok(buscado.datos.resultados.some((r) => r.id === pdf.datos.id));
+    }
+
+    const docx = await pedir({ metodo: "POST", ruta: "/subir?nombre=memoria.docx", cuerpo: docxConTexto("La memoria del proyecto") });
+    assert.equal(docx.estado, 200);
+    const leidoDocx = await pedir({ ruta: `/leer?id=${docx.datos.id}` });
+    assert.equal(leidoDocx.estado, 200, JSON.stringify(leidoDocx.datos));
+    assert.match(leidoDocx.datos.texto, /La memoria del proyecto/);
+    assert.ok(indice.porId(docx.datos.id));
+  });
+});
+
+test("las carpetas: crear, listar antes las carpetas, y paginar de dos en dos", async () => {
+  await conServidor(async ({ pedir }) => {
+    for (const nombre of ["alfa", "beta", "gamma"]) {
+      const creada = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre } });
+      assert.equal(creada.estado, 200);
+      assert.equal(creada.datos.ruta, nombre);
+    }
+    const repetida = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "alfa" } });
+    assert.equal(repetida.estado, 409);
+    assert.equal(repetida.datos.error.codigo, "conflicto");
+
+    const primera = await pedir({ ruta: "/archivos?limite=2" });
+    assert.equal(primera.datos.total, 3);
+    assert.equal(primera.datos.elementos.length, 2);
+    assert.ok(primera.datos.siguiente, "dice por dónde seguir");
+    assert.deepEqual(
+      primera.datos.elementos.map((e) => e.titulo),
+      ["alfa", "beta"],
+    );
+
+    const segunda = await pedir({ ruta: `/archivos?limite=2&despues=${encodeURIComponent(primera.datos.siguiente)}` });
+    assert.equal(segunda.datos.elementos.length, 1);
+    assert.equal(segunda.datos.elementos[0].titulo, "gamma");
+    assert.equal(segunda.datos.siguiente, null);
+  });
+});
+
+test("mover conserva el ID, copiar da uno nuevo, y la papelera lo devuelve con su ID", async () => {
+  await conServidor(async ({ pedir }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Universidad" } });
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?carpeta=Universidad&nombre=tema1.txt", cuerpo: Buffer.from("tema uno") });
+    const id = subida.datos.id;
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { carpeta: "Universidad", nombre: "Archivados" } });
+
+    const movido = await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { id, carpeta: "Universidad/Archivados", nombre: "tema-uno.txt" } });
+    assert.equal(movido.estado, 200);
+    assert.equal(movido.datos.ruta, "Universidad/Archivados/tema-uno.txt");
+    assert.equal(movido.datos.id, id, "mover no cambia el ID");
+
+    const copiado = await pedir({ metodo: "POST", ruta: "/copiar", cuerpo: { id, nombre: "copia.txt" } });
+    assert.equal(copiado.estado, 200);
+    assert.notEqual(copiado.datos.id, id);
+
+    const aLaPapelera = await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id } });
+    assert.equal(aLaPapelera.estado, 200);
+    assert.equal(aLaPapelera.datos.id, id);
+
+    const lista = await pedir({ ruta: "/papelera" });
+    assert.equal(lista.datos.total, 1);
+    assert.equal(lista.datos.elementos[0].ruta, "Universidad/Archivados/tema-uno.txt");
+    assert.ok(Date.parse(lista.datos.elementos[0].caduca) > Date.now());
+
+    const leidoMuerto = await pedir({ ruta: `/leer?id=${id}` });
+    assert.equal(leidoMuerto.estado, 409, "lo que está en la papelera no se lee");
+
+    const vuelto = await pedir({ metodo: "POST", ruta: "/recuperar", cuerpo: { id } });
+    assert.equal(vuelto.estado, 200);
+    assert.equal(vuelto.datos.ruta, "Universidad/Archivados/tema-uno.txt");
+
+    const leido = await pedir({ ruta: `/leer?id=${id}` });
+    assert.equal(leido.estado, 200);
+    assert.equal(leido.datos.texto, "tema uno");
+  });
+});
+
+test("id, ruta, resolver y usos (§6)", async () => {
+  await conServidor(async ({ pedir }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Carpeta" } });
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?carpeta=Carpeta&nombre=archivo.pdf", cuerpo: Buffer.from("%PDF-1.4 falso") });
+    const id = subida.datos.id;
+
+    const porRuta = await pedir({ ruta: "/id?ruta=Carpeta/archivo.pdf" });
+    assert.equal(porRuta.estado, 200);
+    assert.equal(porRuta.datos.id, id);
+
+    const porId = await pedir({ ruta: `/ruta?id=${id}` });
+    assert.equal(porId.datos.ruta, "Carpeta/archivo.pdf");
+
+    const resuelto = await pedir({ ruta: `/resolver/${id}` });
+    assert.equal(resuelto.estado, 200);
+    assert.equal(resuelto.datos.id, id);
+    assert.equal(resuelto.datos.cita, `[doc: ${id} · Carpeta/archivo.pdf]`);
+    assert.equal(resuelto.datos.titulo, "archivo.pdf");
+
+    const usos = await pedir({ ruta: `/usos/${id}` });
+    assert.equal(usos.estado, 200);
+    assert.deepEqual(usos.datos.usos, [], "de momento vacío: lo dará la memoria");
+
+    const carpeta = await pedir({ ruta: "/id?ruta=Carpeta" });
+    assert.equal(carpeta.estado, 422, "las carpetas no tienen ID");
+    assert.match(carpeta.datos.error.mensaje, /carpeta/i);
+
+    const noEsta = await pedir({ ruta: "/resolver/f_00000000" });
+    assert.equal(noEsta.estado, 404);
+    assert.equal(noEsta.datos.error.codigo, "no_encontrado");
+  });
+});
+
+test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma", async () => {
+  await conServidor(async ({ pedir, base, config }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=compartido.txt", cuerpo: Buffer.from("solo para quien tenga el enlace") });
+    const id = subida.datos.id;
+
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
+    assert.equal(enlace.estado, 200);
+    assert.equal(enlace.datos.usos, 1, "de un solo uso por defecto");
+    assert.match(enlace.datos.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/publico\/[A-Za-z0-9_-]{43}$/);
+    const rutaPublica = new URL(enlace.datos.url).pathname;
+
+    // Sin firma: el token es la credencial.
+    const descarga = await fetch(`${base}${rutaPublica}`);
+    assert.equal(descarga.status, 200);
+    assert.equal(await descarga.text(), "solo para quien tenga el enlace");
+
+    const segunda = await fetch(`${base}${rutaPublica}`);
+    assert.equal(segunda.status, 404, "un enlace de un solo uso no vale dos veces");
+
+    // Un HEAD no gasta el uso.
+    const otro = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
+    const rutaOtro = new URL(otro.datos.url).pathname;
+    const cabeza = await fetch(`${base}${rutaOtro}`, { method: "HEAD" });
+    assert.equal(cabeza.status, 200);
+    const despuesDelHead = await fetch(`${base}${rutaOtro}`);
+    assert.equal(despuesDelHead.status, 200, "el HEAD no se lo ha gastado");
+
+    // Revocar: la siguiente ya no vale.
+    const tercero = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
+    const revocado = await pedir({ metodo: "DELETE", ruta: `/compartir/${tercero.datos.id}` });
+    assert.equal(revocado.estado, 200);
+    assert.notEqual(revocado.datos.revocado, null);
+    const yaNo = await fetch(`${base}${new URL(tercero.datos.url).pathname}`);
+    assert.equal(yaNo.status, 404);
+
+    // Uno corto (un minuto) sigue valiendo: el que caduca se prueba en su propio caso.
+    const corto = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id, caduca: 60 } });
+    const todaviaVale = await fetch(`${base}${new URL(corto.datos.url).pathname}`);
+    assert.equal(todaviaVale.status, 200, "todavía le queda tiempo");
+    void config;
+
+    // El token no se puede inventar.
+    const inventado = await fetch(`${base}/api/v1/archivos/publico/${"a".repeat(43)}`);
+    assert.equal(inventado.status, 404);
+  });
+});
+
+test("un enlace que caduca de verdad deja de valer", async () => {
+  await conServidor(async ({ pedir, base, indice }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=caduca.txt", cuerpo: Buffer.from("x") });
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id, caduca: 60 } });
+    // Se hace pasar el tiempo: el enlace caducó hace un minuto.
+    indice.bd.prepare("UPDATE enlaces SET caduca = ? WHERE id = ?").run(new Date(Date.now() - 60_000).toISOString(), enlace.datos.id);
+    const respuesta = await fetch(`${base}${new URL(enlace.datos.url).pathname}`);
+    assert.equal(respuesta.status, 404);
+    const cuerpo = await respuesta.json();
+    assert.match(cuerpo.error.mensaje, /caducado/);
+  });
+});
+
+test("un enlace de subida recibe el archivo sin firma, y se gasta", async () => {
+  await conServidor(async ({ pedir, base }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Recibidos" } });
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { tipo: "subida", carpeta: "Recibidos", nombre: "desde-fuera.txt" } });
+    assert.equal(enlace.estado, 200);
+    const rutaPublica = new URL(enlace.datos.url).pathname;
+
+    const subida = await fetch(`${base}${rutaPublica}`, { method: "PUT", body: "lo que llega de fuera" });
+    assert.equal(subida.status, 201);
+    const datos = await subida.json();
+    assert.equal(datos.ruta, "Recibidos/desde-fuera.txt");
+
+    const leido = await pedir({ ruta: "/leer?ruta=Recibidos/desde-fuera.txt" });
+    assert.equal(leido.datos.texto, "lo que llega de fuera");
+
+    const otraVez = await fetch(`${base}${rutaPublica}`, { method: "PUT", body: "otra cosa" });
+    assert.equal(otraVez.status, 404, "un enlace de subida de un solo uso");
+  });
+});
+
+test("la subida por trozos se puede cortar y seguir, y no admite un trozo fuera de sitio", async () => {
+  await conServidor(async ({ pedir }) => {
+    const parte1 = "Los primeros bytes. ".repeat(40);
+    const parte2 = "Y los últimos. ".repeat(40);
+    const total = Buffer.byteLength(parte1) + Buffer.byteLength(parte2);
+
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Grande" } });
+    const preparada = await pedir({ metodo: "POST", ruta: "/subidas", cuerpo: { carpeta: "Grande", nombre: "varios.txt", bytes: total } });
+    assert.equal(preparada.estado, 200);
+    assert.equal(preparada.datos.recibidos, 0);
+    const id = preparada.datos.id;
+
+    const uno = await pedir({ metodo: "PUT", ruta: `/subidas/${id}/trozos?desde=0`, cuerpo: Buffer.from(parte1) });
+    assert.equal(uno.estado, 200);
+    assert.equal(uno.datos.recibidos, Buffer.byteLength(parte1));
+    assert.equal(uno.datos.completo, false);
+
+    const fueraDeSitio = await pedir({ metodo: "PUT", ruta: `/subidas/${id}/trozos?desde=${Buffer.byteLength(parte1) + 10}`, cuerpo: Buffer.from("x") });
+    assert.equal(fueraDeSitio.estado, 409, "un trozo que no va donde toca no se escribe");
+    assert.match(fueraDeSitio.datos.error.mensaje, /desde=/);
+
+    const dos = await pedir({ metodo: "PUT", ruta: `/subidas/${id}/trozos?desde=${Buffer.byteLength(parte1)}`, cuerpo: Buffer.from(parte2) });
+    assert.equal(dos.estado, 200);
+    assert.equal(dos.datos.completo, true);
+
+    const cerrada = await pedir({ metodo: "POST", ruta: `/subidas/${id}/cerrar` });
+    assert.equal(cerrada.estado, 200);
+    assert.equal(cerrada.datos.ruta, "Grande/varios.txt");
+    assert.equal(cerrada.datos.tamano, total);
+
+    const leido = await pedir({ ruta: `/leer?ruta=Grande/varios.txt` });
+    assert.equal(leido.datos.texto, parte1 + parte2);
+  });
+});
+
+test("lo que pasa del límite se rechaza con 413, y lo que no cabe en JSON también", async () => {
+  await conServidor(
+    async ({ pedir }) => {
+      const grande = await pedir({ metodo: "POST", ruta: "/subir?nombre=demasiado.txt", cuerpo: Buffer.alloc(64 * 1024) });
+      assert.equal(grande.estado, 413);
+      assert.equal(grande.datos.error.codigo, "demasiado_grande");
+
+      const json = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "x".repeat(2 * 1024 * 1024) } });
+      assert.equal(json.estado, 413);
+    },
+    { config: { maxSubida: 32 * 1024 } },
+  );
+});
+
+test("la idempotencia: la misma clave no repite el efecto, y la misma clave con otra petición no vale", async () => {
+  await conServidor(async ({ pedir }) => {
+    const primera = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Una" }, cabeceras: { "idempotency-key": "clave-1" } });
+    assert.equal(primera.estado, 200);
+
+    const repetida = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Una" }, cabeceras: { "idempotency-key": "clave-1" } });
+    assert.equal(repetida.estado, 200);
+    assert.deepEqual(repetida.datos, primera.datos, "la misma respuesta");
+    assert.equal(repetida.cabeceras.get("idempotent-replayed"), "true");
+
+    const lista = await pedir({ ruta: "/archivos" });
+    assert.equal(lista.datos.total, 1, "no se ha creado dos veces");
+
+    const otraCosa = await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Dos" }, cabeceras: { "idempotency-key": "clave-1" } });
+    assert.equal(otraCosa.estado, 409, "la misma clave con otra petición es un error, no la respuesta de la otra");
+    assert.match(otraCosa.datos.error.mensaje, /Idempotency-Key/);
+  });
+});
+
+test("la idempotencia también vale para una subida: reintentar no sube el archivo dos veces", async () => {
+  await conServidor(async ({ pedir }) => {
+    const cuerpo = Buffer.from("una sola vez");
+    const primera = await pedir({ metodo: "POST", ruta: "/subir?nombre=unico.txt", cuerpo, cabeceras: { "idempotency-key": "subida-1" } });
+    assert.equal(primera.estado, 200);
+    const segunda = await pedir({ metodo: "POST", ruta: "/subir?nombre=unico.txt", cuerpo, cabeceras: { "idempotency-key": "subida-1" } });
+    assert.equal(segunda.estado, 200);
+    assert.equal(segunda.datos.ruta, primera.datos.ruta);
+    const lista = await pedir({ ruta: "/archivos" });
+    assert.equal(lista.datos.total, 1);
+  });
+});
+
+test("las dos formas de la ruta valen: con el prefijo de la app y sin él", async () => {
+  await conServidor(async ({ pedir }) => {
+    const sinPrefijo = await pedir({ ruta: "/archivos" });
+    assert.equal(sinPrefijo.estado, 200);
+    const conPrefijo = await pedir({ ruta: "/api/v1/archivos/archivos" });
+    assert.equal(conPrefijo.estado, 200);
+    assert.equal(conPrefijo.datos.carpeta, "");
+    const laRaiz = await pedir({ ruta: "/api/v1/archivos" });
+    assert.equal(laRaiz.estado, 200);
+    assert.equal(laRaiz.datos.app, "archivos");
+  });
+});
+
+test("una ruta que no existe da 404 con la forma del contrato, y un método que no vale también se dice", async () => {
+  await conServidor(async ({ pedir }) => {
+    const noExiste = await pedir({ ruta: "/no-existe" });
+    assert.equal(noExiste.estado, 404);
+    assert.equal(noExiste.datos.error.codigo, "ruta_desconocida");
+
+    const malMetodo = await pedir({ metodo: "DELETE", ruta: "/archivos" });
+    assert.equal(malMetodo.estado, 404);
+  });
+});
+
+test("los eventos (§8): llegan al flujo y el Last-Event-ID no pierde ninguno", async () => {
+  await conServidor(async ({ pedir, base, config }) => {
+    // Primero se apunta lo que pasa, para poder reconectar después con Last-Event-ID.
+    await pedir({ metodo: "POST", ruta: "/subir?nombre=antes.txt", cuerpo: Buffer.from("uno") });
+    await pedir({ metodo: "POST", ruta: "/subir?nombre=antes-2.txt", cuerpo: Buffer.from("dos") });
+
+    const cabeceras = cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/eventos" });
+    const respuesta = await fetch(`${base}/eventos`, { headers: cabeceras });
+    assert.equal(respuesta.status, 200);
+    assert.match(respuesta.headers.get("content-type"), /text\/event-stream/);
+
+    const lector = respuesta.body.getReader();
+    const decodificador = new TextDecoder();
+    let recibido = "";
+    const leerHasta = async (trozo) => {
+      for (let intento = 0; intento < 100; intento++) {
+        const { value, done } = await lector.read();
+        if (done) break;
+        recibido += decodificador.decode(value, { stream: true });
+        if (recibido.includes(trozo)) return true;
+      }
+      return false;
+    };
+    assert.ok(await leerHasta("archivo_nuevo"), "el flujo repite lo que ya había");
+    assert.ok(recibido.includes("antes.txt"));
+
+    const ids = [...recibido.matchAll(/^id: (\d+)$/gm)].map((m) => Number(m[1]));
+    const ultimo = Math.max(...ids);
+    assert.ok(ultimo > 0);
+
+    await lector.cancel();
+
+    // Reconectar con Last-Event-ID: solo lo que vino después.
+    const otra = await fetch(`${base}/eventos`, { headers: { ...cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/eventos" }), "last-event-id": String(ultimo) } });
+    const lector2 = otra.body.getReader();
+    let despues = "";
+    setTimeout(() => {}, 10);
+    // Se pide un archivo nuevo mientras el flujo está abierto.
+    await pedir({ metodo: "POST", ruta: "/subir?nombre=despues.txt", cuerpo: Buffer.from("tres") });
+    for (let intento = 0; intento < 100; intento++) {
+      const { value, done } = await lector2.read();
+      if (done) break;
+      despues += decodificador.decode(value, { stream: true });
+      if (despues.includes("despues.txt")) break;
+    }
+    assert.ok(despues.includes("despues.txt"), "el evento nuevo llega por el flujo abierto");
+    assert.ok(!despues.includes("antes.txt"), "lo que ya se había contado no se repite");
+    await lector2.cancel();
+  });
+});
+
+test("el mismo archivo se llama igual en la base y en el disco, y su sha256 es el del contenido", async () => {
+  await conServidor(async ({ pedir, indice, config }) => {
+    const contenido = Buffer.from("contenido para el hash");
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=hash.txt", cuerpo: contenido });
+    await indice.escanear();
+    const fila = indice.porId(subida.datos.id);
+    assert.equal(fila.sha256, createHash("sha256").update(contenido).digest("hex"));
+    assert.equal(fila.ruta, "hash.txt");
+    void config;
+  });
+});

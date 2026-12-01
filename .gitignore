@@ -1,0 +1,15 @@
+# Lo que se genera solo y no tiene que estar en el repo.
+node_modules/
+*.log
+
+# Los datos del servidor: la carpeta, el índice y sus temporales de WAL.
+archivos/
+indice/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Nix
+result
+result-*
+.direnv/

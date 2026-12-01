@@ -1,0 +1,569 @@
+// La API de Archivos (§5, §6, §7 y §8 del contrato), en su prefijo: `/api/v1/archivos/…`.
+//
+// Las rutas de aquí están ya sin el prefijo (la puerta lo quita, §3): `/buscar`, `/leer`, `/descargar`… El servidor
+// acepta las dos formas, con prefijo y sin él, para que valga detrás de la puerta y sola en las pruebas.
+
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { conflicto, malPeticion, noEsta, noSePuede } from "./errores.mjs";
+import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
+import { exigirPermiso } from "./puerta.mjs";
+import { METADATOS, limpiarRuta, nombreDe } from "./rutas.mjs";
+import { SinTexto, extraerTexto, podeLeerTexto, trozoAlrededor } from "./texto.mjs";
+import { ahoraIso, msAIso, plano } from "./tiempo.mjs";
+
+/** Lo más grande que se lee de una carpeta de una vez al listar (una carpeta con 100 000 cosas se pagina igual). */
+const MAX_ENTRADAS_CARPETA = 20000;
+/** Cuántos documentos se abren para buscar dentro de su texto en una búsqueda: es lo caro de la búsqueda. */
+const MAX_DOCUMENTOS_CONTENIDO = 200;
+/** Lo más grande que se abre para buscar dentro (un vídeo de 2 GB no se lee para buscar una palabra). */
+const MAX_BYTES_CONTENIDO = 5 * 1024 * 1024;
+
+/** La ruta web de un documento (la usará la web de Archivos; está aquí para que la búsqueda del §7 la pueda dar). */
+const rutaWeb = (rel) => `/archivos/${rel.split("/").map(encodeURIComponent).join("/")}`;
+
+/** Un documento del índice, como lo ve la API. */
+function documento(fila) {
+  return {
+    id: fila.id,
+    tipo: "archivo",
+    titulo: nombreDe(fila.ruta),
+    ruta: fila.ruta,
+    tamano: fila.tamano,
+    fecha: fila.mtimeNs === null ? fila.visto : msAIso(Number(fila.mtimeNs) / 1_000_000),
+    sha256: fila.sha256,
+    en_papelera: fila.borrado !== null,
+    ruta_web: rutaWeb(fila.ruta),
+    cita: `[doc: ${fila.id} · ${fila.ruta}]`,
+  };
+}
+
+/**
+ * Pagina una lista ya ordenada con el cursor opaco del contrato. Si el cursor ya no está (se borró el elemento por el
+ * que se iba), se sigue por el primero que vaya detrás en el orden, para no repetir ni perder la página entera.
+ */
+function paginar(elementos, { limite, despues, clave = (e) => e.ruta }) {
+  let desde = 0;
+  if (despues !== null && despues !== undefined) {
+    const buscado = despues.r;
+    const i = elementos.findIndex((e) => clave(e) === buscado);
+    if (i >= 0) desde = i + 1;
+    else {
+      const j = elementos.findIndex((e) => String(clave(e)) > String(buscado));
+      desde = j >= 0 ? j : elementos.length;
+    }
+  }
+  const pagina = elementos.slice(desde, desde + limite);
+  const ultimo = pagina[pagina.length - 1];
+  return {
+    elementos: pagina,
+    siguiente: desde + limite < elementos.length && ultimo ? codificarCursor({ r: clave(ultimo) }) : null,
+  };
+}
+
+/** La API: las rutas, con el permiso que pide cada una y lo que hace. */
+export function crearApi({ config, indice, operaciones, enlaces, version }) {
+  const rutas = [];
+  const ruta = (metodo, patron, permiso, hacer, opciones = {}) => rutas.push({ metodo, patron, permiso, hacer, ...opciones });
+
+  // --- ayudar ----------------------------------------------------------------------------------------------
+
+  /** El documento de la petición: por `id` o por `ruta`, vivo o (si se dice) también de la papelera. */
+  const documentoDe = (url, { permitirPapelera = false } = {}) => {
+    const id = url.searchParams.get("id");
+    const rutaTexto = url.searchParams.get("ruta");
+    let fila;
+    if (id) {
+      fila = indice.porId(id);
+      if (!fila) throw noEsta(`No existe el documento ${id}.`);
+      if (!permitirPapelera && fila.borrado !== null) throw conflicto(`El documento ${id} está en la papelera: recupéralo antes.`);
+    } else if (rutaTexto) {
+      const rel = limpiarRuta(rutaTexto);
+      fila = indice.porRuta(rel);
+      if (!fila) {
+        // Puede que el último escaneo no lo haya visto: se registra ahora si está en disco.
+        fila = indice.registrar(rel);
+      }
+      if (!fila) throw noEsta(`No existe el archivo «${rel}».`);
+    } else {
+      throw malPeticion("Dime qué documento: `?id=f_…` o `?ruta=Carpeta/archivo.pdf`.");
+    }
+    const { absoluta } = operaciones.carpetaExistente(fila.ruta === "" ? "" : fila.ruta.split("/").slice(0, -1).join("/"));
+    const absolutaArchivo = join(absoluta, nombreDe(fila.ruta));
+    if (!existsSync(absolutaArchivo)) throw noEsta(`El archivo de ${fila.id} ya no está en disco.`);
+    if (!statSync(absolutaArchivo).isFile()) throw noEsta(`${fila.id} no es un archivo.`);
+    return { fila, absoluta: absolutaArchivo };
+  };
+
+  // --- leer ------------------------------------------------------------------------------------------------
+
+  /** GET /archivos: lo que hay en una carpeta (carpetas primero, luego por nombre). */
+  function listar({ url }) {
+    const carpeta = limpiarRuta(url.searchParams.get("carpeta") ?? "");
+    const limite = limiteDe(url);
+    const despues = descodificarCursor(url.searchParams.get("despues"));
+    const { absoluta } = operaciones.carpetaExistente(carpeta);
+
+    const ids = indice.idsEnCarpeta(carpeta);
+    const elementos = [];
+    let total = 0;
+    for (const entrada of readdirSync(absoluta, { withFileTypes: true })) {
+      // Lo oculto no se lista: los archivos de control, la papelera del servidor… no son documentos de nadie.
+      if (entrada.name.startsWith(".")) continue;
+      if (entrada.name === METADATOS) continue;
+      let datos;
+      try {
+        datos = statSync(join(absoluta, entrada.name));
+      } catch {
+        continue;
+      }
+      const rel = carpeta ? `${carpeta}/${entrada.name}` : entrada.name;
+      const esCarpeta = datos.isDirectory();
+      elementos.push({
+        id: esCarpeta ? null : (ids.get(rel) ?? null),
+        tipo: esCarpeta ? "carpeta" : "archivo",
+        titulo: entrada.name,
+        ruta: rel,
+        tamano: esCarpeta ? null : datos.size,
+        fecha: msAIso(datos.mtimeMs),
+        ruta_web: rutaWeb(rel),
+      });
+      total++;
+      if (total >= MAX_ENTRADAS_CARPETA) break;
+    }
+    elementos.sort((a, b) => {
+      if (a.tipo !== b.tipo) return a.tipo === "carpeta" ? -1 : 1;
+      return a.titulo.localeCompare(b.titulo, "es", { numeric: true });
+    });
+    const pagina = paginar(elementos, { limite, despues });
+    return { carpeta, total: elementos.length, elementos: pagina.elementos, siguiente: pagina.siguiente };
+  }
+
+  /** GET /buscar: por nombre y por el texto de los documentos (§7). Devuelve la forma del contrato. */
+  async function buscar({ url }) {
+    const consulta = exigirParametro(url, "q");
+    const limite = limiteDe(url);
+    const despues = descodificarCursor(url.searchParams.get("despues"));
+    const en = limpiarRuta(url.searchParams.get("en") ?? "");
+    const conContenido = url.searchParams.get("contenido") !== "0";
+    const terminos = plano(consulta).split(/\s+/).filter(Boolean);
+    if (terminos.length === 0) throw malPeticion("Dime qué buscas.");
+
+    // El índice tiene que estar al día para que lo que se acaba de subir se encuentre.
+    await indice.escanearSiHaceFalta({ maxAntiguedadMs: Math.max(config.escaneoMs, 30_000) });
+
+    const filas = indice.vivos().filter((f) => (en ? f.ruta.startsWith(`${en}/`) : true));
+    const encontrados = new Map(); // id → resultado
+
+    for (const fila of filas) {
+      const nombre = plano(fila.ruta);
+      if (!terminos.every((t) => nombre.includes(t))) continue;
+      encontrados.set(fila.id, { ...documento(fila), resumen: null, en: "nombre" });
+    }
+
+    // Buscar dentro del texto: lo caro, así que con tope y solo en documentos de los que se puede sacar texto.
+    if (conContenido) {
+      let abiertos = 0;
+      const candidatos = filas
+        .filter((f) => !encontrados.has(f.id) && podeLeerTexto(f.ruta) && (f.tamano ?? 0) <= MAX_BYTES_CONTENIDO)
+        .sort((a, b) => (BigInt(b.mtimeNs ?? 0) > BigInt(a.mtimeNs ?? 0) ? 1 : -1));
+      for (const fila of candidatos) {
+        if (abiertos >= MAX_DOCUMENTOS_CONTENIDO) break;
+        abiertos++;
+        const absoluta = join(indice.raiz, fila.ruta);
+        if (!existsSync(absoluta)) continue;
+        let texto;
+        try {
+          texto = extraerTexto(absoluta);
+        } catch {
+          continue; // un escaneo, un PDF roto o falta el programa: no es un fallo de la búsqueda
+        }
+        const planoTexto = plano(texto);
+        if (!terminos.every((t) => planoTexto.includes(t))) continue;
+        encontrados.set(fila.id, { ...documento(fila), resumen: trozoAlrededor(texto, terminos), en: "texto" });
+      }
+    }
+
+    const resultados = [...encontrados.values()].sort((a, b) => {
+      if (a.fecha !== b.fecha) return a.fecha < b.fecha ? 1 : -1;
+      return a.ruta.localeCompare(b.ruta, "es");
+    });
+    const pagina = paginar(resultados, { limite, despues });
+    return { total: resultados.length, resultados: pagina.elementos, siguiente: pagina.siguiente };
+  }
+
+  /** GET /leer: el texto de un documento, por trozos si es largo. */
+  function leer({ url }) {
+    const { fila, absoluta } = documentoDe(url);
+    const desde = parametroEntero(url, "desde", { defecto: 0, minimo: 0 });
+    const maximo = parametroEntero(url, "max", { defecto: config.maxTexto, minimo: 1, maximo: config.maxTexto });
+    const paginas = url.searchParams.get("paginas");
+    let texto;
+    try {
+      texto = extraerTexto(absoluta, { paginas });
+    } catch (e) {
+      if (e instanceof SinTexto) throw noSePuede(e.message);
+      throw e;
+    }
+    const trozo = texto.slice(desde, desde + maximo);
+    const siguiente = desde + maximo < texto.length ? desde + maximo : null;
+    return { id: fila.id, ruta: fila.ruta, texto: trozo, total: texto.length, desde, siguiente };
+  }
+
+  /** GET /descargar: los bytes, con su tipo y su nombre. */
+  async function descargar({ url, res }) {
+    const { fila, absoluta } = documentoDe(url);
+    const datos = statSync(absoluta);
+    res.writeHead(200, {
+      "content-type": tipoDe(fila.ruta),
+      "content-length": datos.size,
+      "content-disposition": disposicion(nombreDe(fila.ruta)),
+      "last-modified": new Date(datos.mtimeMs).toUTCString(),
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "x-atenea-id": fila.id,
+    });
+    await pipeline(createReadStream(absoluta), res);
+    return undefined;
+  }
+
+  /** GET /id: el ID de una ruta (si no estaba en el índice, se registra en el acto). */
+  function idDeRuta({ url }) {
+    const rel = limpiarRuta(exigirParametro(url, "ruta"));
+    if (rel === "") throw malPeticion("La carpeta raíz no tiene ID.");
+    const { absoluta } = operaciones.carpetaExistente(rel.split("/").slice(0, -1).join("/"));
+    const completa = join(absoluta, nombreDe(rel));
+    if (!existsSync(completa)) throw noEsta(`No existe «${rel}».`);
+    if (statSync(completa).isDirectory()) throw noSePuede(`«${rel}» es una carpeta: el contrato da IDs a los documentos, no a las carpetas.`);
+    const fila = indice.registrar(rel);
+    if (!fila) throw noEsta(`No existe el archivo «${rel}».`);
+    return documento(fila);
+  }
+
+  /** GET /ruta: dónde está ahora un documento (y sus datos). */
+  function rutaDeId({ url }) {
+    const id = exigirParametro(url, "id");
+    const fila = indice.porId(id);
+    if (!fila) throw noEsta(`No existe el documento ${id}.`);
+    return documento(fila);
+  }
+
+  /** GET /resolver/<id> (§6): de un ID a su documento, con la cita de la memoria. */
+  function resolver({ params }) {
+    const id = params[0];
+    const fila = indice.porId(id);
+    if (!fila) throw noEsta(`No existe el documento ${id}.`);
+    return documento(fila);
+  }
+
+  /**
+   * GET /usos/<id> (§6): qué notas de la memoria lo citan. De momento vacío: lo dará la memoria, que es quien lleva las
+   * citas. El sistema anterior sí las tenía, y la adopción las conserva (tabla `citas`), pero el contrato dice que esta
+   * respuesta la llena la memoria; cuando esté, se conecta aquí.
+   */
+  function usos({ params }) {
+    const id = params[0];
+    const fila = indice.porId(id);
+    if (!fila) throw noEsta(`No existe el documento ${id}.`);
+    return { id, documento: documento(fila), usos: [], nota: "Las citas las lleva la memoria; esta respuesta estará vacía hasta que esté." };
+  }
+
+  // --- escribir ---------------------------------------------------------------------------------------------
+
+  /** POST /carpetas: una carpeta nueva. */
+  function crearCarpeta({ cuerpo }) {
+    const { ruta: nueva } = operaciones.crearCarpeta(cuerpo.carpeta ?? "", cuerpo.nombre);
+    return { ruta: nueva };
+  }
+
+  /** POST /mover: mover o renombrar. El ID no cambia. */
+  function mover({ cuerpo }) {
+    const { fila } = documentoDe(urlCon(cuerpo));
+    const resultado = operaciones.mover(fila.ruta, { carpeta: cuerpo.carpeta ?? null, nombre: cuerpo.nombre ?? null });
+    const id = indice.porRuta(resultado.ruta)?.id ?? null;
+    return { ...resultado, id };
+  }
+
+  /** POST /copiar: una copia nueva (con su ID nuevo). */
+  function copiar({ cuerpo }) {
+    const { fila } = documentoDe(urlCon(cuerpo));
+    return operaciones.copiar(fila.ruta, { carpeta: cuerpo.carpeta ?? null, nombre: cuerpo.nombre ?? null });
+  }
+
+  /** POST /papelera: tirar a la papelera (30 días, recuperable). */
+  function tirar({ cuerpo }) {
+    if (!cuerpo.id && !cuerpo.ruta) throw malPeticion("Dime qué se tira a la papelera: `id` o `ruta`.");
+    const tirado = operaciones.aLaPapelera({ id: cuerpo.id ?? null, ruta: cuerpo.ruta ?? null, sujeto: cuerpo.sujeto ?? null });
+    return { ...tirado, caduca: msAIso(Date.now() + indice.papeleraDias * 24 * 3600 * 1000) };
+  }
+
+  /** POST /recuperar: sacar de la papelera, con su mismo ID. */
+  function recuperar({ cuerpo }) {
+    if (!cuerpo.id) throw malPeticion("Dime qué se recupera: el `id` de lo que está en la papelera.");
+    return operaciones.recuperar({ id: cuerpo.id });
+  }
+
+  /** GET /papelera: lo que hay en la papelera, con cuándo se purga cada cosa. */
+  function verPapelera({ url }) {
+    const limite = limiteDe(url);
+    const despues = descodificarCursor(url.searchParams.get("despues"));
+    const lista = indice.listaPapelera({ limite, despues: despues?.r ?? null });
+    return {
+      total: lista.total,
+      elementos: lista.elementos.map((e) => ({ ...e, ruta_web: rutaWeb(e.ruta) })),
+      siguiente: lista.siguiente === null ? null : codificarCursor({ r: lista.siguiente }),
+    };
+  }
+
+  /** Una URL falsa para reutilizar `documentoDe` cuando el documento viene en el cuerpo de la petición. */
+  function urlCon(cuerpo) {
+    const url = new URL("http://local/");
+    if (cuerpo.id) url.searchParams.set("id", cuerpo.id);
+    else if (cuerpo.ruta) url.searchParams.set("ruta", cuerpo.ruta);
+    return url;
+  }
+
+  /** POST /subir: el archivo llega en flujo y el servidor ya lo ha dejado en un temporal; aquí se pone en su sitio. */
+  function terminarSubida({ url, temporal, sujeto }) {
+    if (!temporal) throw malPeticion("No ha llegado ningún cuerpo que subir.");
+    const carpeta = url.searchParams.get("carpeta") ?? "";
+    const nombre = url.searchParams.get("nombre") ?? url.searchParams.get("archivo") ?? "archivo";
+    const destino = operaciones.prepararDestino(carpeta, nombre);
+    renameSync(temporal, destino.absoluta);
+    const fin = operaciones.terminarArchivo(destino);
+    indice.anotarEvento("archivo_subido", fin.id, { ruta: fin.relativa, tamano: statSync(destino.absoluta).size, sujeto });
+    return { id: fin.id, ruta: fin.relativa, tamano: statSync(destino.absoluta).size };
+  }
+
+  // Las subidas por trozos: se puede cortar y seguir donde se quedó.
+
+  const unaSubida = (id) => {
+    const fila = indice.bd.prepare("SELECT id, carpeta, nombre, bytes, recibidos, creada, caduca, cerrada, archivo_id, sujeto FROM subidas WHERE id = ?").get(id);
+    return fila ? { ...fila, recibidos: Number(fila.recibidos), bytes: fila.bytes === null ? null : Number(fila.bytes) } : null;
+  };
+  const parteDe = (id) => join(indice.carpetaSubidas, `${id}.parte`);
+
+  /** POST /subidas: preparar una subida por trozos. */
+  function prepararSubida({ cuerpo, sujeto }) {
+    const carpeta = cuerpo.carpeta ?? "";
+    const nombre = cuerpo.nombre ?? "archivo";
+    // Se comprueba la carpeta y el nombre antes de crear nada.
+    const destino = operaciones.prepararDestino(carpeta, nombre);
+    const bytes = cuerpo.bytes === undefined ? null : Number(cuerpo.bytes);
+    if (bytes !== null && (!Number.isInteger(bytes) || bytes < 0)) throw malPeticion("«bytes» tiene que ser un número entero.");
+    if (bytes !== null && bytes > config.maxSubida) {
+      throw noSePuede(`Esa subida pasa del límite de ${Math.round(config.maxSubida / 1024 / 1024)} MB.`);
+    }
+    const id = `s_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    indice.bd.prepare("INSERT INTO subidas (id, carpeta, nombre, bytes, recibidos, creada, caduca, cerrada, archivo_id, sujeto) VALUES (?, ?, ?, ?, 0, ?, ?, NULL, NULL, ?)")
+      .run(id, destino.carpeta, destino.nombre, bytes, ahoraIso(), msAIso(Date.now() + 24 * 3600 * 1000), sujeto ?? null);
+    mkdirSync(indice.carpetaSubidas, { recursive: true });
+    writeFileSync(parteDe(id), Buffer.alloc(0));
+    return { id, carpeta: destino.carpeta, nombre: destino.nombre, bytes, recibidos: 0, caduca: unaSubida(id).caduca };
+  }
+
+  /**
+   * PUT /subidas/<id>/trozos?desde=N: añadir un trozo en su sitio. El cuerpo son bytes tal cual.
+   *
+   * Se puede reenviar un trozo que ya estaba (lo que hace un reintento cuando se pierde la respuesta): si los bytes
+   * coinciden, no pasa nada y no se alarga; si no coinciden, 409, porque no se puede saber cuál es el bueno. Si el
+   * trozo empieza más allá de lo recibido, 409 y se dice por dónde va.
+   */
+  function añadirTrozo({ params, url, crudo }) {
+    const cuerpo = crudo ?? Buffer.alloc(0);
+    const subida = unaSubida(params[0]);
+    if (!subida) throw noEsta("No existe esa subida.");
+    if (subida.cerrada !== null) throw conflicto("Esa subida ya está cerrada.");
+    if (cuerpo.length === 0) throw malPeticion("El trozo está vacío.");
+    const desde = parametroEntero(url, "desde", { defecto: subida.recibidos, minimo: 0 });
+    if (desde > subida.recibidos) {
+      throw conflicto(`Esta subida va por ${subida.recibidos} bytes: el trozo tiene que empezar ahí («desde=${subida.recibidos}»).`);
+    }
+    const parte = parteDe(subida.id);
+    if (!existsSync(parte)) throw noEsta("La parte a medias de esa subida ya no está: empieza otra.");
+
+    const recibidosNuevos = Math.max(subida.recibidos, desde + cuerpo.length);
+    if (recibidosNuevos > config.maxSubida) throw noSePuede(`Esa subida pasa del límite de ${Math.round(config.maxSubida / 1024 / 1024)} MB.`);
+
+    const fd = openSync(parte, "r+");
+    try {
+      // Lo que se solapa con lo ya recibido tiene que ser igual: si no, se está colando otro contenido a mitad.
+      const solapado = Math.min(subida.recibidos - desde, cuerpo.length);
+      if (solapado > 0) {
+        const previo = Buffer.alloc(solapado);
+        readSync(fd, previo, 0, solapado, desde);
+        if (!previo.equals(cuerpo.subarray(0, solapado))) {
+          throw conflicto(`Esos primeros ${solapado} bytes ya estaban recibidos y no son los mismos: no se puede seguir así.`);
+        }
+      }
+      if (recibidosNuevos > subida.recibidos) {
+        const desplazamiento = subida.recibidos - desde;
+        writeSync(fd, cuerpo, desplazamiento, cuerpo.length - desplazamiento, subida.recibidos);
+      }
+    } finally {
+      closeSync(fd);
+    }
+    indice.bd.prepare("UPDATE subidas SET recibidos = ? WHERE id = ?").run(recibidosNuevos, subida.id);
+    return { id: subida.id, recibidos: recibidosNuevos, bytes: subida.bytes, completo: subida.bytes !== null && recibidosNuevos >= subida.bytes };
+  }
+
+  /** POST /subidas/<id>/cerrar: ya está entera, se pone en su sitio y se le da su ID. */
+  function cerrarSubida({ params, sujeto }) {
+    const subida = unaSubida(params[0]);
+    if (!subida) throw noEsta("No existe esa subida.");
+    if (subida.cerrada !== null) throw conflicto("Esa subida ya está cerrada.");
+    if (subida.bytes !== null && subida.recibidos !== subida.bytes) {
+      throw conflicto(`Faltan bytes: la subida va por ${subida.recibidos} de ${subida.bytes}.`);
+    }
+    const destino = operaciones.prepararDestino(subida.carpeta, subida.nombre);
+    renameSync(parteDe(subida.id), destino.absoluta);
+    const fin = operaciones.terminarArchivo(destino);
+    indice.bd.prepare("UPDATE subidas SET cerrada = ?, archivo_id = ? WHERE id = ?").run(ahoraIso(), fin.id, subida.id);
+    indice.anotarEvento("archivo_subido", fin.id, { ruta: fin.relativa, tamano: subida.recibidos, sujeto });
+    return { id: fin.id, ruta: fin.relativa, tamano: subida.recibidos };
+  }
+
+  /** DELETE /subidas/<id>: dejarlo estar. */
+  function cancelarSubida({ params }) {
+    const subida = unaSubida(params[0]);
+    if (!subida) throw noEsta("No existe esa subida.");
+    rmSync(parteDe(subida.id), { force: true });
+    indice.bd.prepare("DELETE FROM subidas WHERE id = ?").run(subida.id);
+    return { id: subida.id, cancelada: true };
+  }
+
+  // --- compartir (enviar) ----------------------------------------------------------------------------------
+
+  /** POST /compartir: un enlace con caducidad y de un solo uso. */
+  function compartir({ cuerpo, sujeto }) {
+    // Un enlace de subida tiene que apuntar a una carpeta que exista: mejor decirlo ahora que cuando alguien suba.
+    if ((cuerpo.tipo ?? "descarga") === "subida") operaciones.carpetaExistente(cuerpo.carpeta ?? "");
+    return enlaces.crear({
+      archivoId: cuerpo.id ?? null,
+      ruta: cuerpo.ruta ?? null,
+      tipo: cuerpo.tipo ?? "descarga",
+      carpeta: cuerpo.carpeta ?? null,
+      nombre: cuerpo.nombre ?? null,
+      caducaSegundos: cuerpo.caduca ?? null,
+      usos: cuerpo.usos ?? 1,
+      sujeto,
+    });
+  }
+
+  /** GET /compartir: los enlaces que hay (sin el token, que solo se enseña al crearlos). */
+  function verEnlaces({ url, sujeto }) {
+    const limite = limiteDe(url);
+    const despues = descodificarCursor(url.searchParams.get("despues"));
+    const todos = url.searchParams.get("todos") === "1";
+    const lista = enlaces.listar({ limite, despues: despues?.r ?? null, sujeto: todos ? null : sujeto });
+    return {
+      total: lista.total,
+      elementos: lista.elementos,
+      siguiente: lista.siguiente === null ? null : codificarCursor({ r: lista.siguiente }),
+    };
+  }
+
+  /** DELETE /compartir/<id>: revocar. */
+  function revocarEnlace({ params }) {
+    return enlaces.revocar(params[0]);
+  }
+
+  // --- los eventos (§8) ------------------------------------------------------------------------------------
+
+  /**
+   * GET /eventos: los eventos en flujo (Server-Sent Events), con `Last-Event-ID` para no perder ninguno al reconectar.
+   * Cada evento es `{ tipo, id, fecha, datos }`; el `id:` de SSE es la secuencia, que sirve de `Last-Event-ID`.
+   */
+  function eventos({ req, res }) {
+    const ultimo = Number(req.headers["last-event-id"] ?? 0);
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-store",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.flushHeaders?.();
+
+    const enviar = (evento) => {
+      res.write(`id: ${evento.secuencia}\n`);
+      res.write(`data: ${JSON.stringify({ tipo: evento.tipo, id: evento.id, fecha: evento.fecha, datos: evento.datos })}\n\n`);
+    };
+
+    // Primero lo que se perdió mientras no estaba (o lo que hay desde donde se quedó), y luego lo que vaya llegando.
+    for (const evento of indice.eventosDesde(Number.isFinite(ultimo) && ultimo > 0 ? ultimo : 0)) enviar(evento);
+    indice.emisor.on("evento", enviar);
+    const latido = setInterval(() => {
+      if (!res.writableEnded) res.write(": latido\n\n");
+    }, 25000);
+    latido.unref?.();
+
+    const cerrar = () => {
+      clearInterval(latido);
+      indice.emisor.off("evento", enviar);
+    };
+    req.on("close", cerrar);
+    req.on("error", cerrar);
+    res.on("close", cerrar);
+    return undefined;
+  }
+
+  // --- las rutas -------------------------------------------------------------------------------------------
+
+  ruta("GET", /^\/$/, "leer", () => ({
+    app: "archivos",
+    version,
+    contrato: "v0.1",
+    ...indice.estadisticas(),
+  }));
+
+  ruta("GET", /^\/archivos\/?$/, "leer", listar);
+  ruta("GET", /^\/buscar$/, "leer", buscar);
+  ruta("GET", /^\/leer$/, "leer", leer);
+  ruta("GET", /^\/descargar$/, "leer", descargar);
+  ruta("GET", /^\/id$/, "leer", idDeRuta);
+  ruta("GET", /^\/ruta$/, "leer", rutaDeId);
+  ruta("GET", /^\/resolver\/([^/]+)$/, "leer", resolver);
+  ruta("GET", /^\/usos\/([^/]+)$/, "leer", usos);
+  ruta("GET", /^\/eventos$/, "leer", eventos);
+
+  ruta("POST", /^\/carpetas$/, "gestionar", crearCarpeta);
+  ruta("POST", /^\/mover$/, "gestionar", mover);
+  ruta("POST", /^\/copiar$/, "gestionar", copiar);
+  ruta("POST", /^\/papelera$/, "gestionar", tirar);
+  ruta("GET", /^\/papelera$/, "leer", verPapelera);
+  ruta("POST", /^\/recuperar$/, "gestionar", recuperar);
+
+  ruta("POST", /^\/subir$/, "gestionar", terminarSubida, { flujo: true, maximo: () => config.maxSubida });
+  ruta("POST", /^\/subidas$/, "gestionar", prepararSubida);
+  ruta("PUT", /^\/subidas\/([^/]+)\/trozos$/, "gestionar", añadirTrozo, { maximo: () => config.maxTrozo });
+  ruta("POST", /^\/subidas\/([^/]+)\/cerrar$/, "gestionar", cerrarSubida);
+  ruta("DELETE", /^\/subidas\/([^/]+)$/, "gestionar", cancelarSubida);
+
+  ruta("POST", /^\/compartir$/, "enviar", compartir);
+  ruta("GET", /^\/compartir$/, "enviar", verEnlaces);
+  ruta("DELETE", /^\/compartir\/([^/]+)$/, "enviar", revocarEnlace);
+
+  /**
+   * Atiende una petición ya autenticada. Devuelve true si ha encontrado la ruta; lo que hay que responder queda en
+   * `ctx.respuestaJson` (el servidor es quien contesta, para poder guardar la respuesta de la Idempotency-Key).
+   */
+  async function atender(ctx) {
+    for (const definicion of rutas) {
+      if (definicion.metodo !== ctx.metodo) continue;
+      const encontrado = definicion.patron.exec(ctx.ruta);
+      if (!encontrado) continue;
+      if (definicion.permiso) exigirPermiso(ctx.permisos, definicion.permiso);
+      ctx.params = encontrado.slice(1);
+      const respuesta = await definicion.hacer(ctx);
+      if (respuesta !== undefined) ctx.respuestaJson = respuesta;
+      return true;
+    }
+    return false;
+  }
+
+  /** Los datos de una ruta para la firma y el despacho (lo usa el servidor para saber si es una subida en flujo). */
+  const opcionesDe = (metodo, rutaTexto) => rutas.find((r) => r.metodo === metodo && r.patron.test(rutaTexto)) ?? null;
+
+  return { atender, opcionesDe };
+}

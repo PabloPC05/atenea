@@ -1,0 +1,117 @@
+// La firma de la puerta y los permisos (§4.4), sin HTTP de por medio: el mensaje firmado, el desfase y la jerarquía.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createHash, createHmac } from "node:crypto";
+import { ALCANCE, comprobarFirma, exigirPermiso, firmar, permisosDe, sha256Hex } from "../src/puerta.mjs";
+import { firmar as firmarDeApoyo } from "./apoyo.mjs";
+
+const CLAVE = "clave-de-prueba";
+const HORA = 1_800_000_000_000;
+
+/** Las cabeceras de la puerta, con la firma que se le pase. */
+const cabeceras = (firma, { sujeto = "agente:uno", permisos = "leer", hora = HORA } = {}) => ({
+  "x-atenea-sujeto": sujeto,
+  "x-atenea-permisos": permisos,
+  "x-atenea-hora": String(hora),
+  "x-atenea-firma": firma,
+});
+
+test("la firma es el HMAC-SHA256 de la cadena del contrato, en hex", () => {
+  const cuerpo = Buffer.from('{"a":1}', "utf8");
+  const sha = createHash("sha256").update(cuerpo).digest("hex");
+  const esperado = createHmac("sha256", CLAVE).update(["POST", "/mover", "agente:uno", "leer,enviar", String(HORA), sha].join("\n")).digest("hex");
+
+  assert.equal(firmar({ clave: CLAVE, metodo: "POST", ruta: "/mover", sujeto: "agente:uno", permisos: "leer,enviar", hora: HORA, sha256Cuerpo: sha }), esperado);
+  assert.equal(sha256Hex(cuerpo), sha);
+  assert.equal(sha256Hex(Buffer.alloc(0)), createHash("sha256").update("").digest("hex"), "un cuerpo vacío también se firma");
+  // Y la de apoyo de las pruebas firma lo mismo (si no, las pruebas de la API no probarían nada).
+  assert.equal(firmarDeApoyo({ clave: CLAVE, metodo: "POST", ruta: "/mover", sujeto: "agente:uno", permisos: "leer,enviar", hora: HORA, cuerpo }), esperado);
+});
+
+test("el método va en mayúsculas y la ruta lleva la consulta tal cual", () => {
+  const sha = sha256Hex(Buffer.alloc(0));
+  const conConsulta = firmar({ clave: CLAVE, metodo: "GET", ruta: "/buscar?q=tasa&limite=2", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+  const sinConsulta = firmar({ clave: CLAVE, metodo: "GET", ruta: "/buscar", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+  assert.notEqual(conConsulta, sinConsulta, "la consulta forma parte de lo firmado");
+
+  const minusculas = firmar({ clave: CLAVE, metodo: "post", ruta: "/mover", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+  const mayusculas = firmar({ clave: CLAVE, metodo: "POST", ruta: "/mover", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+  assert.equal(minusculas, mayusculas);
+});
+
+test("una firma buena vale, y con las dos formas de la ruta", () => {
+  const sha = sha256Hex(Buffer.alloc(0));
+  const buena = firmar({ clave: CLAVE, metodo: "GET", ruta: "/buscar", sujeto: "agente:uno", permisos: "leer,enviar", hora: HORA, sha256Cuerpo: sha });
+
+  const peticion = comprobarFirma({
+    clave: CLAVE,
+    cabeceras: cabeceras(buena, { permisos: "leer,enviar" }),
+    metodo: "GET",
+    rutas: ["/api/v1/archivos/buscar", "/buscar"],
+    sha256Cuerpo: sha,
+    ahora: HORA,
+  });
+  assert.equal(peticion.sujeto, "agente:uno");
+  assert.ok(peticion.permisos.has("enviar"));
+  assert.ok(peticion.permisos.has("leer"), "enviar incluye leer");
+
+  // Firmada con la forma con prefijo: también vale, porque la puerta puede firmar la que ella ve.
+  const conPrefijo = firmar({ clave: CLAVE, metodo: "GET", ruta: "/api/v1/archivos/buscar", sujeto: "agente:uno", permisos: "leer,enviar", hora: HORA, sha256Cuerpo: sha });
+  assert.doesNotThrow(() =>
+    comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(conPrefijo, { permisos: "leer,enviar" }), metodo: "GET", rutas: ["/api/v1/archivos/buscar", "/buscar"], sha256Cuerpo: sha, ahora: HORA }),
+  );
+});
+
+test("se rechaza lo que no está firmado, lo que viene de otra clave y lo que es viejo", () => {
+  const sha = sha256Hex(Buffer.alloc(0));
+  const buena = firmar({ clave: CLAVE, metodo: "GET", ruta: "/archivos", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+
+  const casos = [
+    ["sin firma", {}, /falta la firma/i],
+    ["otra clave", cabeceras(firmar({ clave: "otra", metodo: "GET", ruta: "/archivos", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha })), /no cuadra/i],
+    ["otra ruta", cabeceras(firmar({ clave: CLAVE, metodo: "GET", ruta: "/otra", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha })), /no cuadra/i],
+    ["otro sujeto", cabeceras(firmar({ clave: CLAVE, metodo: "GET", ruta: "/archivos", sujeto: "agente:dos", permisos: "leer", hora: HORA, sha256Cuerpo: sha })), /no cuadra/i],
+    ["otros permisos", cabeceras(firmar({ clave: CLAVE, metodo: "GET", ruta: "/archivos", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha }), { permisos: "gestionar" }), /no cuadra/i],
+    ["otro cuerpo", cabeceras(firmar({ clave: CLAVE, metodo: "GET", ruta: "/archivos", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha256Hex(Buffer.from("otra cosa")) })), /no cuadra/i],
+  ];
+  for (const [que, cabecerasDelCaso, motivo] of casos) {
+    assert.throws(
+      () => comprobarFirma({ clave: CLAVE, cabeceras: cabecerasDelCaso, metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA }),
+      (error) => error.estado === 401 && motivo.test(error.message),
+      que,
+    );
+  }
+
+  // El reloj: 30 s vale, 31 no; y tampoco vale una firma del futuro.
+  assert.doesNotThrow(() => comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(buena), metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA + 30_000 }));
+  assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(buena), metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA + 31_000 }), /mira el reloj/);
+  assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(buena), metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA - 31_000 }), /mira el reloj/);
+});
+
+test("un sujeto o una hora con otra forma se rechazan con 401", () => {
+  const sha = sha256Hex(Buffer.alloc(0));
+  const buena = firmar({ clave: CLAVE, metodo: "GET", ruta: "/archivos", sujeto: "agente:uno", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+  const sujetoRaro = { ...cabeceras(buena), "x-atenea-sujeto": "yo" };
+  assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: sujetoRaro, metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA }), /forma del contrato/);
+
+  const horaRara = { ...cabeceras(buena), "x-atenea-hora": "ayer" };
+  assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: horaRara, metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA }), /milisegundos/);
+
+  assert.throws(() => comprobarFirma({ clave: null, cabeceras: cabeceras(buena), metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA }), /clave de la puerta/);
+});
+
+test("los permisos: gestionar incluye los otros dos, enviar incluye leer, y lo inventado no da nada", () => {
+  assert.deepEqual([...permisosDe("leer")].sort(), ["leer"]);
+  assert.deepEqual([...permisosDe("enviar")].sort(), ["enviar", "leer"]);
+  assert.deepEqual([...permisosDe("gestionar")].sort(), ["enviar", "gestionar", "leer"]);
+  assert.deepEqual([...permisosDe(" LEER , Enviar ")].sort(), ["enviar", "leer"]);
+  assert.deepEqual([...permisosDe("dios")], [], "un permiso que no existe no da nada");
+  assert.deepEqual([...permisosDe("")], []);
+  assert.deepEqual([...permisosDe(undefined)], []);
+  assert.deepEqual(Object.keys(ALCANCE), ["leer", "enviar", "gestionar"]);
+
+  assert.doesNotThrow(() => exigirPermiso(new Set(["gestionar", "enviar", "leer"]), "gestionar"));
+  assert.throws(() => exigirPermiso(new Set(["leer"]), "gestionar"), (error) => error.estado === 403 && error.codigo === "sin_permiso");
+  assert.throws(() => exigirPermiso(permisosDe("enviar"), "gestionar"), /gestionar/);
+});
