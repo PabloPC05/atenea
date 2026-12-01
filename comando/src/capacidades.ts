@@ -8,7 +8,7 @@
 // (§6) y buscar (§7). Lo que el contrato no fija (listados, escrituras, `agentes/yo`) está inventado aquí y se explica en
 // el README para que las apps lo implementen igual.
 
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, readSync, statSync } from "node:fs";
 import { basename } from "node:path";
 import type { Cliente, Peticion } from "./cliente.ts";
 import { CODIGOS, Fallo } from "./errores.ts";
@@ -151,13 +151,63 @@ function leerEntradaEstandar(): string {
 	}
 }
 
-/** La entrada estándar en crudo: un binario se sube tal cual (leerlo como texto rompería cualquier byte que no sea UTF-8). */
-function leerEntradaEstandarBinaria(): Buffer {
-	try {
-		return readFileSync(0);
-	} catch {
-		return Buffer.alloc(0);
+/** Tope de lo que se sube en una petición: el cuerpo va en base64 y se monta entero en memoria antes de mandarlo. */
+export const MAXIMO_SUBIDA = 32 * 1024 * 1024;
+
+/** El trozo con el que se lee la entrada estándar: así una de 2 GiB se corta sin meterla en memoria. */
+const TROZO_DE_LECTURA = 64 * 1024;
+
+/** El fallo de una subida que pasa del tope, el mismo para el archivo y para la entrada estándar. */
+function demasiadoGrande(nombre: string): Fallo {
+	return new Fallo(
+		`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando sube el archivo en una sola petición y no lo mando (la app puede tener un tope menor)`,
+		CODIGOS.uso
+	);
+}
+
+/**
+ * La entrada estándar en crudo, por trozos: un binario se sube tal cual (leerlo como texto rompería cualquier byte que no
+ * sea UTF-8) y se deja de leer en cuanto pasa del tope, sin esperar a que se cierre la entrada.
+ */
+function leerEntradaEstandarBinaria(nombre: string): Buffer {
+	const trozos: Buffer[] = [];
+	const trozo = Buffer.allocUnsafe(TROZO_DE_LECTURA);
+	let total = 0;
+	for (;;) {
+		let leidos: number;
+		try {
+			leidos = readSync(0, trozo, 0, trozo.byteLength, null);
+		} catch (error) {
+			const codigo = (error as NodeJS.ErrnoException).code;
+			// macOS dice `EOF` al final; una terminal sin datos todavía dice `EAGAIN` y hay que darle un momento.
+			if (codigo === "EOF") break;
+			if (codigo === "EAGAIN") {
+				Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+				continue;
+			}
+			return Buffer.alloc(0);
+		}
+		if (leidos === 0) break;
+		total += leidos;
+		if (total > MAXIMO_SUBIDA) throw demasiadoGrande(nombre);
+		trozos.push(Buffer.from(trozo.subarray(0, leidos)));
 	}
+	return Buffer.concat(trozos);
+}
+
+/** Un archivo, sin traerlo a memoria cuando su tamaño ya dice que pasa del tope. */
+function leerArchivoConTope(ruta: string, nombre: string): Buffer {
+	let tamano: number;
+	try {
+		tamano = statSync(ruta).size;
+	} catch (error) {
+		throw new Fallo(`no pude leer ${ruta} (${(error as NodeJS.ErrnoException).code ?? "error"})`, CODIGOS.uso);
+	}
+	if (tamano > MAXIMO_SUBIDA) throw demasiadoGrande(nombre);
+	const contenido = readFileSync(ruta);
+	// Pudo crecer entre el `stat` y la lectura: se mira otra vez y no se manda nada.
+	if (contenido.byteLength > MAXIMO_SUBIDA) throw demasiadoGrande(nombre);
+	return contenido;
 }
 
 /** El parámetro de texto que llevan casi todas las escrituras. */
@@ -171,9 +221,6 @@ const LIMITE: Parametro = {
 	descripcion: "cuántos como mucho (por defecto 50, máximo 200)"
 };
 const DESPUES: Parametro = { nombre: "despues", tipo: "texto", descripcion: "cursor opaco para seguir por donde iba" };
-
-/** Tope de lo que se sube en una petición: el cuerpo va en base64 y se monta entero en memoria antes de mandarlo. */
-export const MAXIMO_SUBIDA = 32 * 1024 * 1024;
 
 // --- la tabla ---------------------------------------------------------------------------------
 
@@ -686,13 +733,7 @@ registrar({
 					}
 					return { carpeta: texto(entrada.op, "a"), nombre, contenido: `<${tamano}>` };
 				}
-				const contenido = cual === "-" ? leerEntradaEstandarBinaria() : readFileSync(cual);
-				if (contenido.byteLength > MAXIMO_SUBIDA) {
-					throw new Fallo(
-						`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando sube el archivo en una sola petición y no lo mando (la app puede tener un tope menor)`,
-						CODIGOS.uso
-					);
-				}
+				const contenido = cual === "-" ? leerEntradaEstandarBinaria(nombre) : leerArchivoConTope(cual, nombre);
 				return { carpeta: texto(entrada.op, "a"), nombre, contenido_base64: contenido.toString("base64") };
 			}
 		}

@@ -37,6 +37,59 @@ export function correr(args: string[], entorno: Record<string, string> = {}, ent
 	});
 }
 
+/**
+ * Lanza `atenea` con `mib` MiB por la entrada estándar **sin cerrarla**: sirve para ver si el comando corta en cuanto pasa
+ * de su tope o se queda esperando al final, que es lo que hace leyéndola entera.
+ * `colgado` es `true` si hubo que matarlo al agotarse `esperaMs`.
+ */
+export function correrConEntradaAbierta(
+	args: string[],
+	entorno: Record<string, string> = {},
+	mib = 40,
+	esperaMs = 8000
+): Promise<Corrida & { colgado: boolean }> {
+	return new Promise((resolver, rechazar) => {
+		const hijo = spawn(process.execPath, [RUTA_BIN, ...args], {
+			cwd: RAIZ,
+			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: entorno.HOME ?? "/tmp", ...entorno },
+			stdio: ["pipe", "pipe", "pipe"]
+		});
+		const salida: Buffer[] = [];
+		const error: Buffer[] = [];
+		const trozo = Buffer.alloc(1024 * 1024, 0x61);
+		let escritos = 0;
+		let colgado = false;
+		hijo.stdout.on("data", (dato: Buffer) => salida.push(dato));
+		hijo.stderr.on("data", (dato: Buffer) => error.push(dato));
+		hijo.on("error", rechazar);
+		// Si el comando corta y sale, lo que quedaba por escribir da EPIPE: es justo lo que se busca.
+		hijo.stdin.on("error", () => {});
+		const plazo = setTimeout(() => {
+			colgado = true;
+			hijo.kill("SIGKILL");
+		}, esperaMs);
+		const meter = () => {
+			while (escritos < mib) {
+				escritos += 1;
+				if (!hijo.stdin.write(trozo)) {
+					hijo.stdin.once("drain", meter);
+					return;
+				}
+			}
+		};
+		meter();
+		hijo.on("close", (codigo) => {
+			clearTimeout(plazo);
+			resolver({
+				codigo: codigo ?? -1,
+				salida: Buffer.concat(salida).toString("utf8"),
+				error: Buffer.concat(error).toString("utf8"),
+				colgado
+			});
+		});
+	});
+}
+
 /** Una carpeta temporal con su `XDG_CONFIG_HOME`, que se borra al acabar. */
 export async function carpetaTemporal(): Promise<{ raiz: string; config: string; limpiar: () => Promise<void> }> {
 	const raiz = await mkdtemp(join(tmpdir(), "atenea-comando-"));

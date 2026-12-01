@@ -91,7 +91,9 @@ atenea memoria escribir temas/cafe.md --texto - --json < nota.md
 - **Una respuesta de más de 32 MiB se corta** con un mensaje y el código 1: una puerta comprometida o un error de una app no
   se comen la memoria del agente.
 - **Una subida de más de 32 MiB no se manda** (código 2): el archivo va entero en una petición, en `contenido_base64`. Si la
-  app tiene un tope menor, lo dirá con un 413.
+  app tiene un tope menor, lo dirá con un 413. El tamaño se mira **antes de leer**: un archivo que ya se sabe que no cabe no
+  se trae a memoria, y por la entrada estándar se lee por trozos y se corta en cuanto pasa del tope (sin esperar a que se
+  cierre).
 - Lo que se sube por la **entrada estándar** (`archivos subir -`) viaja byte a byte, sin pasar por texto: un PNG, un zip o un
   PDF llegan igual que por archivo.
 
