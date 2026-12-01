@@ -43,7 +43,7 @@ public struct ClienteAtenea: Sendable {
         return try decodificar(Salud.self, de: respuesta)
     }
 
-    /// `GET /api/v1/buscar`: la búsqueda de todas las apps, tal y como la junta la puerta (§7).
+    /// La búsqueda de la puerta con su cursor (§7): se le devuelve tal cual en `despues`.
     public func buscar(
         _ consulta: String,
         limite: Int = 50,
@@ -381,7 +381,9 @@ public enum FlujoEventos {
         guard !texto.isEmpty else { return nil }
         if let sobre = try? Holgura.decodificador.decode(Evento.self, from: Data(texto.utf8)) {
             var evento = sobre
-            if evento.id.isEmpty, let identificador { evento.id = identificador }
+            // El `id:` del flujo es el del contrato y manda: la puerta compone `<app>:<id>` y quien escucha tiene que devolverlo
+            // tal cual en `Last-Event-ID` (§8). El `id` que venga dentro del `data` es el de la app, y no sirve para eso.
+            if let identificador, !identificador.isEmpty { evento.id = identificador }
             if evento.tipo.isEmpty { evento.tipo = tipo ?? "" }
             return evento
         }

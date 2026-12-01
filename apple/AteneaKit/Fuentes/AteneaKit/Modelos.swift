@@ -155,8 +155,8 @@ public enum Sujeto: Hashable, Sendable, Codable {
 
 /// Un resultado de búsqueda (§7), como lo devuelve cada app y la puerta.
 ///
-/// La puerta junta los de todas las apps y añade `app` a cada uno; si alguna no pudo aportar lo suyo, lo dice en `parciales`. Las
-/// dos cosas son opcionales: la búsqueda de una sola app no las manda.
+/// La puerta junta los de todas las apps y añade `app` a cada uno; las que no contestaron a tiempo van en `caidas`. Las dos cosas
+/// son opcionales: la búsqueda de una sola app no las manda.
 public struct ResultadoBusqueda: Hashable, Sendable, Codable {
     public struct Elemento: Hashable, Sendable, Codable, Identifiable {
         public var id: String
@@ -206,6 +206,9 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
     }
 
     /// Una app que no pudo aportar todo lo suyo a la búsqueda de la puerta.
+    ///
+    /// Es la forma que dio la puerta antes de la v0.4, cuando contaba el motivo y el detalle; la v0.4 solo pide el nombre de la app
+    /// en `caidas`. Se sigue leyendo para no romper con una puerta de antes, y sus nombres se suman a `caidas`.
     public struct Parcial: Hashable, Sendable, Codable {
         public var app: String
         public var motivo: String
@@ -220,15 +223,25 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
 
     public var total: Int
     public var resultados: [Elemento]
-    /// El cursor de la página siguiente, si la app la da (§5).
+    /// El cursor de la página siguiente, si hay más (§5). Es **siempre una cadena**: si la puerta junta varias apps, las suyas
+    /// viajan dentro de una sola cadena opaca, que se devuelve tal cual en `despues`.
     public var siguiente: String?
-    /// Las apps que no contestaron o contestaron mal; solo lo pone la puerta.
+    /// Las apps que no contestaron a tiempo o contestaron mal; solo lo pone la puerta (§7).
+    public var caidas: [String]
+    /// El detalle de esas apps tal y como lo daba la puerta antes de la v0.4 (ver `Parcial`).
     public var parciales: [Parcial]
 
-    public init(total: Int, resultados: [Elemento], siguiente: String? = nil, parciales: [Parcial] = []) {
+    public init(
+        total: Int,
+        resultados: [Elemento],
+        siguiente: String? = nil,
+        caidas: [String] = [],
+        parciales: [Parcial] = []
+    ) {
         self.total = total
         self.resultados = resultados
         self.siguiente = siguiente
+        self.caidas = caidas
         self.parciales = parciales
     }
 
@@ -236,16 +249,38 @@ public struct ResultadoBusqueda: Hashable, Sendable, Codable {
         let contenedor = try decoder.container(keyedBy: CodingKeys.self)
         resultados = try contenedor.decodeIfPresent([Elemento].self, forKey: .resultados) ?? []
         total = try contenedor.decodeIfPresent(Int.self, forKey: .total) ?? resultados.count
-        siguiente = try contenedor.decodeIfPresent(String.self, forKey: .siguiente)
+        siguiente = Self.cursor(de: contenedor)
         parciales = try contenedor.decodeIfPresent([Parcial].self, forKey: .parciales) ?? []
+        // §7: los nombres a secas. Si la puerta de antes solo mandaba el detalle, de ahí salen los mismos nombres.
+        caidas = try contenedor.decodeIfPresent([String].self, forKey: .caidas) ?? parciales.map(\.app)
+    }
+
+    /// El cursor, con las dos formas que se han visto: la cadena del contrato y el objeto por app de la puerta de antes.
+    ///
+    /// Cuando llega un objeto (`{ "correo": "cursor" }`), se guarda como una sola cadena opaca (§5), ordenada, para poder
+    /// devolverla tal cual en `despues` en vez de romper la búsqueda entera.
+    private static func cursor(de contenedor: KeyedDecodingContainer<CodingKeys>) -> String? {
+        if let texto = try? contenedor.decodeIfPresent(String.self, forKey: .siguiente) {
+            return texto.isEmpty ? nil : texto
+        }
+        guard let porApp = try? contenedor.decodeIfPresent([String: String].self, forKey: .siguiente),
+              !porApp.isEmpty
+        else { return nil }
+        let codificador = JSONEncoder()
+        codificador.outputFormatting = [.sortedKeys]
+        guard let datos = try? codificador.encode(porApp) else { return nil }
+        return String(data: datos, encoding: .utf8)
     }
 
     enum CodingKeys: String, CodingKey {
-        case total, resultados, siguiente, parciales
+        case total, resultados, siguiente, caidas, parciales
     }
 }
 
 /// Un evento de `GET /api/v1/eventos` (§8).
+///
+/// `id` es el del contrato: el de la app cuando se escucha a la app, y el que compone la puerta (`<app>:<id>`, `correo:12`) cuando
+/// se escucha a la puerta. Es el que vuelve en `Last-Event-ID`, tal cual se recibió.
 public struct Evento: Hashable, Sendable, Codable, Identifiable {
     public var id: String
     public var tipo: String

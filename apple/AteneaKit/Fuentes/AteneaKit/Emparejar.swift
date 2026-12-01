@@ -3,13 +3,17 @@
 
 import Foundation
 
-/// El código que da la puerta: 8 caracteres, en el alfabeto de siempre y en mayúscula para leerlo en voz alta.
+/// El código que da la puerta (§4.2): ocho caracteres del alfabeto de Crockford, en mayúscula para leerlo en voz alta.
+///
+/// Se lee como dice el contrato: da igual mayúsculas o minúsculas, `I` y `L` valen por `1`, `O` por `0`, y los espacios y los
+/// guiones se ignoran. El alfabeto es de 32 símbolos (`Base32.alfabetoParaDictar`), sin `I`, `L`, `O` ni `U`: un código con `U`
+/// no es un código del contrato y no se acepta.
 public struct CodigoEmparejamiento: Hashable, Sendable, CustomStringConvertible {
     public let valor: String
 
     public init?(_ texto: String) {
         let limpio = Base32.normalizar(texto).uppercased()
-        guard limpio.count == 8, Base32.esValido(limpio.lowercased()) else { return nil }
+        guard limpio.count == 8, limpio.allSatisfy(Base32.alfabetoParaDictar.contains) else { return nil }
         valor = limpio
     }
 
@@ -27,11 +31,12 @@ public struct CodigoEmparejamiento: Hashable, Sendable, CustomStringConvertible 
     }
 }
 
-/// Lo que trae el QR de la puerta.
+/// Lo que trae el QR de la puerta: **el código y nada más** (§4.2).
 ///
-/// La puerta manda `atenea://emparejar?codigo=ABCD2345&servidor=https://ejemplo.com` (§4.2): el código de ocho caracteres y la
-/// dirección de la instalación. Se acepta además el código a secas (cuando se dicta) y una URL `https://…/emparejar?codigo=…`, que
-/// es la misma información escrita a mano. El servidor del QR manda sobre el que se haya escrito en la pantalla.
+/// La app ya sabe a qué puerta habla, así que el QR no lleva dirección: es el código de ocho caracteres, con o sin el guion. Se
+/// acepta además lo que daba la puerta antes de la v0.4 (`atenea://emparejar?codigo=ABCD2345&servidor=…` y
+/// `https://…/emparejar?codigo=…`), para que un QR viejo o escrito a mano siga valiendo; si trae servidor, manda el suyo sobre el
+/// que se haya escrito en la pantalla.
 public struct Invitacion: Hashable, Sendable {
     public var codigo: CodigoEmparejamiento
     public var servidor: URL?
@@ -124,7 +129,7 @@ public enum SeguridadDeLaDireccion {
 ///
 /// La clave no sale en `print`, ni en `String(describing:)`, ni en un `dump`: se tapa. Lo único que la enseña es `clave`, que hay
 /// que pedir a propósito.
-public struct CredencialDispositivo: Hashable, Sendable, Codable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct CredencialDispositivo: Hashable, Sendable, Codable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public var dispositivoID: String
     /// La clave de 32 bytes en base64url; la puerta guarda solo su sha256.
     public var clave: String
@@ -155,6 +160,23 @@ public struct CredencialDispositivo: Hashable, Sendable, Codable, CustomStringCo
     }
 
     public var debugDescription: String { description }
+
+    /// Lo que enseña `dump`. Sin esto, `dump` va al reflejo del `struct` y saca la clave tal cual: no pasa por
+    /// `debugDescription`.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "dispositivoID": dispositivoID,
+                "clave": "…",
+                "servidor": servidor,
+                "nombre": nombre,
+                "permisos": permisos,
+                "emparejado": emparejado
+            ],
+            displayStyle: .struct
+        )
+    }
 
     /// La configuración para hablar con la puerta con esta credencial.
     public var configuracion: ConfiguracionAtenea {

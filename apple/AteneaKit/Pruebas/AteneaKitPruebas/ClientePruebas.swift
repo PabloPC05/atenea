@@ -241,14 +241,14 @@ struct PruebasCliente {
         #expect(Date().timeIntervalSince(principio) < 1.0)
     }
 
-    @Test("La búsqueda de la puerta trae la app de cada resultado y las que fallaron")
+    @Test("La búsqueda de la puerta trae la app de cada resultado y las que se cayeron")
     func busquedaDeLaPuerta() async throws {
         let falso = TransporteFalso { _ in
             Respuesta(estado: 200, cuerpo: Data(#"""
             {"total":2,"resultados":[
               {"id":"c_3hq8z0v2k1ma","tipo":"correo","titulo":"Uno","resumen":"","fecha":"2026-12-01T10:00:00Z","ruta_web":"/correo/1","app":"correo"},
               {"id":"f_7k2m9xqa","tipo":"documento","titulo":"Dos","resumen":"","fecha":"2026-12-02T10:00:00Z","ruta_web":"/archivos/2","app":"archivos"}
-            ],"parciales":[{"app":"memoria","motivo":"caida","detalle":"contesta 502"}]}
+            ],"caidas":["memoria"],"siguiente":"correo:2026-12-01:2"}
             """#.utf8))
         }
         let resultado = try await ClienteAtenea(
@@ -257,6 +257,44 @@ struct PruebasCliente {
         ).buscar("x")
         #expect(resultado.total == 2)
         #expect(resultado.resultados.map(\.app) == ["correo", "archivos"])
-        #expect(resultado.parciales.first?.app == "memoria")
+        #expect(resultado.caidas == ["memoria"])
+        // §5: el cursor es una cadena y se devuelve tal cual en la página siguiente.
+        #expect(resultado.siguiente == "correo:2026-12-01:2")
+    }
+
+    @Test("La puerta de antes solo decía el detalle de las que se cayeron: se leen igual")
+    func busquedaConParciales() async throws {
+        let falso = TransporteFalso { _ in
+            Respuesta(estado: 200, cuerpo: Data(#"""
+            {"total":0,"resultados":[],"parciales":[{"app":"memoria","motivo":"caida","detalle":"contesta 502"}]}
+            """#.utf8))
+        }
+        let resultado = try await ClienteAtenea(
+            configuracion: ConfiguracionAtenea(servidor: URL(string: "https://ejemplo.com")!, clave: "k"),
+            transporte: falso
+        ).buscar("x")
+        #expect(resultado.caidas == ["memoria"])
+        #expect(resultado.parciales.first?.detalle == "contesta 502")
+    }
+
+    @Test("El cursor de la búsqueda juntada siempre es una cadena, también si la puerta lo da por app")
+    func elCursorSiempreEsUnaCadena() async throws {
+        // La puerta de antes de la v0.4 devolvía `siguiente` como objeto, uno por app: la búsqueda entera fallaba con
+        // `typeMismatch`. Ahora se lee y se guarda como una sola cadena opaca (§5).
+        let falso = TransporteFalso { _ in
+            Respuesta(estado: 200, cuerpo: Data(#"""
+            {"total":1,"resultados":[
+              {"id":"c_3hq8z0v2k1ma","tipo":"correo","titulo":"Uno","app":"correo"}
+            ],"siguiente":{"correo":"2026-12-01:2","archivos":"f_7k2m9xqa"}}
+            """#.utf8))
+        }
+        let resultado = try await ClienteAtenea(
+            configuracion: ConfiguracionAtenea(servidor: URL(string: "https://ejemplo.com")!, clave: "k"),
+            transporte: falso
+        ).buscar("x")
+        let cursor = try #require(resultado.siguiente)
+        // Una sola cadena, con los dos cursores dentro y sin depender del orden en que llegaron.
+        #expect(cursor == #"{"archivos":"f_7k2m9xqa","correo":"2026-12-01:2"}"#)
+        #expect(resultado.resultados.first?.app == "correo")
     }
 }

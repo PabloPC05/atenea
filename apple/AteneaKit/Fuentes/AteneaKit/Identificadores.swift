@@ -6,12 +6,19 @@ import Foundation
 /// Base32 de Crockford en minúscula: el alfabeto de los IDs de Atenea.
 ///
 /// No lleva `i`, `l`, `o` ni `u`, para que nadie confunda una letra con un número al leerlos o dictarlos. Los IDs del contrato
-/// (`f_7k2m9xqa`, `c_3hq8z0v2k1ma`) encajan en él, y los códigos de emparejamiento usan el mismo alfabeto en mayúscula.
+/// (`f_7k2m9xqa`, `c_3hq8z0v2k1ma`) encajan en él, y los códigos de emparejamiento usan el mismo alfabeto en mayúscula (§4.2).
 public enum Base32 {
     /// El alfabeto, en minúscula.
     public static let alfabeto = Array("0123456789abcdefghjkmnpqrstvwxyz")
 
-    /// Lo que la gente escribe cuando se equivoca: `O` por `0`, `I` o `L` por `1`, y separadores de más.
+    /// El alfabeto del código de emparejamiento (§4.2), en mayúscula porque es como se dicta y se lee.
+    ///
+    /// Son los mismos 32 símbolos que el de los IDs: sin `I`, `L`, `O` ni `U`. La puerta reparte el código sacando un byte por
+    /// carácter y `& 31`, que con 32 símbolos no tiene sesgo; con un alfabeto de 31, uno de cada cuatro códigos llevaba una letra
+    /// que no está aquí.
+    public static let alfabetoParaDictar = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+
+    /// Lo que la gente escribe cuando se equivoca: `O` por `0`, `I` o `L` por `1`, y separadores de más (§4.2).
     public static func normalizar(_ texto: String) -> String {
         var salida = ""
         for caracter in texto.lowercased() {

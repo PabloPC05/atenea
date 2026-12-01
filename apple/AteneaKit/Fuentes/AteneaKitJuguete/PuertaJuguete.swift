@@ -181,15 +181,21 @@ public final class PuertaJuguete: @unchecked Sendable {
     }
 
     private func flujoDeEventos(_ solicitud: ServidorJuguete.Solicitud) -> ServidorJuguete.Respuesta {
-        let desde = Int(solicitud.cabecera("Last-Event-ID") ?? "") ?? 0
+        // §8: la puerta compone el id de cada evento como `<app>:<id>` y reparte a cada app el suyo; quien escucha le devuelve
+        // ese mismo texto en `Last-Event-ID`.
+        let ultimo = solicitud.cabecera("Last-Event-ID") ?? ""
+        let desde = Int(ultimo.split(separator: ":").last ?? "") ?? 0
         var cuerpo = ""
         for evento in eventos where evento.id > desde {
-            cuerpo += "id: \(evento.id)\n"
+            cuerpo += "id: \(Self.app):\(evento.id)\n"
             cuerpo += "event: \(evento.tipo)\n"
             cuerpo += "data: {\"tipo\":\"\(evento.tipo)\",\"id\":\"\(evento.id)\",\"fecha\":\"2026-12-01T14:0\(evento.id):00Z\",\"datos\":\(evento.datos)}\n\n"
         }
         return .eventos(cuerpo)
     }
+
+    /// El prefijo de la app en los eventos de la puerta (§8).
+    public static let app = "correo"
 }
 
 /// Una caja para que el cierre del servidor encuentre la puerta cuando ya está montada.

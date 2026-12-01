@@ -62,8 +62,9 @@ try await sincronizador.bajar(coleccion: "mensajes") { cursor in
 
 - **El alfabeto de los IDs es base32 de Crockford en minúscula** (`0123456789abcdefghjkmnpqrstvwxyz`): los IDs del contrato
   (`f_7k2m9xqa`, `c_3hq8z0v2k1ma`) encajan, y de paso nadie confunde una `O` con un cero ni una `l` con un uno. Al leer, `O` se
-  convierte en `0` y `I`/`L` en `1`; los separadores (espacios, guiones) se quitan. Los códigos de emparejamiento usan el mismo
-  alfabeto, en mayúscula, porque los dicta una persona.
+  convierte en `0` y `I`/`L` en `1`; los separadores (espacios, guiones) se quitan. **El código de emparejamiento usa el mismo
+  alfabeto, en mayúscula** (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, los 32 del §4.2, sin `I`, `L`, `O` ni `U`), porque los dicta una
+  persona: un código con `U` no es del contrato y se dice antes de molestar a la puerta.
 - **La copia local es SQLite**, no SwiftData: se prueba sin un contenedor ni una app de por medio (que es lo que hay en
   `swift test`) y el contrato solo pide que la copia siga al servidor. El esquema es a propósito genérico (una colección por cosa:
   `mensajes`, `cuentas`, `carpetas`…) para que cada app guarde sus modelos `Codable` sin que AteneaKit sepa de correo ni de archivos.
@@ -82,24 +83,33 @@ try await sincronizador.bajar(coleccion: "mensajes") { cursor in
   `esDePermiso`) para que la app sepa si mandar a emparejar o a pedir permisos.
 - **Las escrituras llevan `Idempotency-Key`**, no las lecturas (§5): en un `GET` solo ensucia y estorba a las cachés. Si quien
   llama da una, se manda la suya; quien reintenta, repite la misma.
+- **La clave de la credencial no sale ni con `dump`**: `CredencialDispositivo` lleva `description`, `debugDescription` y un
+  `customMirror` con la clave tapada. El `dump` va al reflejo del `struct` y no pasa por `debugDescription`, así que sin el espejo
+  sacaba la clave; `clave` sigue estando para quien la pide a propósito.
+- **Una fila de la copia que no se entiende se dice** (`ErrorCopiaLocal.ilegible`, con la colección y el número de fila), como en
+  `Llavero.todas()`: una que desaparece en silencio deja la pantalla mintiendo y no hay forma de saber qué pasó.
 
 ## Cómo encaja con la puerta (PR #3 de `atenea`)
 
 Lo que estaba abierto se ha cerrado leyendo la puerta, y es lo que se prueba aquí:
 
-1. **El QR** es `atenea://emparejar?codigo=ABCD2345&servidor=https://ejemplo.com` (`enlaceDeEmparejamiento`). `Invitacion` lee
-   eso, una URL `https://…/emparejar?codigo=…` y el código a secas. El servidor del QR manda sobre el que se escriba a mano.
+1. **El QR lleva el código y nada más** (§4.2 desde la v0.4): el de ocho caracteres, con o sin guion. La app ya sabe a qué puerta
+   habla, así que la dirección la pone la pantalla. `Invitacion` sigue leyendo además lo que daba la puerta antes
+   (`atenea://emparejar?codigo=…&servidor=…` y `https://…/emparejar?codigo=…`), para que un QR viejo no se quede sin valer.
 2. **La respuesta del emparejamiento** es `{ id, tipo, nombre, sujeto, permisos, clave, creado }` con `201`; se sigue aceptando
    `dispositivo_id` por si algún servidor de la suite lo manda así.
 3. **El cuerpo del emparejamiento** es `{ codigo, nombre }`: el tipo (`dispositivo` o `agente`) lo elige el dueño al crear el
    código (`POST /api/v1/dispositivos/parejas`) y no se manda aquí.
 4. **`GET /salud`** contesta `{ estado: "ok", … }`; `Salud.ok` sale de ahí (`estado == "ok"`) y también entiende `ok: true`.
-5. **`GET /api/v1/eventos`** manda un evento por bloque SSE; la puerta añade `app` y el `id` viene como `correo:12`. Si el `data:`
-   no es un evento del §8, se entrega igual (no se pierde el hilo).
+5. **`GET /api/v1/eventos`** manda un evento por bloque SSE y el `id:` es el de la puerta, `<app>:<id>` (`correo:12`). Ese es el
+   que `Evento.id` devuelve, aunque dentro del `data` venga el de la app (`12`), y el que se manda de vuelta en `Last-Event-ID`
+   **tal cual llegó** (§8). Si el `data:` no es un evento del contrato, se entrega igual (no se pierde el hilo).
 6. **`usos/<id>`** se lee con `usos` (correo) o con `notas` (archivos), y también si llega como lista suelta.
-7. **La búsqueda de la puerta** añade `app` a cada resultado y `parciales` con las apps que fallaron; `ResultadoBusqueda` los
-   guarda.
-8. **Los IDs van escapados por segmento** (`Ruta.segmento`): un ID con `/` no puede cambiar de ruta. La puerta rechaza las rutas
+7. **La búsqueda de la puerta** añade `app` a cada resultado y `caidas` con las apps que no contestaron (§7); `ResultadoBusqueda`
+   los guarda (y sigue leyendo los `parciales` con detalle de la puerta de antes, cuyos nombres se suman a `caidas`).
+8. **El cursor de la búsqueda es siempre una cadena** (§5), también en lo que junta la puerta: si llega como objeto por app (la
+   forma de antes), se guarda en una sola cadena opaca y ordenada en vez de romper la búsqueda entera. Se devuelve en `despues`.
+9. **Los IDs van escapados por segmento** (`Ruta.segmento`): un ID con `/` no puede cambiar de ruta. La puerta rechaza las rutas
    con separadores codificados, así que un ID así contesta `400` en vez de ir a otro sitio.
 
 ## Pruebas
@@ -109,6 +119,6 @@ swift test                       # macOS (incluye los juguetes)
 xcodebuild -scheme AteneaKit -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-66 pruebas (Swift Testing) en diez grupos, contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con sockets
+74 pruebas (Swift Testing) en diez grupos, contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con sockets
 POSIX en `127.0.0.1`, en el propio repo (`Fuentes/AteneaKitJuguete/ServidorJuguete.swift`) y una puerta de mentira encima
 (`PuertaJuguete.swift`) que contesta como la puerta de verdad. No hace falta Node, ni internet, ni ninguna cuenta.

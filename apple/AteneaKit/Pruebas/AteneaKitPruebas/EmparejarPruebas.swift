@@ -23,9 +23,39 @@ struct PruebasEmparejar {
         #expect(CodigoEmparejamiento("ABCD234!") == nil)
     }
 
-    @Test("El QR de la puerta trae el código y la dirección de la instalación")
+    @Test("El alfabeto del código es el del §4.2: 32 símbolos, sin I, L, O ni U")
+    func alfabetoDelContrato() throws {
+        #expect(Base32.alfabetoParaDictar == Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ"))
+        #expect(Base32.alfabetoParaDictar.count == 32)
+        for letra in ["I", "L", "O", "U"] {
+            #expect(!Base32.alfabetoParaDictar.contains(Character(letra)), "la \(letra) no está en el alfabeto del §4.2")
+        }
+        // La I y la L se leen como un uno, y la O como un cero: se normalizan y no queda ninguna en el código.
+        #expect(CodigoEmparejamiento("I234L678")?.valor == "12341678")
+        #expect(CodigoEmparejamiento("O0O0O0O0")?.valor == "00000000")
+        // La U no se lee como nada: un código con U no es un código del contrato.
+        #expect(CodigoEmparejamiento("Z9U2KMNP") == nil)
+        #expect(CodigoEmparejamiento("ABCU2345") == nil)
+        // Ocho símbolos cualquiera del alfabeto, en minúscula y con un guion en medio, se leen igual.
+        let ocho = String(Base32.alfabetoParaDictar.prefix(8))
+        #expect(CodigoEmparejamiento(ocho.lowercased())?.valor == ocho)
+        #expect(CodigoEmparejamiento(String(ocho.prefix(4)) + "-" + String(ocho.suffix(4)))?.valor == ocho)
+    }
+
+    @Test("El QR de la puerta lleva el código y nada más")
+    func elQRTraeSoloElCodigo() throws {
+        // §4.2: el QR es el código; la app ya sabe a qué puerta habla.
+        let delQR = try #require(Invitacion(texto: "ABCD2345"))
+        #expect(delQR.codigo.valor == "ABCD2345")
+        #expect(delQR.servidor == nil, "el QR no lleva dirección: la pone la pantalla")
+        let conGuion = try #require(Invitacion(texto: "ABCD-2345"))
+        #expect(conGuion.codigo.valor == "ABCD2345")
+        #expect(Invitacion(texto: "ABCU2345") == nil, "la U no es del alfabeto del §4.2")
+    }
+
+    @Test("El QR de la puerta trae el código y, si es de una puerta de antes, la dirección")
     func invitaciones() throws {
-        // Lo que manda la puerta: `enlaceDeEmparejamiento` compone `atenea://emparejar?codigo=…&servidor=…`.
+        // Lo que daba la puerta antes de la v0.4: `atenea://emparejar?codigo=…&servidor=…`. Sigue leyéndose.
         let delQR = try #require(
             Invitacion(texto: "atenea://emparejar?codigo=ABCD2345&servidor=https%3A%2F%2Fejemplo.com")
         )
@@ -197,6 +227,27 @@ struct PruebasLlavero {
         // La clave sigue estando donde tiene que estar.
         #expect(credencial.clave == "SECRETO-QUE-NO-DEBE-SALIR")
         #expect(credencial.configuracion.clave == "SECRETO-QUE-NO-DEBE-SALIR")
+    }
+
+    @Test("Un `dump` de la credencial tampoco enseña la clave")
+    func laClaveNoSaleEnElDump() {
+        let credencial = CredencialDispositivo(
+            dispositivoID: "d_1",
+            clave: "SECRETO-QUE-NO-DEBE-SALIR",
+            servidor: URL(string: "https://ejemplo.com")!,
+            nombre: "iPhone",
+            permisos: [.leer, .enviar]
+        )
+        var salida = ""
+        dump(credencial, to: &salida)
+        #expect(!salida.isEmpty)
+        #expect(!salida.contains("SECRETO-QUE-NO-DEBE-SALIR"), "el dump saca la clave: \(salida)")
+        #expect(salida.contains("clave: \"…\""))
+        #expect(salida.contains("d_1"))
+        // Un `dump` de una lista tampoco.
+        var lista = ""
+        dump([credencial], to: &lista)
+        #expect(!lista.contains("SECRETO-QUE-NO-DEBE-SALIR"))
     }
 
     @Test("Guardar, leer y borrar en el Llavero de pruebas")

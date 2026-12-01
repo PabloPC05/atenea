@@ -146,6 +146,36 @@ struct PruebasCopiaLocal {
         #expect(abs(leido.fecha.timeIntervalSince(cuando)) < 0.001)
     }
 
+    @Test("Una fila que no se entiende se dice, no se esconde")
+    func filaIlegible() async throws {
+        let copia = try CopiaLocal(temporal: "ilegible")
+        let buena = Mensaje(id: "c_000000000001", asunto: "Buena", leido: false)
+        try await copia.guardar(buena, coleccion: "mensajes", id: buena.id, fecha: fecha("2026-11-02T10:00:00Z"))
+        // Una fila tocada a mano (o de un formato que ya no se entiende).
+        try await copia.aplicar([
+            ElementoLocal(
+                coleccion: "mensajes",
+                id: "c_000000000002",
+                fecha: fecha("2026-11-01T10:00:00Z"),
+                datos: Data("no es un mensaje".utf8)
+            )
+        ])
+
+        do {
+            _ = try await copia.leerTodos(Mensaje.self, coleccion: "mensajes")
+            Issue.record("la fila que no se entiende no podía desaparecer en silencio")
+        } catch let error as ErrorCopiaLocal {
+            guard case let .ilegible(coleccion, indice, detalle) = error else {
+                Issue.record("no es el error que toca: \(error)")
+                return
+            }
+            #expect(coleccion == "mensajes")
+            #expect(indice == 1)
+            #expect(detalle.contains("c_000000000002"), "tiene que decir qué fila: \(detalle)")
+            #expect(error.errorDescription?.contains("c_000000000002") == true)
+        }
+    }
+
     @Test("Aplicar cuenta lo que escribe, no lo que le llega")
     func aplicarCuentaDeVerdad() async throws {
         let copia = try CopiaLocal(temporal: "cuenta")

@@ -68,14 +68,42 @@ struct PruebasEventos {
         for try await evento in cliente.eventos() {
             todos.append(evento)
         }
-        #expect(todos.map(\.id) == ["1", "2"])
+        // §8: la puerta compone `<app>:<id>`.
+        #expect(todos.map(\.id) == ["correo:1", "correo:2"])
 
         var desdeElPrimero: [Evento] = []
-        for try await evento in cliente.eventos(desde: "1") {
+        for try await evento in cliente.eventos(desde: "correo:1") {
             desdeElPrimero.append(evento)
         }
-        #expect(desdeElPrimero.map(\.id) == ["2"])
-        #expect(puerta.recibidas.last?.cabecera("Last-Event-ID") == "1")
+        #expect(desdeElPrimero.map(\.id) == ["correo:2"])
+        #expect(puerta.recibidas.last?.cabecera("Last-Event-ID") == "correo:1")
+    }
+
+    @Test("El `Last-Event-ID` que se devuelve es el que dio la puerta, tal cual llegó")
+    func elIdDeLaPuertaSeDevuelveTalCual() async throws {
+        // Un flujo de la puerta: el `id:` del bloque es `correo:12` y dentro del `data` va el de la app, `12`.
+        let lineas = [
+            "id: correo:12",
+            "event: correo_nuevo",
+            #"data: {"app":"correo","tipo":"correo_nuevo","id":12,"fecha":"2026-12-01T14:05:00Z","datos":{"cuenta":"ana@ejemplo.com"}}"#,
+            ""
+        ]
+        var recibidos: [Evento] = []
+        for try await evento in FlujoEventos.eventos(de: flujo(lineas)) {
+            recibidos.append(evento)
+        }
+        // Lo que se guarda y se devuelve es `correo:12`, no `12`: si fuera el de dentro, la puerta no sabría a qué app va.
+        #expect(recibidos.map(\.id) == ["correo:12"])
+
+        // Y al reconectar, el mismo texto vuelve en la cabecera de la puerta.
+        let puerta = try PuertaJuguete(eventos: [(12, "correo_nuevo", #"{"cuenta":"ana@ejemplo.com"}"#)])
+        let cliente = ClienteAtenea(configuracion: ConfiguracionAtenea(servidor: puerta.base, clave: puerta.clave))
+        var ids: [String] = []
+        for try await evento in cliente.eventos(desde: "correo:12") {
+            ids.append(evento.id)
+        }
+        #expect(ids.isEmpty, "la puerta ya dio el 12: no hay nada más que mandar")
+        #expect(puerta.recibidas.last?.cabecera("Last-Event-ID") == "correo:12")
     }
 
     @Test("El flujo lleva su cabecera `Accept` y la clave")

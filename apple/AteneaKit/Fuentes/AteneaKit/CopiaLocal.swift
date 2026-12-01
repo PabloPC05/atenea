@@ -141,12 +141,16 @@ public enum ErrorCopiaLocal: Error, Hashable, Sendable, LocalizedError {
     case sqlite(String)
     case JSON(String)
     case sinEspacio(String)
+    /// Una fila guardada que no se puede leer. Se dice, en vez de dejar que desaparezca en silencio.
+    case ilegible(coleccion: String, indice: Int, detalle: String)
 
     public var errorDescription: String? {
         switch self {
         case let .sqlite(texto): return "la copia local ha fallado: \(texto)"
         case let .JSON(texto): return "lo guardado no se entiende: \(texto)"
         case let .sinEspacio(texto): return "no queda sitio para «\(texto)»"
+        case let .ilegible(coleccion, indice, detalle):
+            return "no se entiende lo guardado en la copia («\(coleccion)», la \(indice + 1)ª fila): \(detalle)"
         }
     }
 }
@@ -514,9 +518,19 @@ public extension CopiaLocal {
         return try CopiaLocal.decodificador.decode(T.self, from: elemento.datos)
     }
 
+    /// Todo lo de una colección. Si una fila no se entiende, se dice cuál: una que desaparece en silencio deja la pantalla
+    /// mintiendo y no hay forma de saber qué pasó.
     func leerTodos<T: Decodable>(_ tipo: T.Type, coleccion: String, limite: Int = 200) throws -> [T] {
-        try elementos(coleccion, limite: limite).compactMap { elemento in
-            try? CopiaLocal.decodificador.decode(T.self, from: elemento.datos)
+        try elementos(coleccion, limite: limite).enumerated().map { indice, elemento in
+            do {
+                return try CopiaLocal.decodificador.decode(T.self, from: elemento.datos)
+            } catch {
+                throw ErrorCopiaLocal.ilegible(
+                    coleccion: coleccion,
+                    indice: indice,
+                    detalle: "«\(elemento.id)»: \(String(describing: error))"
+                )
+            }
         }
     }
 
