@@ -9,9 +9,9 @@ import { tienePermiso } from '@atenea/contrato';
 
 import type { Contexto } from '../contexto.js';
 import { resolverLlamante } from '../auth/llamante.js';
-import { buscarEnApps, limiteValido } from '../agregacion/buscar.js';
+import { buscarEnApps, decodificarSiguiente, limiteValido } from '../agregacion/buscar.js';
 import { servirEventos } from '../agregacion/eventos.js';
-import { ErrorHttp, metodoNoPermitido, sinPermiso, sinSesion } from '../http/errores.js';
+import { ErrorHttp, metodoNoPermitido, peticionInvalida, sinPermiso, sinSesion } from '../http/errores.js';
 import { responderJson } from '../http/respuesta.js';
 
 /**
@@ -41,11 +41,22 @@ export async function manejarApi(
     if (!llamante) throw sinSesion('La búsqueda pide sesión o una clave con «leer».');
     if (!tienePermiso(llamante.permisos, 'leer')) throw sinPermiso('leer');
 
+    // El cursor es la cadena opaca que devolvió la puerta en `siguiente` (contrato §5, v0.4).
     const despues = url.searchParams.get('despues');
+    let cursores: Record<string, string> | undefined;
+    if (despues !== null && despues.length > 0) {
+      cursores = decodificarSiguiente(despues);
+      if (cursores === undefined) {
+        throw peticionInvalida(
+          'Ese «despues» no es un cursor de la puerta: es la cadena que devuelve en «siguiente».',
+          'despues_invalido',
+        );
+      }
+    }
     const resultado = await buscarEnApps(ctx.config, {
       q: url.searchParams.get('q') ?? '',
       limite: limiteValido(url.searchParams.get('limite')),
-      ...(despues !== null && despues.length > 0 ? { despues } : {}),
+      ...(cursores !== undefined ? { cursores } : {}),
       llamante: { sujeto: llamante.sujeto, permisos: llamante.permisos },
     });
     responderJson(res, 200, resultado);
