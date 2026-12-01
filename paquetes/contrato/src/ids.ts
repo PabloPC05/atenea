@@ -58,6 +58,22 @@ export function esId(valor: string): boolean {
 }
 
 /**
+ * ¿Tiene la forma del id de una nota (contrato §6, v0.5)? El id de una nota es **su ruta en la memoria**,
+ * como `proyectos/atenea.md` o `atenea.md`: segmentos separados por `/`, sin `..` ni `.`, sin `\` ni `%` (en
+ * una URL van con sus `/` tal cual, nunca con `%2f`) y con extensión en el último segmento.
+ */
+export function esIdDeNota(valor: string): boolean {
+  if (valor.length === 0 || valor.length > 1024) return false;
+  if (valor.startsWith('/') || valor.includes('\\') || valor.includes('%')) return false;
+  const segmentos = valor.split('/');
+  for (const segmento of segmentos) {
+    if (segmento.length === 0 || segmento === '.' || segmento === '..') return false;
+  }
+  const ultimo = segmentos[segmentos.length - 1] as string;
+  return /^[^.\/]+\.[a-z0-9]{1,8}$/i.test(ultimo);
+}
+
+/**
  * Normaliza un `Message-ID` para derivar el ID del correo: sin espacios, sin los ángulos de fuera y en
  * minúsculas, para que el mismo mensaje dé siempre el mismo ID aunque cambie de carpeta o de cabecera.
  */

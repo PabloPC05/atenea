@@ -50,6 +50,33 @@ test('la batería caza una app que no mira la firma', async () => {
   }
 });
 
+test('la batería acepta una app sin web y las rutas de notas (contrato v0.5)', async () => {
+  const juguete = await levantarJuguete({
+    clave: CLAVE,
+    nombre: 'memoria',
+    documentos: [
+      {
+        id: 'proyectos/atenea.md',
+        tipo: 'nota',
+        titulo: 'Atenea',
+        resumen: 'La nota del proyecto',
+        fecha: '2026-12-01T10:00:00Z',
+        ruta_web: null,
+      },
+    ],
+  });
+  try {
+    const informe = await ejecutarConformidad({ url: juguete.url, clave: CLAVE, app: 'memoria' });
+    assert.equal(informe.ok, true, JSON.stringify(informe.pruebas, null, 2));
+    const forma = informe.pruebas.find((prueba) => prueba.nombre === 'busca con la forma del contrato');
+    assert.equal(forma?.estado, 'bien', 'una app sin web manda «ruta_web: null» y eso es del contrato');
+    const ids = informe.pruebas.find((prueba) => prueba.nombre === 'los IDs de la búsqueda son del contrato');
+    assert.equal(ids?.estado, 'bien', 'el id de una nota es su ruta, no hace falta que empiece por «f_»');
+  } finally {
+    await juguete.cerrar();
+  }
+});
+
 test('una app que no está se nota en el informe', async () => {
   const informe = await ejecutarConformidad({
     url: 'http://127.0.0.1:1',

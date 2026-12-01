@@ -3,7 +3,7 @@
 //
 // Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
 
-import { cabecerasFirmadas, esId, type ClaveFirma, type Permiso } from './index.js';
+import { cabecerasFirmadas, esId, esIdDeNota, type ClaveFirma, type Permiso } from './index.js';
 
 /**
  * La batería de conformidad del contrato.
@@ -125,11 +125,16 @@ function formaDeBusqueda(cuerpo: unknown): string | undefined {
   if (typeof cuerpo['total'] !== 'number') return 'falta «total» o no es un número';
   const resultados = cuerpo['resultados'];
   if (!Array.isArray(resultados)) return 'falta «resultados» o no es una lista';
-  const campos = ['id', 'tipo', 'titulo', 'resumen', 'fecha', 'ruta_web'];
+  const cadenas = ['id', 'tipo', 'titulo', 'resumen', 'fecha'];
   for (const [indice, resultado] of resultados.entries()) {
     if (!esObjeto(resultado)) return `el resultado ${indice} no es un objeto`;
-    for (const campo of campos) {
+    for (const campo of cadenas) {
       if (typeof resultado[campo] !== 'string') return `al resultado ${indice} le falta «${campo}»`;
+    }
+    // `ruta_web` es la ruta en la web de la app, o `null` si la app no tiene web, como la memoria (§7, v0.5).
+    const rutaWeb = resultado['ruta_web'];
+    if (rutaWeb !== null && typeof rutaWeb !== 'string') {
+      return `al resultado ${indice} le falta «ruta_web» (cadena o null)`;
     }
   }
   return undefined;
@@ -281,15 +286,18 @@ export async function ejecutarConformidad(opciones: OpcionesConformidad): Promis
     if (resultados.length === 0) {
       return { estado: 'omitida', detalle: 'la búsqueda no devolvió resultados con los que probar los IDs' };
     }
-    const malos = resultados.map((r) => String(r['id'])).filter((id) => !esId(id));
+    // Un documento (`f_…`), un correo (`c_…`) o una nota, cuyo id es su ruta en la memoria (§6, v0.5).
+    const malos = resultados.map((r) => String(r['id'])).filter((id) => !esId(id) && !esIdDeNota(id));
     return malos.length === 0
-      ? { estado: 'bien', detalle: `${resultados.length} ID(s) con la forma f_… o c_…` }
+      ? { estado: 'bien', detalle: `${resultados.length} ID(s) con la forma f_…, c_… o una ruta de nota` }
       : { estado: 'mal', detalle: `estos IDs no son del contrato: ${malos.join(', ')}` };
   });
 
   await probar('resuelve un ID suyo', async () => {
     const id = String(resultados[0]?.['id'] ?? opciones.idEjemplo ?? 'f_2m9xqa7k');
-    const respuesta = await ctx.pedir({ ruta: `/resolver/${encodeURIComponent(id)}` });
+    // La ruta de una nota va con sus `/` tal cual; el `%2f` la puerta lo rechaza (§3, §6).
+    const enLaRuta = esIdDeNota(id) ? id.split('/').map((parte) => encodeURIComponent(parte)).join('/') : encodeURIComponent(id);
+    const respuesta = await ctx.pedir({ ruta: `/resolver/${enLaRuta}` });
     if (respuesta.estado === 404) {
       return {
         estado: 'omitida',

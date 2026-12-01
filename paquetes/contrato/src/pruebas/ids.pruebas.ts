@@ -11,6 +11,7 @@ import {
   base32Crockford,
   esId,
   esIdCorreo,
+  esIdDeNota,
   esIdDocumento,
   generarIdCorreo,
   generarIdDocumento,
@@ -37,6 +38,22 @@ test('un ID de documento es f_ y ocho caracteres, y se reconoce', () => {
   assert.equal(esIdDocumento('f_abcdefg'), false);
   assert.equal(esIdDocumento('f_abcdefghi'), false);
   assert.equal(esIdDocumento('f_abcdefgi'), false, 'la «i» no está en el alfabeto');
+});
+
+test('el id de una nota es su ruta en la memoria, y se reconoce (contrato v0.5)', () => {
+  assert.equal(esIdDeNota('proyectos/atenea.md'), true);
+  assert.equal(esIdDeNota('atenea.md'), true);
+  assert.equal(esIdDeNota('a/b/c/nota.markdown'), true);
+  // No son rutas de nota: sin extensión, con `%`, con `..`, con `\` o con `//`.
+  assert.equal(esIdDeNota('proyectos/atenea'), false);
+  assert.equal(esIdDeNota('proyectos/atenea%2Emd'), false);
+  assert.equal(esIdDeNota('../atenea.md'), false);
+  assert.equal(esIdDeNota('proyectos\\atenea.md'), false);
+  assert.equal(esIdDeNota('proyectos//atenea.md'), false);
+  assert.equal(esIdDeNota('/atenea.md'), false);
+  assert.equal(esIdDeNota(''), false);
+  // Y un id de documento no es una nota: cada comprobación es la suya.
+  assert.equal(esIdDeNota('f_2m9xqa7k'), false);
 });
 
 test('el ID del correo sale del Message-ID normalizado y no cambia con la carpeta', () => {

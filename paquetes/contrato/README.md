@@ -65,9 +65,12 @@ atenea-conformidad --url http://127.0.0.1:8792 --clave archivos.clave --app arch
 
 Comprueba, contra cualquier app: que está viva, que rechaza una petición sin firma, con otra clave, con más de
 30 s, con el cuerpo cambiado o **repetida** (la misma firma dos veces, como en la v0.2); que la búsqueda tiene
-la forma del contrato y pide `leer`; que los IDs son del contrato; que `/resolver` resuelve y que un ID
-inventado no da un 500; y que `/eventos` publica Server-Sent Events aceptando `Last-Event-ID`. Lo que una app no tiene (por ejemplo, `/enviar`) sale como *omitida*, no
+la forma del contrato y pide `leer`; que los IDs son del contrato —un `f_…`, un `c_…` **o la ruta de una nota**,
+como `proyectos/atenea.md` (§6, v0.5)—; que `/resolver` resuelve y que un ID inventado no da un 500; y que `/eventos` publica Server-Sent Events aceptando `Last-Event-ID`. Lo que una app no tiene (por ejemplo, `/enviar`) sale como *omitida*, no
 como fallo. Sale con código 1 si algo va mal, para poder usarla en un CI.
+
+La forma de la búsqueda es la del §7: `id`, `tipo`, `titulo`, `resumen` y `fecha` son cadenas, y `ruta_web` es
+una cadena **o `null`** cuando la app no tiene web, como la memoria (v0.5).
 
 ## Las dos decisiones que conviene saber
 

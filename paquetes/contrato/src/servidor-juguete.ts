@@ -32,7 +32,8 @@ export type DocumentoJuguete = {
   titulo: string;
   resumen: string;
   fecha: string;
-  ruta_web: string;
+  /** La ruta en la web de la app, o `null` si no tiene web, como la memoria (contrato §7, v0.5). */
+  ruta_web: string | null;
 };
 
 export type EventoJuguete = {
