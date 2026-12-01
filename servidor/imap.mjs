@@ -1,5 +1,5 @@
 /**
- * Cliente IMAP4rev1 (RFC 3501) mínimo y sin dependencias, para el servicio `servidor-correo`: lo justo para mantener una
+ * Cliente IMAP4rev1 (RFC 3501) mínimo y sin dependencias, para el servidor de correo de Atenea: lo justo para mantener una
  * copia local sincronizada de un buzón.
  *
  * Decisiones que importan:
@@ -24,7 +24,7 @@
  * - Los errores del servidor salen como `Error` con el texto entre paréntesis, y un `NO [AUTHENTICATIONFAILED]` lleva
  *   `error.autenticacion = true` para que el que llama sepa que no es un problema de red.
  *
- * Lo que NO hace: STARTTLS (o TLS implícito o nada; los servidores de verdad que usa servidor van por 993), comprimir
+ * Lo que NO hace: STARTTLS (o TLS implícito o nada; los servidores de verdad van por 993), comprimir
  * (`COMPRESS=DEFLATE`), ni entender `BODYSTRUCTURE` más allá de devolverlo tal cual.
  */
 import { connect as conectarTcp } from "node:net";

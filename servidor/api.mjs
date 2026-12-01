@@ -21,7 +21,7 @@
 
 import { createServer } from "node:http";
 
-import { DERIVA_MAXIMA_MS, FalloPuerta, verificarPeticion } from "./puerta.mjs";
+import { CABECERAS, DERIVA_MAXIMA_MS, FalloPuerta, verificarPeticion } from "./puerta.mjs";
 import { alcanza, permisoDe, permisoNecesario, tienePermiso } from "./permisos.mjs";
 
 /** Lo máximo que se acepta de cuerpo: un adjunto de 10 MB en base64 entra de sobra. */
@@ -197,7 +197,10 @@ export function crearApi({
             quitar();
         };
         latido = setInterval(() => {
-            // La firma se revalida en cada latido: si la puerta retira el acceso, el flujo se cierra solo, sin reiniciar.
+            // El latido solo mantiene viva la conexión. **No** revalida nada: la firma de la petición que abrió el flujo vale para
+            // esa petición, no para siempre, y este servidor no tiene forma de saber si la puerta retiró el acceso. Lo que cierra un
+            // flujo es la puerta, que es la única que habla con las apps (auditoría del PR #2, punto 3.1: el comentario decía que se
+            // revalidaba y no se revalidaba).
             try {
                 res.write(": latido\n\n");
             } catch {
@@ -224,6 +227,14 @@ export function crearApi({
         const url = new URL(req.url, "http://correo");
         const resto = restoDe(url.pathname);
         const metodo = String(req.method ?? "GET").toUpperCase();
+
+        // `GET /salud` **sin firma** es la señal de vida (¿está el proceso?), como en el servidor de juguete de la puerta: contesta un
+        // `{ ok, servicio, vivo }` que no cuenta nada. Con firma es la salud de verdad (con las cuentas, la cola y los envíos), que
+        // pide `leer`. Así lo espera la batería de conformidad de la puerta, que la pide sin firma para ver si la app está viva
+        // (auditoría del PR #2: era 401 y la batería la daba por muerta).
+        if (metodo === "GET" && resto === "/salud" && !req.headers[CABECERAS.firma]) {
+            return json(res, 200, { ok: true, servicio: "atenea-correo", vivo: true });
+        }
 
         // El flujo de eventos necesita la firma de la puerta pero va con `GET` y un cuerpo vacío: se comprueba igual que el resto
         // (la firma cubre el método, la ruta con la consulta y el cuerpo, así que un flujo también va firmado).

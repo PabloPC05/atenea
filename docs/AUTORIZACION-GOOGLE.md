@@ -88,7 +88,7 @@ Comprueba con `POST /api/v1/correo/cuentas/<id>/probar`: abre IMAP y SMTP y cuen
 
 ## Lo que hay que saber
 
-- **La cuota es por usuario y la comparten todos los clientes de esa cuenta** (Atenea web, el avisador, los agentes). Este servidor se
+- **La cuota es por usuario y la comparten todos los clientes de esa cuenta** (la web del correo, el avisador, los agentes). Este servidor se
   queda con una décima parte (1.500 unidades por minuto; `ATENEA_CORREO_CUOTA_GMAIL`) y, si aun así Google contesta `403` de cuota o
   `429`, la cuenta se para y espera cada vez más. No vuelve a los 15 s.
 - **Si la ventana inicial no cabe** (`ATENEA_CORREO_MAX_INICIAL`, 3.000 correos), no se apunta el `historyId` a propósito: la próxima

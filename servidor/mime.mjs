@@ -457,7 +457,7 @@ function deshacerEntidades(texto) {
     });
 }
 
-/** El tope de HTML que se convierte a texto: 4 MB, los mismos que admite Atenea web. Más que eso no se lee en una CLI. */
+/** El tope de HTML que se convierte a texto: 4 MB, los mismos que admite la web del correo. Más que eso no se lee en una CLI. */
 export const MAX_HTML = 4 * 1024 * 1024;
 
 /** Las etiquetas cuyo contenido no es texto del mensaje: se saltan enteras, con lo que llevan dentro. */
@@ -708,8 +708,10 @@ function recorrer(parte, salida, profundidad) {
     });
 }
 
-const nombreDeLaHoja = hoja => valorParametro(hoja.parametros, "name")
-    || valorParametro(hoja.parametrosDisposicion, "filename")
+// El `filename` de `Content-Disposition` manda sobre el `name` del `Content-Type`: una hoja puede traer los dos y no decir lo mismo,
+// y el que el cliente espera es el de la disposición (auditoría del 2026-11-30, §3, punto que el encargo pedía arreglar).
+const nombreDeLaHoja = hoja => valorParametro(hoja.parametrosDisposicion, "filename")
+    || valorParametro(hoja.parametros, "name")
     || "";
 
 const esTexto = hoja => hoja.tipo === "text";
@@ -880,7 +882,7 @@ function parteAdjunto(adjunto) {
 }
 
 function envolver(subtipo, partes) {
-    const frontera = `=_lisa_${randomBytes(9).toString("hex")}`;
+    const frontera = `=_atenea_${randomBytes(9).toString("hex")}`;
     const cuerpo = partes.map(parte => `--${frontera}\r\n${parte}\r\n`).join("");
     return `Content-Type: multipart/${subtipo};\r\n boundary="${frontera}"\r\n\r\n${cuerpo}--${frontera}--`;
 }
@@ -906,7 +908,7 @@ function normalizarAdjunto(adjunto, i) {
         incrustado: Boolean(adjunto.incrustado),
         contenidoId: adjunto.contenidoId
             ? partirLinea(adjunto.contenidoId).replace(/^<|>$/g, "")
-            : `servidor-${randomBytes(6).toString("hex")}`
+            : `atenea-${randomBytes(6).toString("hex")}`
     };
 }
 

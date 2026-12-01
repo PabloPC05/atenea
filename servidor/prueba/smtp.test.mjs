@@ -2,7 +2,7 @@
 // puntos al principio de línea, varios destinatarios, AUTH PLAIN/LOGIN/XOAUTH2, contraseña mala, servidor caído,
 // rechazos 5xx, caída a HELO, SIZE y STARTTLS. Nada sale de la máquina: todo va por 127.0.0.1.
 //
-//   env -u LD_LIBRARY_PATH node --test hosts/servidor/correo-servidor/prueba/
+//   env -u LD_LIBRARY_PATH node --test servidor/prueba/
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ClienteSmtp } from "../smtp.mjs";

@@ -9,7 +9,7 @@
 //   · el IDLE se apaga con CORREO_IDLE=0 y no se reintenta contra un servidor que no lo da;
 //   · la caché de adjuntos acierta;
 //   · `--carpeta` por nombre encuentra el correo en Gmail;
-//   · la conversión desde Atenea web entiende su correo.json;
+//   · la conversión desde la web entiende su correo.json;
 //   · `parar()` para la sincronización;
 //   · y la salida de la CLI no cambia (carpetas, límite de 200, `para`).
 
@@ -464,7 +464,7 @@ test("parar() para la sincronización de verdad", async () => {
 });
 
 /* ---------------------------------------------------------------------------------------------------------------- */
-/* 12 y 13. Búsqueda por nombre de carpeta y conversión desde Atenea web                                                */
+/* 12 y 13. Búsqueda por nombre de carpeta y conversión desde la web                                                    */
 /* ---------------------------------------------------------------------------------------------------------------- */
 
 test("buscar por el nombre de una etiqueta encuentra el correo", async () => {

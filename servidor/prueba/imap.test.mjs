@@ -13,7 +13,7 @@ import { levantarImapJuguete } from "./imap-juguete.mjs";
 function mensaje({ n = 1, fecha = "Mon, 1 Jan 2024 10:00:00 +0000", asunto = `Mensaje ${n}`, cuerpo = `Cuerpo del mensaje ${n}, con tildes: canción y pingüino.` } = {}) {
     return Buffer.from([
         "From: Ana <ana@x>",
-        "To: servidor@x",
+        "To: ana@x",
         `Subject: ${asunto}`,
         `Date: ${fecha}`,
         `Message-ID: <${n}@juguete>`,
@@ -24,7 +24,7 @@ function mensaje({ n = 1, fecha = "Mon, 1 Jan 2024 10:00:00 +0000", asunto = `Me
 }
 
 const CUENTA = {
-    usuario: "servidor@x",
+    usuario: "ana@x",
     contrasena: "secreta",
     xoauth2: "token-oa2",
     carpetas: {
@@ -44,7 +44,7 @@ const crearCliente = (juguete, opciones = {}) => new ClienteImap({
     host: "127.0.0.1",
     port: juguete.puerto,
     tls: false,
-    usuario: "servidor@x",
+    usuario: "ana@x",
     contrasena: "secreta",
     tiempoMs: 5_000,
     ...opciones
@@ -127,7 +127,7 @@ describe("el cliente IMAP: la conexión", () => {
     });
 
     it("si no hay nadie escuchando, lo dice en español y no se queda colgado", async () => {
-        const cliente = new ClienteImap({ host: "127.0.0.1", port: 1, tls: false, usuario: "servidor@x", contrasena: "secreta", tiempoMs: 2_000 });
+        const cliente = new ClienteImap({ host: "127.0.0.1", port: 1, tls: false, usuario: "ana@x", contrasena: "secreta", tiempoMs: 2_000 });
         try {
             await assert.rejects(cliente.conectar(), error => {
                 assert.match(error.message, /No se pudo conectar con el servidor IMAP \(127\.0\.0\.1:1\)/);
@@ -338,7 +338,7 @@ describe("el cliente IMAP: IDLE", () => {
         const vigilancia = cliente.vigilar({
             duranteMs: 4_000,
             alEmpezar: () => {
-                setTimeout(() => juguete.nuevo({ cuenta: "servidor@x", carpeta: "INBOX", fuente: mensaje({ n: 30, asunto: "Llegó por IDLE" }), flags: [] }), 10);
+                setTimeout(() => juguete.nuevo({ cuenta: "ana@x", carpeta: "INBOX", fuente: mensaje({ n: 30, asunto: "Llegó por IDLE" }), flags: [] }), 10);
                 setTimeout(() => cliente.pararVigilancia(), 120);
             }
         });
@@ -532,7 +532,7 @@ describe("el cliente IMAP: detalles que importan", () => {
         } finally {
             await conLog.cerrar();
         }
-        assert.ok(registro.some(linea => /^→ A2 LOGIN "servidor@x" "\*\*\*"$/.test(linea)), registro.join("\n"));
+        assert.ok(registro.some(linea => /^→ A2 LOGIN "ana@x" "\*\*\*"$/.test(linea)), registro.join("\n"));
         assert.ok(!registro.some(linea => linea.includes("contraseña-secreta")), "la contraseña ha acabado en el log");
     });
 

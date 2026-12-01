@@ -1,4 +1,4 @@
-// Pruebas de conjunto del servidor de correo de servidor: la sincronización con los proveedores de juguete, las escrituras con cola, la
+// Pruebas de conjunto del servidor de correo: la sincronización con los proveedores de juguete, las escrituras con cola, la
 // búsqueda y la CLI `correo` de punta a punta por el socket (firma buena, firma mala y CLI apagada en el panel).
 //
 // Nada real: un IMAP y un SMTP de juguete en 127.0.0.1 (`imap-juguete.mjs`, `smtp-juguete.mjs`), un Gmail de juguete
@@ -109,7 +109,7 @@ test("sincroniza una cuenta IMAP y la búsqueda la encuentra", async () => {
         const [id] = r.nuevos;
         // Los ids que salen por la API son los `c_` del contrato (§6), derivados del `Message-ID`: el de dentro (el que sabe
         // volver al proveedor) sigue siendo `<cuenta>.<carpeta>.<uid>`, pero no sale de aquí.
-        assert.match(id, /^c_[a-z2-7]{12}$/, `el id no es un c_ del contrato: ${id}`);
+        assert.match(id, /^c_[0-9a-hjkmnp-tv-z]{12}$/, `el id no es un c_ del contrato: ${id}`);
         assert.equal(s.almacen.mensaje(id).message_id, "<m1@example.org>", "el c_ sale del Message-ID");
 
         const filas = await s.motor.llamar("buscar", { consulta: "cafeteria", con_total: true });
@@ -260,13 +260,13 @@ test("Gmail: primera sincronización por historyId y luego solo lo que cambia", 
 
         const buscado = await s.motor.llamar("buscar", { consulta: "factura", con_total: true });
         assert.equal(buscado.total, 1);
-        assert.match(buscado.correos[0].id, /^c_[a-z2-7]{12}$/, "el id de Gmail también es un c_ del contrato");
+        assert.match(buscado.correos[0].id, /^c_[0-9a-hjkmnp-tv-z]{12}$/, "el id de Gmail también es un c_ del contrato");
         assert.equal(s.almacen.mensaje(buscado.correos[0].id).id, "bbbb222233.g.g1", "por dentro, el id de siempre");
 
         s.juguetes.gmail.nuevo({ token: "tok-1", gid: "g2", hilo: "h2", etiquetas: ["INBOX"], fuente: mensaje({ asunto: "Otra factura", id: "<m9@example.org>" }) });
         const segunda = await s.sincronizador.sincronizar("bbbb222233");
         assert.equal(segunda.nuevos.length, 1, "solo llega el nuevo");
-        assert.match(segunda.nuevos[0], /^c_[a-z2-7]{12}$/, "y llega con su c_");
+        assert.match(segunda.nuevos[0], /^c_[0-9a-hjkmnp-tv-z]{12}$/, "y llega con su c_");
         assert.equal(s.almacen.mensaje(segunda.nuevos[0]).id, "bbbb222233.g.g2");
 
         // Ver el correo en el móvil (leído) tiene que notarse en la copia.

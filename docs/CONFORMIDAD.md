@@ -37,20 +37,52 @@ Si alguna falla, el test falla y dice cuál y por qué, con lo que llegó.
 ## La batería de la puerta
 
 La batería buena —la que dice si la puerta puede hablar con esta app sin sorpresas— vive en `PabloPC05/atenea`,
-`paquetes/contrato/`, y **todavía no existe** (la rama `fase-1` de ese repo solo tiene `LICENSE`, `README.md` y
-`docs/CONTRATO.md`). Por eso el último test de `prueba/conformidad.test.mjs` sale **omitido** con el motivo, en vez de fingir que se
-pasó.
+`paquetes/contrato/` (`atenea-conformidad`). **Pasa entera contra este servidor**: 12 comprobaciones, 0 mal, 0 omitidas.
 
-Cuando esté, se pasa así:
+```sh
+# 1. La batería (una vez, en el checkout de atenea):
+cd paquetes/contrato && npm install && npm run build
+
+# 2. Este servidor, con datos y clave de juguete en /tmp y una cuenta con un correo (ver «Lo que la batería …» abajo):
+ATENEA_CORREO_DATOS=/tmp/correo ATENEA_CLAVE_PUERTA=/tmp/correo/clave-puerta node servidor/servidor.mjs
+
+# 3. La batería, contra él:
+node dist/conformidad-cli.js --url http://127.0.0.1:8791 --clave /tmp/correo/clave-puerta --app correo
+```
+
+```
+Conformidad del contrato de Atenea: correo (http://127.0.0.1:8791)
+  bien     está viva en /salud
+  bien     rechaza una petición sin firma
+  bien     rechaza una firma de otra clave
+  bien     rechaza una firma de hace más de 30 s
+  bien     rechaza un cuerpo que no es el que se firmó
+  bien     no acepta una firma repetida dentro de la ventana
+  bien     busca con la forma del contrato
+  bien     la búsqueda exige el permiso «leer»
+  bien     los IDs de la búsqueda son del contrato
+  bien     resuelve un ID suyo
+  bien     un ID que no existe no da un error de servidor
+  bien     publica los eventos como Server-Sent Events
+12 bien, 0 mal, 0 omitida(s). La app cumple lo que se puede comprobar desde fuera.
+```
+
+También está en el arnés: el último test de `prueba/conformidad.test.mjs` levanta esta API con su juguete y lanza la batería de
+verdad, si le dices dónde está el checkout de atenea:
 
 ```sh
 cd servidor
 ATENEA_REPO=/ruta/al/checkout/de/atenea node --test prueba/conformidad.test.mjs
 ```
 
-Con `ATENEA_REPO` puesto y `paquetes/contrato/package.json` en su sitio, el test deja de omitirse y lanza la batería. Lo que haga
-falta para que la batería arranque este servidor (una instalación de juguete, un `docker compose` o un `nix run`) lo dirá la propia
-batería: aquí no se inventa.
+Sin `ATENEA_REPO` (o si la batería no está compilada) ese test sale **omitido** con el motivo, en vez de fingir que se pasó.
+
+Dos cosas de la batería que se notan al pasarla:
+
+- **`GET /salud` sin firma** contesta `{ ok, servicio, vivo }`: es la señal de vida que la batería pide sin firmar (como el servidor de
+  juguete de la puerta). Con firma es la salud de verdad, con las cuentas, la cola y los envíos, y eso pide `leer`.
+- **Los IDs son base32 de Crockford** (`0123456789abcdefghjkmnpqrstvwxyz`), el alfabeto del paquete del contrato: un `c_` con `i`,
+  `l`, `o` o `u` no es del contrato. Antes se calculaban con el de la RFC 4648 y la batería los rechazaba.
 
 ## Lo que la batería de la puerta tendrá que poder hacer con este servidor
 

@@ -69,7 +69,7 @@ test("un envío se retiene, se puede deshacer y no llega a salir", async () => {
     try {
         const r = await s.motor.llamar("enviar", { cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Con retención", texto: "Esto se puede parar." });
         assert.equal(r.estado, "retenido", JSON.stringify(r));
-        assert.match(r.id, /^c_[a-z2-7]{12}$/, "el id es el c_ del contrato");
+        assert.match(r.id, /^c_[0-9a-hjkmnp-tv-z]{12}$/, "el id es el c_ del contrato");
         assert.ok(r.envio, "tiene que dar el id del envío para poder deshacerlo");
         assert.ok(r.retiene_hasta, "dice hasta cuándo se puede deshacer");
         assert.match(r.aviso, /deshacer/);
@@ -133,7 +133,7 @@ test("sin retención sale en el acto, y el resultado es el de siempre más el c_
     try {
         const r = await s.motor.llamar("enviar", { cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Ya", texto: "Sin espera." });
         assert.equal(r.estado, "enviado", JSON.stringify(r));
-        assert.match(r.id, /^c_[a-z2-7]{12}$/);
+        assert.match(r.id, /^c_[0-9a-hjkmnp-tv-z]{12}$/);
         assert.equal(r.de, "ana@ejemplo.com");
         assert.equal(s.smtp.recibidos.length, 1);
         // Un `retener_segundos` a mano manda sobre la configuración.

@@ -14,7 +14,7 @@ test("el c_ tiene la forma del contrato y es estable entre llamadas", () => {
     const uno = idDeCorreo({ messageId: "<Cafeteria-1@Ejemplo.Example>" });
     const otro = idDeCorreo({ messageId: "<Cafeteria-1@Ejemplo.Example>" });
     assert.equal(uno, otro, "el mismo Message-ID da el mismo id");
-    assert.match(uno, /^c_[a-z2-7]{12}$/, `no tiene la forma del contrato: ${uno}`);
+    assert.match(uno, /^c_[0-9a-hjkmnp-tv-z]{12}$/, `no tiene la forma del contrato: ${uno}`);
     assert.equal(esIdCorreo(uno), true);
     assert.equal(uno.length, 2 + LARGO_ID);
 });
@@ -42,7 +42,7 @@ test("sin Message-ID manda el sustituto del contrato: cuenta + fecha + remitente
     const uno = idDeCorreo(datos);
     const otro = idDeCorreo({ ...datos, fecha: datos.fecha + 300 });   // el mismo segundo
     assert.equal(uno, otro, "el mismo correo bajado con 300 ms de diferencia tiene que dar el mismo id");
-    assert.match(uno, /^c_[a-z2-7]{12}$/);
+    assert.match(uno, /^c_[0-9a-hjkmnp-tv-z]{12}$/);
     // Y cambia si cambia uno de los cuatro datos.
     assert.notEqual(uno, idDeCorreo({ ...datos, asunto: "Otra cosa" }));
     assert.notEqual(uno, idDeCorreo({ ...datos, cuenta: "bbbb222233" }));
@@ -90,7 +90,7 @@ test("la cita de la memoria es la del contrato, y se reconoce en un texto", () =
 test("base32 en minúscula: el alfabeto del contrato y sin relleno", () => {
     const cinco = base32De("x", 5);
     assert.equal(cinco.length, 5);
-    assert.match(cinco, /^[a-z2-7]+$/, `fuera del alfabeto: ${cinco}`);
+    assert.match(cinco, /^[0-9a-hjkmnp-tv-z]+$/, `fuera del alfabeto: ${cinco}`);
     // Determinista y distinto para entradas distintas.
     assert.equal(base32De("x", 12), base32De("x", 12));
     assert.notEqual(base32De("x", 12), base32De("y", 12));

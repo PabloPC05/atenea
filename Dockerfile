@@ -25,9 +25,10 @@ RUN mkdir -p "$ATENEA_CORREO_DATOS" \
 
 USER node
 
-# Que el contenedor esté «vivo» es que la API conteste: sin firma contesta 401, que ya quiere decir que está en pie.
+# Que el contenedor esté «vivo» es que la API conteste la señal de vida: `GET /salud` sin firma contesta 200 con `{ ok, vivo }`
+# (con firma es la salud de verdad, que pide `leer`).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD node -e "fetch('http://127.0.0.1:'+(process.env.ATENEA_CORREO_PUERTO||8791)+'/salud').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
+    CMD node -e "fetch('http://127.0.0.1:'+(process.env.ATENEA_CORREO_PUERTO||8791)+'/salud').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
 EXPOSE 8791
 STOPSIGNAL SIGTERM

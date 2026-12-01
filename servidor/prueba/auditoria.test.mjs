@@ -17,7 +17,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -689,5 +689,137 @@ test("2.6: editar un borrador por IMAP deja un solo borrador en la carpeta del p
         assert.match(enBorradores[0].fuente.toString("utf8"), /Borrador editado/, "el que queda es el bueno");
     } finally {
         await s.cerrar();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 3.3. El nombre del adjunto: `filename` manda sobre `name`                                                           */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("3.3: con `name` y `filename` distintos, el adjunto se queda con el `filename`", async () => {
+    const { analizar } = await import("../mime.mjs");
+    const fuente = [
+        "From: Luis <luis@ejemplo.com>",
+        "To: Ana <ana@ejemplo.com>",
+        "Subject: Con dos nombres",
+        "Date: Mon, 02 Nov 2026 10:00:00 +0100",
+        "Message-ID: <dos-nombres@ejemplo.com>",
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/mixed; boundary="b1"',
+        "",
+        "--b1",
+        "Content-Type: text/plain; charset=utf-8",
+        "",
+        "El cuerpo.",
+        "--b1",
+        "Content-Type: application/pdf; name=\"el-que-no-es.pdf\"",
+        "Content-Disposition: attachment; filename=\"el-bueno.pdf\"",
+        "Content-Transfer-Encoding: base64",
+        "",
+        "JVBERi0xLjQK",
+        "--b1--",
+        ""
+    ].join("\r\n");
+    const analizado = analizar(Buffer.from(fuente, "utf8"));
+    const adjunto = (analizado.adjuntos ?? []).find(a => !a.enLinea);
+    assert.ok(adjunto, JSON.stringify(analizado.adjuntos));
+    assert.equal(adjunto.nombre, "el-bueno.pdf", `se guardó como «${adjunto.nombre}»`);
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 3.5. La base nace 0600 (ahí va la copia de todo el correo)                                                          */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("3.5: la base y sus ficheros del WAL nacen 0600, y su carpeta 0700", () => {
+    const carpeta = temporal("correo-auditoria-permisos-");
+    const ruta = join(carpeta, "correo.db");
+    const almacen = abrirAlmacen({ ruta, log: () => {} });
+    try {
+        almacen.guardarCuenta({ id: "aaaa111122", correo: "ana@ejemplo.com", tipo: "imap", nombre: "x", remitentes: [], config: {} });
+        const modo = r => (statSync(r).mode & 0o777).toString(8);
+        assert.equal(modo(ruta), "600", `la base nace ${modo(ruta)}`);
+        for (const sufijo of ["-wal", "-shm"]) {
+            if (existsSync(ruta + sufijo)) assert.equal(modo(ruta + sufijo), "600", `el ${sufijo} nace ${modo(ruta + sufijo)}`);
+        }
+        assert.equal((statSync(carpeta).mode & 0o777).toString(8), "700", "la carpeta de datos tiene que ser 0700");
+    } finally {
+        almacen.cerrar();
+        rmSync(carpeta, { recursive: true, force: true });
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* 3.9. Los secretos declarados por la API se quedan dentro de `secretos/`                                             */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("3.9: un alta con un secreto fuera de la carpeta de secretos se rechaza", async () => {
+    const s = montarSencillo();
+    try {
+        const cuentas = crearCuentasApi({
+            almacen: s.almacen,
+            conectores: { imap: async () => { throw new Error("no"); }, gmail: () => { throw new Error("no"); }, olvidar: () => {} },
+            secretos: s.carpeta,
+            clientes: {},
+            publica: "https://atenea.ejemplo.com",
+            urls: {},
+            log: () => {}
+        });
+        // Un fichero de fuera de la carpeta de secretos: no se lee ni se manda a nadie.
+        assert.throws(
+            () => cuentas.alta({
+                correo: "ana@ejemplo.org", tipo: "imap",
+                config: { imap: { host: "imap.ejemplo.com", clave: { fichero: "/etc/passwd" } } }
+            }),
+            e => e.codigoTexto === "secreto_fuera",
+            "se aceptó un secreto de fuera de la carpeta de secretos"
+        );
+        // Y con `..` tampoco.
+        assert.throws(
+            () => cuentas.alta({
+                correo: "ana@ejemplo.org", tipo: "imap",
+                config: { imap: { host: "imap.ejemplo.com", clave: { fichero: "../../etc/passwd" } } }
+            }),
+            e => e.codigoTexto === "secreto_fuera"
+        );
+        // Dentro sí: se guarda con su nombre, sin ruta.
+        const bien = cuentas.alta({
+            correo: "ana@ejemplo.org", tipo: "imap",
+            config: { imap: { host: "imap.ejemplo.com", clave: { fichero: "ana.clave" } } }
+        });
+        assert.equal(almacenCuenta(s.almacen, bien.cuenta.id).config.imap.clave.fichero, "ana.clave");
+    } finally {
+        s.cerrar();
+    }
+});
+
+/** La cuenta guardada, por su id. */
+const almacenCuenta = (almacen, id) => almacen.cuentas().find(c => c.id === id);
+
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* `/salud` sin firma: la señal de vida que pide la batería de la puerta                                               */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("/salud sin firma dice que está vivo y no cuenta nada; con firma, la salud de verdad", async () => {
+    const api = await levantarApiDeJuguete({
+        llamar: async () => ({}),
+        salud: async () => ({ cola: 3, cuentas: { algo: "privado" } })
+    });
+    try {
+        const sinFirma = await fetch(`http://127.0.0.1:${api.puerto}/api/v1/correo/salud`);
+        assert.equal(sinFirma.status, 200, "la señal de vida no puede pedir firma (la batería de la puerta la pide sin ella)");
+        const cuerpo = await sinFirma.json();
+        assert.equal(cuerpo.ok, true);
+        assert.equal(cuerpo.vivo, true);
+        assert.equal("cola" in cuerpo, false, "sin firma no se cuenta nada de dentro");
+        assert.equal("cuentas" in cuerpo, false);
+        // Con la firma, lo de siempre.
+        const conFirma = await api.pedir("GET", "/api/v1/correo/salud");
+        assert.equal(conFirma.estado, 200, JSON.stringify(conFirma.json));
+        assert.equal(conFirma.json.cola, 3);
+        // Una firma que no vale sigue dando 401 (la señal de vida no abre nada).
+        const mala = await api.pedir("GET", "/api/v1/correo/salud", { clave: "otra-clave-que-no-es-0123456789abcdef" });
+        assert.equal(mala.estado, 401);
+    } finally {
+        api.cerrar();
     }
 });

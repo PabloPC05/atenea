@@ -8,7 +8,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ import { levantarApiDeJuguete, CLAVE_PUERTA } from "./api-juguete.mjs";
 const esperar = ms => new Promise(r => setTimeout(r, ms));
 const AQUI = dirname(fileURLToPath(import.meta.url));
 /** La forma de un id del contrato (§6): `c_` y 12 caracteres base32 en minúscula. */
-const ID_DE_CORREO = /^c_[a-z2-7]{12}$/;
+const ID_DE_CORREO = /^c_[0-9a-hjkmnp-tv-z]{12}$/;
 /** Donde se busca la batería de la puerta: `ATENEA_REPO` o un checkout hermano de este repo. */
 const REPO_ATENEA = process.env.ATENEA_REPO ?? resolve(AQUI, "../../atenea");
 const BATERIA = join(REPO_ATENEA, "paquetes", "contrato");
@@ -310,14 +310,58 @@ test("las cláusulas del contrato que esta app puede cumplir sola", async t => {
 });
 
 test("la batería de conformidad de la puerta (paquetes/contrato de atenea)", {
-    skip: existsSync(BATERIA) ? false : `no está ${BATERIA}: la batería de la puerta aún no existe en atenea (rama fase-1). ` +
-        "Cuando esté, `ATENEA_REPO=<checkout de atenea> node --test prueba/conformidad.test.mjs` la ejecuta. Ver docs/CONFORMIDAD.md."
+    skip: (() => {
+        if (!existsSync(join(BATERIA, "package.json"))) return `no está ${BATERIA}: la batería de la puerta no está en el checkout de atenea`;
+        if (!existsSync(join(BATERIA, "dist", "conformidad-cli.js"))) return `la batería está sin compilar (${join(BATERIA, "dist")}): \`npm run build -w paquetes/contrato\``;
+        return false;
+    })()
 }, async () => {
-    // El enganche: la batería de la puerta arranca este servidor con un `docker compose`/`nix run` suyo y lo interroga. Aquí solo
-    // se comprueba que está y que se puede lanzar; lo que diga de este servidor es lo que cuenta.
-    const paquete = join(BATERIA, "package.json");
-    assert.ok(existsSync(paquete), `la batería está sin su package.json: ${paquete}`);
-    const { spawnSync } = await import("node:child_process");
-    const r = spawnSync(process.execPath, ["--test"], { cwd: BATERIA, encoding: "utf8", timeout: 600_000 });
-    assert.equal(r.status, 0, `la batería de la puerta no pasó:\n${r.stdout}\n${r.stderr}`);
+    // La batería de la puerta se lanza contra la API de verdad: se levanta una con su juguete, se le pasa la clave por un fichero (como
+    // en una instalación) y se ejecuta `atenea-conformidad`. Lo que diga de este servidor es lo que cuenta.
+    const s = montar();
+    const carpetaClave = mkdtempSync(join(tmpdir(), "correo-conformidad-clave-"));
+    const rutaClave = join(carpetaClave, "clave");
+    writeFileSync(rutaClave, `${CLAVE_PUERTA}\n`, { mode: 0o600 });
+    const api = await levantarApiDeJuguete({
+        llamar: (accion, argumentos, contexto) => s.motor.llamar(accion, argumentos, contexto),
+        idempotencia: s.almacen.idempotencia, guardarIdempotencia: s.almacen.guardarIdempotencia,
+        reservarIdempotencia: s.almacen.reservarIdempotencia, liberarIdempotencia: s.almacen.liberarIdempotencia,
+        // Los eventos, como los monta el servicio (con el replay dentro de `suscribir`).
+        eventos: {
+            suscribir: (fn, { desde = 0 } = {}) => {
+                for (const e of s.almacen.eventos({ desde, limite: 100 })) {
+                    fn({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos });
+                }
+                return s.almacen.escuchar(e => fn({ tipo: e.tipo, id: e.id, fecha: new Date(e.hora).toISOString(), datos: e.datos }));
+            }
+        }
+    });
+    try {
+        // Con `spawn` y no `spawnSync`: la API que se está comprobando vive en **este** proceso, y una llamada síncrona le deja el bucle
+        // de eventos parado, así que la batería se moriría esperando a un servidor que no puede contestar.
+        const { spawn } = await import("node:child_process");
+        const r = await new Promise((resolver, rechazar) => {
+            const hijo = spawn(process.execPath, [
+                join(BATERIA, "dist", "conformidad-cli.js"),
+                "--url", `http://127.0.0.1:${api.puerto}`, "--clave", rutaClave, "--app", "correo"
+            ], { stdio: ["ignore", "pipe", "pipe"] });
+            let salida = "";
+            let errores = "";
+            hijo.stdout.on("data", d => { salida += d; });
+            hijo.stderr.on("data", d => { errores += d; });
+            const plazo = setTimeout(() => {
+                hijo.kill("SIGKILL");
+                rechazar(new Error("la batería de la puerta no acabó en dos minutos"));
+            }, 120_000);
+            hijo.on("error", e => { clearTimeout(plazo); rechazar(e); });
+            hijo.on("close", codigo => { clearTimeout(plazo); resolver({ codigo, salida, errores }); });
+        });
+        assert.equal(r.codigo, 0, `la batería de la puerta no pasó:\n${r.salida}\n${r.errores}`);
+        assert.match(r.salida, /0 mal/, `la batería dijo algo que no es «0 mal»:\n${r.salida}`);
+    } finally {
+        api.cerrar();
+        await esperar(10);
+        s.cerrar();
+        rmSync(carpetaClave, { recursive: true, force: true });
+    }
 });

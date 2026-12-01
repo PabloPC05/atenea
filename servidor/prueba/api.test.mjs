@@ -225,7 +225,7 @@ test("`buscar` (§7) devuelve la forma del contrato, y `resolver` y `usos` la su
         assert.equal(r.json.total, 1, "el total exacto");
         const [uno] = r.json.resultados;
         assert.deepEqual(Object.keys(uno).sort(), ["fecha", "id", "resumen", "ruta_web", "tipo", "titulo"], "faltan o sobran campos del §7");
-        assert.match(uno.id, /^c_[a-z2-7]{12}$/, "el id es el `c_` del contrato");
+        assert.match(uno.id, /^c_[0-9a-hjkmnp-tv-z]{12}$/, "el id es el `c_` del contrato");
         assert.equal(uno.tipo, "correo");
         assert.equal(uno.titulo, "Café pendiente");
         assert.equal(uno.ruta_web, `/correo/correo/${uno.id}`);

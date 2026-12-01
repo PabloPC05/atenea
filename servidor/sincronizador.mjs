@@ -8,7 +8,7 @@
 // - Gmail no tiene IDLE: se pregunta por su historial cada pocos segundos (una llamada barata que casi siempre vuelve vacía) y,
 //   al volver a la web, se pregunta enseguida. Si el `historyId` es tan viejo que Google ya no lo conoce, se vuelve a traer la
 //   ventana entera: mejor eso que quedarse sin ver correo para siempre.
-// - **La cuota de Gmail se cuida**: es por usuario y la comparten Atenea web, el avisador y los agentes, así que las peticiones van de
+// - **La cuota de Gmail se cuida**: es por usuario y la comparten la web del correo, el avisador y los agentes, así que las peticiones van de
 //   pocas en pocas (`loteGmail`), el cupo de `cuota.mjs` las separa en el tiempo y un 403 de cuota o un 429 paran la cuenta con una
 //   espera creciente con azar, no con el reloj de 15 s. Los cuerpos, poco a poco (`cuerposGmailPorPasada`): primero los metadatos.
 // - IMAP va por carpetas, como cualquier cliente: se guarda `UIDVALIDITY` y `UIDNEXT` de cada una. Si el servidor cambia la
@@ -60,7 +60,7 @@ export function crearSincronizador({
     cadaMs = 5 * 60_000, cadaGmailMs = 15_000, vigilarMs = 25 * 60_000,
     conIdle = true, lote = 50, cuerpoLote = 25, cuerpoTope = 1024 * 1024,
     // Gmail: pocas peticiones a la vez (el cupo de `cuota.mjs` ya las separa en el tiempo) y los cuerpos poco a poco. La cuota es
-    // por usuario y la comparten Atenea web, el avisador y los agentes: la primera sincronización de verdad hizo 155 rechazos en 5
+    // por usuario y la comparten la web del correo, el avisador y los agentes: la primera sincronización de verdad hizo 155 rechazos en 5
     // minutos por ir a saco, y puede dejar sin Gmail a lo de siempre.
     loteGmail = 4, cuerposGmailPorPasada = 5,
     // `cuotaBaseMs` es a la vez el mínimo de la espera: siempre crece desde ahí, y `cuotaMaxMs` la corta.
@@ -646,10 +646,10 @@ export function crearSincronizador({
 
     /**
      * Sincroniza una cuenta ahora (si ya hay una pasada suya en marcha, espera a esa) y dice qué ha traído. Es lo que piden las
-     * pruebas, el arranque y la ventana de Atenea web al volver a la web.
+     * pruebas, el arranque y la ventana de la web al volver a ella.
      *
      * Si la cuenta está esperando por cuota (un 403 de Gmail o un 429), no se llama al proveedor: se contesta `esperando: true` con
-     * lo que queda de espera. Así el reloj de 15 s no vuelve a insistir: la cuota es por usuario y la comparten Atenea web, el
+     * lo que queda de espera. Así el reloj de 15 s no vuelve a insistir: la cuota es por usuario y la comparten la web del correo, el
      * avisador y los agentes.
      */
     async function sincronizar(cuentaId) {

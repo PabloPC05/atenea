@@ -147,10 +147,12 @@ in
         ExecStart = "${cfg.package}/bin/atenea-correo";
         Restart = "always";
         RestartSec = 5;
-        # La carpeta de datos y sus permisos (0700: dentro están los secretos).
-        StateDirectory = "atenea-correo";
-        StateDirectoryMode = "0700";
+        # La carpeta de datos y sus permisos (0700: dentro están los secretos). `StateDirectory` de systemd solo sabe crear carpetas
+        # bajo `/var/lib`, y `datos` es configurable: se pide solo cuando la carpeta es de ahí, y si no, la crea el `ExecStartPre`
+        # (antes de bajar privilegios). Antes estaba fijo en `atenea-correo` aunque `datos` fuera otro, así que systemd creaba una
+        # carpeta que no se usaba y `WorkingDirectory` podía apuntar a una que no existía (auditoría del PR #2, punto 3.6).
         WorkingDirectory = cfg.datos;
+        ExecStartPre = "+${pkgs.coreutils}/bin/mkdir -p ${cfg.datos} && ${pkgs.coreutils}/bin/chmod 0700 ${cfg.datos}";
         # Nada de privilegios que no hagan falta.
         NoNewPrivileges = true;
         PrivateTmp = true;
@@ -161,6 +163,9 @@ in
         AmbientCapabilities = "";
         RestrictAddressFamilies = [ "AF_INET" "AF_INET6" "AF_UNIX" "AF_NETLINK" ];
         UMask = "0077";
+      } // lib.optionalAttrs (lib.hasPrefix "/var/lib/" cfg.datos) {
+        StateDirectory = lib.removePrefix "/var/lib/" cfg.datos;
+        StateDirectoryMode = "0700";
       } // lib.optionalAttrs (cfg.clavePuertaFile != null) {
         LoadCredential = "clave-puerta:${cfg.clavePuertaFile}";
       };

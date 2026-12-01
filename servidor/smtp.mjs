@@ -1,4 +1,4 @@
-// Cliente SMTP sin dependencias para `servidor-correo`: TLS implícito (465) o STARTTLS (587), AUTH PLAIN/LOGIN/XOAUTH2,
+// Cliente SMTP sin dependencias para el servidor de correo de Atenea: TLS implícito (465) o STARTTLS (587), AUTH PLAIN/LOGIN/XOAUTH2,
 // EHLO con caída a HELO, DATA con los puntos duplicados y errores clasificados para la cola de envío.
 //
 //   const correo = new ClienteSmtp({ host: "smtp.gmail.com", port: 465, usuario, contrasena })

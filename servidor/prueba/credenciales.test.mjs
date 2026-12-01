@@ -1,6 +1,6 @@
 // El `refresh_token` que rota: Microsoft (y a veces Google) devuelven uno NUEVO en cada renovación del permiso. Si el servidor
 // se queda con el del archivo, el día que el viejo caduque la cuenta deja de renovar y no hay forma de arreglarlo sin volver a
-// autorizar a mano. Atenea web (`correo.js`, `tokenMicrosoft`) y el avisador (`avisador.mjs`) ya lo guardan; aquí se hace igual.
+// autorizar a mano. La web del correo y el avisador ya lo guardan así; aquí se hace igual.
 //
 //   · un refresh que devuelve token nuevo → el fichero de secreto cambia (0600, sin temporales) y la siguiente renovación usa
 //     el nuevo;
@@ -8,7 +8,7 @@
 //   · si no se puede escribir → se dice en el journal, el valor no sale en el aviso y el token nuevo no se pierde: la
 //     renovación siguiente usa el de memoria.
 //
-// `node --test hosts/servidor/correo-servidor/prueba/`.
+// `node --test servidor/prueba/`.
 
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -9,13 +9,14 @@ en [Lo que cambia respecto al prototipo](#lo-que-cambia-respecto-al-prototipo).
 - **Quien llama es la puerta**, no la app: cada petición llega firmada. El servidor no mira ni guarda quién es; decide con los
   permisos que le llegan y, si no cuadra la firma, contesta `401` antes de mirar nada más.
 - `Authorization` **no** se usa: la credencial de la app se queda en la puerta. Aquí llegan estas cabeceras:
-  - `X-Atenea-Sujeto`: `sesion:<id>`, `dispositivo:<id>` o `agente:<id>`;
+  - `X-Atenea-Sujeto`: `sesion:<id>`, `dispositivo:<id>`, `agente:<id>` o `anonimo` (las rutas públicas del contrato §3);
   - `X-Atenea-Permisos`: `leer`, `enviar`, `gestionar` (separados por coma; `gestionar` incluye los otros dos);
   - `X-Atenea-Hora`: epoch en milisegundos;
   - `X-Atenea-Firma`: HMAC-SHA256 en hex (minúscula) de
     `<método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>`, con la clave que comparten la puerta y
     este servidor.
-- La firma vale **±30 s**. Sin clave configurada, el servidor **falla cerrado**: `503` y no atiende nada.
+- La firma vale **±30 s** y **no vale dos veces**: una firma que ya se aceptó, repetida dentro de la ventana (60 s, contrato §4.4
+  desde la v0.2), contesta `401 firma_repetida`. Sin clave configurada, el servidor **falla cerrado**: `503` y no atiende nada.
 - La ruta de la firma es la que llega, con su barra de consulta tal cual (`/api/v1/correo/correos?limite=20`). El prefijo de la
   puerta puede venir entero, a medias o quitado: `/api/v1/correo/buscar`, `/api/v1/buscar` y `/buscar` son el mismo recurso,
   porque la puerta reparte por prefijo y no siempre quita los mismos trozos.
@@ -46,7 +47,7 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 
 | Método | Ruta | Permiso | Qué hace |
 |---|---|---|---|
-| `GET` | `/salud` | `salud` | cómo va: cuentas, sincronización, pendientes de metadatos, espera por cuota y cola de escrituras |
+| `GET` | `/salud` | **ninguno sin firma** (señal de vida) / `salud` (con firma) | sin firma, `{ ok, servicio, vivo }` y nada más: la señal de vida que pide la batería de la puerta. Con firma, cómo va: cuentas, sincronización, pendientes de metadatos, espera por cuota, cola y envíos |
 | `GET` | `/buscar?q=&limite=&cuenta=&carpeta=` | `buscar` | búsqueda (§7): `{ total, resultados: [ { id, tipo, titulo, resumen, fecha, ruta_web } ] }` |
 | `GET` | `/correos?limite=&despues=&q=&carpeta=&cuenta=&desde=&hasta=&no_leidos=` | `correos` | la lista paginada: `{ correos, siguiente }` |
 | `GET` | `/correos/<id>?marcar_leido=` | `leer`; con `marcar_leido` (`1`/`true`, o cualquier cosa menos `0`/`false`), `gestionar` | un correo entero (baja el cuerpo si no está en la copia); con `marcar_leido` lo marca como leído en el proveedor |
@@ -217,7 +218,8 @@ data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":
   evento va una sola vez).
 - `correo_nuevo` lleva `datos.avisar: true`: es el que la puerta convierte en aviso al iPhone.
 - Hay un cupo de flujos abiertos aparte del de peticiones: si se llena, `503 demasiados_flujos`.
-- Un latido cada 25 s para que no se caiga la conexión.
+- Un latido cada 25 s para que no se caiga la conexión. El latido **no** revalida la firma: el flujo vive hasta que la puerta
+  cierra la conexión (es la única que sabe si un dispositivo o una sesión siguen valiendo).
 
 ## Límites
 

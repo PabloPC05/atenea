@@ -1,7 +1,7 @@
 // La cuota de la API de Gmail: el cupo de peticiones por cuenta y la espera cuando Google dice que no.
 //
 // La cuota de Gmail es **por usuario y por minuto** (15.000 unidades, y 250 por segundo), y la comparten todos los clientes que usan
-// el mismo cliente OAuth y la misma cuenta: Atenea web, el avisador de correo y la CLI `correo` de los agentes. Por eso este servicio
+// el mismo cliente OAuth y la misma cuenta: la web del correo, el avisador y la CLI `correo` de los agentes. Por eso este servicio
 // no puede ir a su aire: si se come la cuota, deja sin Gmail a lo de siempre, y el síntoma aparece allí, no aquí (pasó en el primer
 // arranque del prototipo con cuentas de verdad: 155 rechazos en 5 minutos, «Quota exceeded for quota metric Total Query Cost and
 // limit Units per minute per user»).
@@ -9,7 +9,7 @@
 // - **`costeDeGmail`**: lo que cuesta cada petición, según la tabla de cuotas de la API de Gmail. Lo que no está en la tabla se
 //   cuenta como 5 (una lectura): mejor pasarse de prudente que quedarse corto.
 // - **`crearCupo`**: un cubo por cuenta, con ventana deslizante. `gastar(unidades)` espera lo que haga falta y solo entonces deja
-//   hacer la petición. El tope por defecto es 1.500 unidades por minuto: una décima parte de lo que da Google, para que Atenea web, el
+//   hacer la petición. El tope por defecto es 1.500 unidades por minuto: una décima parte de lo que da Google, para que la web del correo, el
 //   avisador y los agentes sigan teniendo su parte.
 // - **`esperaCreciente`**: para cuando aun así Google contesta 403 de cuota o 429. Crece de forma exponencial con azar (entre el
 //   75% y el 125% del tope), así dos cuentas no vuelven a pedir a la vez, y tiene un máximo para no quedarse dormido para siempre.

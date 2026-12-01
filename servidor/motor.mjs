@@ -8,7 +8,7 @@
 //   `cola` del almacén y se reintenta sola: nada se pierde si el servidor se cae, y la ventana recibe «pendiente» en vez de un
 //   error que le haga creer que no se hizo.
 // - **Leer nunca espera al proveedor**: los cuerpos y los adjuntos se bajan al pedirlos si no están en la copia, y se quedan.
-// - **Reglas**: los filtros de servidor, iguales para todas las cuentas, se aplican al correo nuevo de Recibidos al sincronizar (y a mano
+// - **Reglas**: los filtros, iguales para todas las cuentas, se aplican al correo nuevo de Recibidos al sincronizar (y a mano
 //   con `aplicar_regla`). `alLlegarCorreo` es el enganche para lo que vendrá después (webhooks, análisis con la memoria, el aviso de
 //   ntfy): aquí solo se aplican las reglas.
 // - **Modo solo lectura** (`soloLectura`, `ATENEA_CORREO_SOLO_LECTURA=1`): la lista `SOLO_LEER` es lo único que pasa. Todo lo demás
@@ -163,7 +163,7 @@ const OBLIGATORIO = {
  * Crea el motor. `sincronizador` es opcional: con él, `al_dia` fuerza una pasada; sin él (pruebas), las acciones de escritura
  * funcionan igual y solo falta ese atajo.
  *
- * `soloLectura` (el prototipo de servidor arranca así) cierra todas las escrituras: ver `SOLO_LEER`.
+ * `soloLectura` (el prototipo arrancaba así) cierra todas las escrituras: ver `SOLO_LEER`.
  */
 export function crearMotor({
     almacen, conectores, sincronizador = null, motor = null, log = () => {}, ahora = () => Date.now(), soloLectura = false,
@@ -281,10 +281,10 @@ export function crearMotor({
      * Hace una escritura en el proveedor. Si falla por algo que puede pasar (red, 5xx, un corte), la deja en la cola y devuelve
      * `{ pendiente: true }`; si falla por algo que no va a mejorar (un 400, un mensaje que ya no está), lanza el error.
      *
-     * `puedeHaberSalido`: la orden no se puede repetir a ciegas (mandar un correo). Si el fallo no dice claramente que no salió,
-     * se apunta **sin confirmar** y no se reintenta sola: más vale un correo sin mandar que dos iguales en el buzón de nadie.
+     * Aquí no se encola nunca un envío: los envíos van por su tabla (`envios`), donde un «no sé si salió» se resuelve comprobando
+     * el `Message-ID` con el proveedor. El `sin_confirmar` de la cola era código muerto (auditoría del PR #2, punto 3.8).
      */
-    async function escribir(cuenta, accion, argumentos, hacer, { puedeHaberSalido = false } = {}) {
+    async function escribir(cuenta, accion, argumentos, hacer) {
         // El segundo cerrojo del modo solo lectura: `llamar` ya no deja llegar aquí, y lo que se cuele por dentro (las reglas del
         // correo nuevo) se para también. Aquí no hay cola: no se apunta nada para después.
         if (soloLectura) throw noSePuedeEscribir(accion);
@@ -294,12 +294,11 @@ export function crearMotor({
             const temporal = e?.temporal === true || ["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EAI_AGAIN"].includes(e?.code);
             if (!temporal) throw e;
             if (colaEnCurso.getStore()) throw e;
-            const sinConfirmar = puedeHaberSalido && !seguroQueNoSalio(e);
-            const id = almacen.encolar({ cuenta: cuenta.id, accion, argumentos, error: e.message, sinConfirmar });
-            log(sinConfirmar ? "envío sin confirmar: el proveedor pudo aceptarlo" : "escritura en cola: el proveedor no responde", {
+            const id = almacen.encolar({ cuenta: cuenta.id, accion, argumentos, error: e.message });
+            log("escritura en cola: el proveedor no responde", {
                 cuenta: cuenta.id, accion, cola: id, error: e.message
             });
-            return { pendiente: true, ...(sinConfirmar ? { sin_confirmar: true } : {}), cola: Number(id), motivo: e.message };
+            return { pendiente: true, cola: Number(id), motivo: e.message };
         }
     }
 

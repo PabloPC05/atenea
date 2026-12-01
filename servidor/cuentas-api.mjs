@@ -20,6 +20,50 @@ import { FalloApi } from "./motor.mjs";
 import { guardarSecretoDeCuenta, idNuevo, normalizarCuenta } from "./cuentas.mjs";
 import { canjearCodigo, nuevoPkce, urlDeAutorizacion } from "./oauth.mjs";
 
+/**
+ * Una declaración de secreto que llega por la API (`{ fichero: "/…" }`, `{ variable: "…" }` o `{ valor: "…" }`) se queda dentro
+ * de la carpeta de secretos del servicio: quien tiene `gestionar` es el dueño, pero no tiene por qué poder hacer que el servidor
+ * lea un fichero cualquiera de la máquina y lo mande al servicio de tokens (auditoría del PR #2, punto 3.9). Solo se acepta el
+ * nombre de un fichero de esa carpeta (`google-cliente-secreto`, `ana.refresco`…) o su ruta absoluta dentro de ella.
+ */
+function declaracionDentroDeSecretos(valor, base) {
+    if (!valor || typeof valor !== "object" || Array.isArray(valor)) return valor;
+    const copia = { ...valor };
+    if (typeof copia.fichero === "string" && copia.fichero) {
+        const nombre = copia.fichero.replace(/^.*\//, "");
+        if (copia.fichero.includes("/") && !copia.fichero.startsWith(`${String(base).replace(/\/+$/, "")}/`)) {
+            throw fallo(`el fichero de un secreto tiene que estar en la carpeta de secretos: ${copia.fichero}`, 400, "secreto_fuera");
+        }
+        if (!/^[A-Za-z0-9._-]{1,120}$/.test(nombre) || nombre === "." || nombre === "..") {
+            throw fallo(`el nombre de un fichero de secreto no vale: ${copia.fichero}`, 400, "secreto_fuera");
+        }
+        copia.fichero = nombre;
+    }
+    return copia;
+}
+
+/** Todas las declaraciones de secreto de una configuración de cuenta, miradas una a una. */
+function configDentroDeSecretos(config, base) {
+    if (!config || typeof config !== "object") return config;
+    const salida = { ...config };
+    if (salida.oauth && typeof salida.oauth === "object") {
+        const o = { ...salida.oauth };
+        for (const campo of ["cliente", "secreto", "refresco"]) {
+            if (campo in o) o[campo] = declaracionDentroDeSecretos(o[campo], base);
+        }
+        salida.oauth = o;
+    }
+    if (salida.imap && typeof salida.imap === "object") {
+        salida.imap = { ...salida.imap };
+        if ("clave" in salida.imap) salida.imap.clave = declaracionDentroDeSecretos(salida.imap.clave, base);
+    }
+    if (salida.smtp && typeof salida.smtp === "object") {
+        salida.smtp = { ...salida.smtp };
+        if ("clave" in salida.smtp) salida.smtp.clave = declaracionDentroDeSecretos(salida.smtp.clave, base);
+    }
+    return salida;
+}
+
 /** Lo que vive un `state` del consentimiento: corto, para que un enlace que se quedó abierto no sirva mañana. */
 const VIDA_ESTADO_MS = 10 * 60_000;
 
@@ -48,8 +92,7 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
                 proveedor: c.config.oauth.proveedor,
                 autorizada: Boolean(c.config.oauth.refresco?.fichero && existsSync(join(secretos, c.config.oauth.refresco.fichero)))
             }
-            : null,
-        solo_lectura: almacen.estado(`cuenta:solo-lectura:${c.id}`) === true || undefined
+            : null
     });
 
     const listar = () => almacen.cuentas().map(publica_);
@@ -86,7 +129,8 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
         if (almacen.cuentas().some(c => c.correo.toLowerCase() === cuenta.correo.toLowerCase())) {
             throw fallo(`ya hay una cuenta con la dirección ${cuenta.correo}`, 409, "cuenta_repetida");
         }
-        const config = { ...cuenta.config };
+        // Las declaraciones de secreto que vienen en la petición no pueden sacar al servidor de su carpeta de secretos.
+        const config = configDentroDeSecretos({ ...cuenta.config }, secretos);
         // Los servidores: los del preset, o los que diga la petición (host y puerto de IMAP y SMTP).
         if (datos.servidores) config.imap = { ...(config.imap ?? {}), ...(datos.servidores.imap ?? {}) };
         if (datos.servidores?.smtp) config.smtp = { ...(config.smtp ?? {}), ...datos.servidores.smtp };
@@ -97,7 +141,8 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
             throw fallo("una cuenta IMAP necesita su servidor (servidores.imap.host) o un preset (icloud, gmail, microsoft…)", 400, "falta_servidor");
         }
         // El permiso: contraseña de aplicación, o OAuth (con el cliente de la instalación si no dice otro).
-        const oauthPedido = datos.oauth ?? (typeof datos.contrasena === "string" || datos.clave ? null : null);
+        // El permiso OAuth se pide con `oauth` en el alta; una cuenta de Gmail sin él (ni sin contraseña) es un error más abajo.
+        const oauthPedido = datos.oauth ?? null;
         if (datos.contrasena || datos.clave) {
             const valor = String(datos.contrasena ?? datos.clave);
             const declaracion = guardarSecretoDeCuenta({ base: secretos, nombre: `${cuenta.id}.clave`, valor });
@@ -116,8 +161,7 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
                 ...(oauthPedido.inquilino ?? porDefecto.inquilino ? { inquilino: oauthPedido.inquilino ?? porDefecto.inquilino } : {}),
                 ...(porDefecto.secreto ? { secreto: porDefecto.secreto } : {}),
                 // La autorización llega después (`autorizar` → `oauth/volver`): el fichero se apunta ya, para saber dónde va.
-                refresco: { fichero: `${cuenta.id}.refresco` },
-                ...(proveedor === "microsoft" ? { ambito: undefined } : {})
+                refresco: { fichero: `${cuenta.id}.refresco` }
             };
             if (!datos.contrasena) delete config.imap?.clave;
         } else if (cuenta.tipo === "gmail") {

@@ -1,13 +1,13 @@
-// Gmail para el servidor de correo de servidor: la API REST de Google, con el permiso de la cuenta y su `historyId`, sin dependencias.
+// Gmail para el servidor de correo de Atenea: la API REST de Google, con el permiso de la cuenta y su `historyId`, sin dependencias.
 //
 // Lo que necesita el servidor es distinto de lo que necesitaba la CLI: no busca en el servidor cada vez, sino que se trae todo lo
 // que ha cambiado desde la última vez (`users.history.list` con `startHistoryId`) y guarda la copia. Además: enviar, borradores,
 // etiquetas, bajar un adjunto, y el `users.watch` de Pub/Sub **preparado** (se pide, no se llama solo: hace falta el tema y el
-// permiso de Google Cloud de servidor, ver el documento).
+// permiso de Google Cloud de la instalación, ver el documento).
 //
 // Los ids son los de siempre (`<cuenta>.g.<id de Gmail>`), así que lo que ya está escrito no cambia.
 //
-// La cuota de Gmail es por usuario y la comparten Atenea web, el avisador y los agentes, así que cada petición pasa antes por el cupo
+// La cuota de Gmail es por usuario y la comparten la web del correo, el avisador y los agentes, así que cada petición pasa antes por el cupo
 // de su cuenta (`cuota.mjs`) y un 403 de cuota o un 429 no se reintentan aquí: se lanzan con `cuota: true` y quien sincroniza
 // espera con `esperaCreciente`. Antes se reintentaba a los 700 ms y el bucle volvía cada 15 s: eso es lo que hizo 155 rechazos.
 //

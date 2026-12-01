@@ -189,10 +189,10 @@ describe("analizar: cuerpos y multicuerpo", () => {
     });
 
     it("multipart/related: la imagen que usa el html va incrustada y no cuenta como adjunto", () => {
-        const html = `<p>Firma</p><img src="cid:firma-servidor">`;
+        const html = `<p>Firma</p><img src="cid:firma-atenea">`;
         const interior = partes("rel", [
             ["Content-Type: text/html; charset=utf-8", "", html],
-            ["Content-Type: image/png", "Content-ID: <firma-servidor>", "Content-Transfer-Encoding: base64", "", "UE5HUE5H"]
+            ["Content-Type: image/png", "Content-ID: <firma-atenea>", "Content-Transfer-Encoding: base64", "", "UE5HUE5H"]
         ]);
         const correo = analizar(mensaje(
             ["Subject: con firma", `Content-Type: multipart/related; boundary="rel"`],
@@ -202,7 +202,7 @@ describe("analizar: cuerpos y multicuerpo", () => {
         assert.equal(correo.adjuntos.length, 1);
         assert.equal(correo.adjuntos[0].incrustado, true);
         assert.equal(correo.adjuntos[0].indice, -1);
-        assert.equal(correo.adjuntos[0].contenidoId, "firma-servidor");
+        assert.equal(correo.adjuntos[0].contenidoId, "firma-atenea");
         assert.equal(correo.adjuntos[0].nombre, "incrustado-1");
         assert.equal(correo.adjuntos[0].tamano, 6);
         // Sin text/plain, el texto sale del html.
@@ -602,7 +602,7 @@ describe("ida y vuelta: construir y volver a analizar", () => {
             ],
             enRespuestaA: "<padre@ejemplo.es>",
             referencias: ["<abuelo@ejemplo.es>", "<padre@ejemplo.es>"],
-            messageId: "<servidor-1@ejemplo.es>",
+            messageId: "<uno-1@ejemplo.es>",
             fecha
         };
 

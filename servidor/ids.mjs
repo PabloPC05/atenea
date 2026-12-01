@@ -7,15 +7,17 @@
 // - **Sin `Message-ID` no hay derivación posible**: se usa el sustituto que manda el contrato (cuenta + fecha + remitente +
 //   asunto). Ese id sigue siendo fijo, pero solo dentro de esta instalación (dos servidores no tienen por qué ponerse de acuerdo
 //   en la fecha que le pusieron a un correo que llegó sin cabecera).
-// - El alfabeto es el de base32 (RFC 4648) en minúscula, sin relleno: 12 caracteres son 60 bits de un sha256, de sobra para no
-//   chocar y estable entre ejecuciones y versiones de Node.
+// - El alfabeto es **base32 de Crockford en minúscula** (`0123456789abcdefghjkmnpqrstvwxyz`), sin relleno: es el que usa el paquete
+//   `@atenea/contrato` de la puerta, y el que encaja con los ejemplos del §6 (`c_3hq8z0v2k1ma` lleva `0` y `1`, que no están en el
+//   alfabeto de la RFC 4648). 12 caracteres son 60 bits de un sha256: de sobra para no chocar y estable entre ejecuciones y
+//   versiones de Node. Un id con `i`, `l`, `o` o `u` no es del contrato (auditoría del PR #2: la batería de la puerta lo comprueba).
 //
 // Sin dependencias.
 
 import { createHash } from "node:crypto";
 
-/** El alfabeto de base32 en minúscula (RFC 4648, sin relleno). */
-const ALFABETO = "abcdefghijklmnopqrstuvwxyz234567";
+/** El alfabeto de base32 de Crockford en minúscula (sin relleno), el mismo que el paquete del contrato de la puerta. */
+const ALFABETO = "0123456789abcdefghjkmnpqrstvwxyz";
 /** Los caracteres del id, sin el prefijo. */
 export const LARGO_ID = 12;
 /** El prefijo de los ids de correo (contrato, §6). */
@@ -71,8 +73,8 @@ export function idDeCorreo({ messageId = null, cuenta = "", fecha = 0, de = "", 
     return idDeSemilla([cuenta, segundos, String(de ?? "").trim().toLowerCase(), String(asunto ?? "").trim()].join("\u0000"));
 }
 
-/** ¿Tiene la forma de un id de correo de Atenea? */
-export const esIdCorreo = valor => new RegExp(`^${PREFIJO_CORREO}[a-z2-7]{${LARGO_ID}}$`).test(String(valor ?? ""));
+/** ¿Tiene la forma de un id de correo de Atenea? (base32 de Crockford: sin `i`, `l`, `o` ni `u`.) */
+export const esIdCorreo = valor => new RegExp(`^${PREFIJO_CORREO}[${ALFABETO}]{${LARGO_ID}}$`).test(String(valor ?? ""));
 
 /** La cita de la memoria para un correo (contrato, §6): `[correo: c_… · 2026-11-26 · «Asunto»]`. */
 export function citaDe({ id, fecha = null, asunto = "" } = {}) {

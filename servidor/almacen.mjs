@@ -21,7 +21,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { idDeCorreo } from "./ids.mjs";
 
@@ -299,7 +299,7 @@ export const VERSION_ESQUEMA = MIGRACIONES.length;
  */
 export function abrirAlmacen({ ruta, log = () => {} }) {
     if (typeof ruta !== "string" || !ruta) throw new Error("abrirAlmacen: falta la ruta de la base");
-    mkdirSync(dirname(ruta), { recursive: true });
+    mkdirSync(dirname(ruta), { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(ruta);
     // `auto_vacuum = INCREMENTAL` se pide ANTES de crear ninguna tabla: en una base nueva queda escrito en su cabecera desde el
     // primer arranque, así que el fichero devuelve el sitio de lo borrado (la poda de eventos y de correo viejo) sin crecer para
@@ -311,6 +311,9 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         log("la base ya existía sin auto_vacuum: se aplicará tras un VACUUM (o se borra y se vuelve a sincronizar)", { ruta });
     }
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    // La base y sus ficheros del WAL, del usuario del servicio y de nadie más (0600): ahí va la copia de todo el correo. En NixOS lo
+    // tapa `UMask`, pero en Docker y a mano nacía 0644 (auditoría del PR #2, punto 3.5).
+    soloElDueno(ruta);
     db.exec(ESQUEMA);
     migrar();
 
@@ -1177,7 +1180,10 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     };
 
     /** Ruega al fichero que suelte lo del WAL (para las copias de seguridad y las pruebas). */
-    const compactar = () => db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const compactar = () => {
+        db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        soloElDueno(ruta);
+    };
 
     return {
         db, ruta, hayFts: fts,
@@ -1214,6 +1220,20 @@ function DB_VALORES(m) {
     for (const c of CAMPOS) o[c] = c in m ? m[c] : (DEFAULTS[c] ?? null);
     if (!o.hilo) o.hilo = o.message_id ?? o.id;
     return o;
+}
+
+/**
+ * Deja el fichero de la base (y los del WAL) en 0600: el correo es de quien lo tiene, no del resto de la máquina. Si algo no está o
+ * el sistema no deja cambiarlo, se sigue: no es motivo para no arrancar.
+ */
+function soloElDueno(ruta) {
+    for (const fichero of [ruta, `${ruta}-wal`, `${ruta}-shm`]) {
+        try {
+            chmodSync(fichero, 0o600);
+        } catch {
+            /* no está (todavía) o no se puede */
+        }
+    }
 }
 
 const leerJson = (texto, porDefecto) => {

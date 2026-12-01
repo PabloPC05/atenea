@@ -54,7 +54,7 @@ test("un borrador nace en la versión 1 y se puede leer y editar con su versión
         const creado = await s.motor.llamar("guardar_borrador", {
             cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: "Borrador", texto: "Primera versión."
         });
-        assert.match(creado.id, /^c_[a-z2-7]{12}$/, "el id es el c_ del contrato");
+        assert.match(creado.id, /^c_[0-9a-hjkmnp-tv-z]{12}$/, "el id es el c_ del contrato");
         assert.equal(creado.version, 1);
 
         const leido = await s.motor.llamar("leer_borrador", { id: creado.id });
