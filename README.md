@@ -17,6 +17,7 @@ emparejados en las apps), el contrato que cumplen todas las aplicaciones (inicio
 librería compartida de las apps de Apple (`AteneaKit`), el comando `atenea` y el servidor MCP para agentes, y la instalación
 (módulo de NixOS e imagen de Docker).
 
-Una persona por instalación, por ahora. Licencia: [AGPL-3.0](LICENSE).
+Cada instalación usa su propio dominio con HTTPS, como Nextcloud o Immich; si no tienes, [`DOMINIO.md`](docs/DOMINIO.md)
+explica las alternativas. Una persona por instalación, por ahora. Licencia: [AGPL-3.0](LICENSE).
 
 > En desarrollo: todavía no hay una versión que instalar.
