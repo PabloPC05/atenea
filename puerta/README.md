@@ -175,6 +175,10 @@ En la imagen, la configuración se lee de `/etc/atenea/puerta.json` (y las `ATEN
 ella). El contenedor corre con el usuario `atenea-puerta` (uid 10001) y escucha en `0.0.0.0:8790`, así que el
 proxy de delante puede hablarle.
 
+**No publiques el puerto sin el proxy**: la puerta habla HTTP plano y las cookies van con `Secure`, que solo
+vale sobre HTTPS. El proxy del §3 (Caddy o el que sea) es el que pone el TLS; por eso el ejemplo publica en
+`127.0.0.1`.
+
 El módulo de NixOS está en `nixosModules.puerta` (y `nixosModules.default`, que es lo que pide el §9) y se
 configura con `services.atenea.puerta.*`; las claves de las apps **y la `.p8` de APNs** se pueden pasar como
 credenciales de systemd (`LoadCredential`), que es lo que recomienda el §9.
