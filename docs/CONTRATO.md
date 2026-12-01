@@ -1,0 +1,133 @@
+# El contrato común de Atenea (v0.1)
+
+Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
+versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
+
+## 1. Qué es Atenea
+
+- Una **suite de aplicaciones autoalojada**, en software libre (**AGPL-3.0**): cada persona la instala en su propio servidor.
+- **Una persona por instalación**, por ahora (el código no debe impedir varias más adelante: guarda el dueño de cada cosa).
+- **Aplicaciones**: **Correo** y **Archivos**, y las que vengan. Cada una tiene su servidor, su web y sus apps de Apple.
+- **La memoria** no es una aplicación: es una capa invisible que se construye a partir de los archivos, el correo y las
+  conversaciones con agentes, y la usan los agentes. Nada automático por ahora: los agentes la escriben cuando se les pide.
+- **Lo que no es Atenea**: lo particular de una instalación (en la de Pablo, su terminal de agentes, sus otros servicios y su panel
+  personal). Atenea no sabe nada de eso; al revés, sí: esas cosas usan Atenea por su comando y su MCP, como cualquier agente.
+
+## 2. Repos
+
+| Repo | Qué lleva |
+|---|---|
+| `atenea` (este) | la **puerta**, el inicio de sesión y los dispositivos, este contrato y su batería de pruebas de conformidad, `AteneaKit` (Swift), el comando `atenea` y el servidor MCP, y la instalación de la suite entera (Docker Compose y módulo de NixOS) |
+| `atenea-correo` | el servidor de correo, su web y la app de Correo para iPhone y Mac |
+| `atenea-archivos` | el servidor de archivos (carpeta, índice con IDs, enlaces), su web, la app de iPhone y, más adelante, la de Mac tipo Drive |
+| `atenea-memoria` | la memoria (notas en Markdown con git, su servidor y sus reglas) |
+
+Los repos están **interconectados por este contrato**, no por código compartido entre servidores: cada servidor se puede actualizar sin
+tocar los demás. Lo único compartido como código es `AteneaKit` (las apps de Apple) y, si hace falta, un paquete pequeño de
+utilidades del contrato para Node que publica este repo.
+
+## 3. Cómo se ejecuta
+
+```
+                       Internet (HTTPS)
+                              │
+                     ┌────────▼────────┐
+                     │  la puerta      │  atenea (este repo): una sola dirección, TLS por el proxy de delante
+                     │  /auth /disp... │  comprueba quién llama y reparte
+                     └──┬──────┬──────┬┘
+          /api/v1/correo│      │/api/v1/archivos     /api/v1/memoria (solo agentes)
+                ┌───────▼┐  ┌──▼────────┐  ┌──────────────┐
+                │ correo │  │ archivos  │  │   memoria    │   cada uno en 127.0.0.1:<su puerto>,
+                └────────┘  └───────────┘  └──────────────┘   solo acepta peticiones firmadas por la puerta
+```
+
+- **Una sola dirección pública** (en la instalación de Pablo, `atenea.ejemplo.com`), con HTTPS que pone el proxy de delante (Caddy
+  o el que use cada uno). Sin Tailscale ni VPN.
+- **La puerta** (este repo) es lo único expuesto. Rutas propias: `/auth/*` (passkeys), `/api/v1/dispositivos/*` (emparejar y revocar),
+  `/api/v1/buscar` (búsqueda en todas las apps), `/api/v1/eventos` (eventos de todas), `/salud`. El resto lo reparte por prefijo:
+  `/api/v1/<app>/…` → el servidor de esa app, quitando el prefijo. La web de cada app se sirve en `/<app>/`.
+- **Los servidores de las apps** escuchan solo en `127.0.0.1` (o un socket Unix) y **solo aceptan peticiones firmadas por la puerta**
+  (sección 4.4). Nunca se exponen directamente.
+- **Puertos por defecto**: puerta 8790, correo 8791, archivos 8792, memoria 8781. Todos configurables.
+
+## 4. Quién llama: sesiones, dispositivos y agentes
+
+### 4.1 El dueño, en la web: passkeys
+WebAuthn (passkeys) con el dominio de la instalación. La primera passkey se registra con un código de un solo uso que da la
+instalación al arrancar por primera vez (en el registro del servicio). Sesión en una cookie `HttpOnly`, `Secure`, `SameSite=Strict`,
+con caducidad; las peticiones que escriben con cookie exigen además `Sec-Fetch-Site: same-origin`. Recuperación: una orden de la
+instalación que da un enlace de un solo uso (nunca por la web).
+
+### 4.2 Las apps: dispositivos emparejados
+1. Con la sesión abierta en la web, el dueño pide «añadir dispositivo»: la puerta da un **código de un solo uso** (5 minutos) como QR y
+   como 8 caracteres legibles.
+2. La app manda el código y un nombre (`POST /api/v1/dispositivos/emparejar`) y recibe **una clave propia** (32 bytes aleatorios,
+   base64url) y los permisos que el dueño eligió. La app la guarda en el **Llavero** del aparato.
+3. Cada petición de la app lleva `Authorization: Bearer <clave>`. La puerta guarda solo el **sha256** de cada clave.
+4. Revocar (desde la web) vale en la petición siguiente.
+
+### 4.3 Los agentes
+Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permisos, que usan el comando `atenea` y el servidor MCP.
+
+### 4.4 Permisos y la firma hacia las apps
+- Permisos: **`leer`**, **`enviar`** (correo: enviar, responder, reenviar; archivos: compartir) y **`gestionar`** (todo lo que cambia:
+  marcar, mover, borrar, subir, carpetas, reglas…). `gestionar` incluye los otros dos; `enviar` incluye `leer`.
+- La puerta pasa a la app quién llama en cabeceras: `X-Atenea-Sujeto` (`sesion:<id>` | `dispositivo:<id>` | `agente:<id>`),
+  `X-Atenea-Permisos` (`leer,enviar,gestionar`), `X-Atenea-Hora` (epoch ms) y `X-Atenea-Firma` = HMAC-SHA256 en hex, con la clave
+  compartida puerta↔app, de `<método>\n<ruta con consulta>\n<sujeto>\n<permisos>\n<hora>\n<sha256 del cuerpo>`. La app rechaza (401)
+  cualquier petición sin firma válida o con más de 30 s de diferencia, y decide con `X-Atenea-Permisos` qué deja hacer (403 si no le
+  llega).
+- Cada app declara en su documentación qué permiso pide cada acción.
+
+## 5. Convenciones de la API
+- JSON en UTF-8, rutas en español y en minúsculas, versionadas: `/api/v1/…`.
+- Errores: el código HTTP que toque y `{ "error": { "codigo": "texto_corto", "mensaje": "frase en español" } }`.
+- Paginación: `?limite=` (por defecto 50, máximo 200) y `?despues=<cursor opaco>`; la respuesta lleva `siguiente` si hay más.
+- Fechas en ISO 8601 con zona (`2026-12-01T14:05:00Z`).
+- **Idempotencia**: toda escritura acepta `Idempotency-Key`; repetir la misma clave en 24 h devuelve la misma respuesta sin repetir el
+  efecto (imprescindible para enviar correo).
+- Límites de tamaño por app, documentados (413 si se pasan).
+
+## 6. IDs y citas
+| Qué | ID | Cita (para la memoria) |
+|---|---|---|
+| Documento | `f_` + 8 caracteres base32 en minúscula, fijo aunque el archivo se mueva o se renombre | `[doc: f_7k2m9xqa · Carpeta/archivo.pdf]` |
+| Correo | `c_` + 12 caracteres base32 en minúscula, derivados del `Message-ID` normalizado (si no tiene, de cuenta + fecha + remitente + asunto), fijo aunque se mueva de carpeta | `[correo: c_3hq8z0v2k1ma · 2026-11-26 · «Asunto»]` |
+| Nota | su ruta en la memoria | `[[nombre-de-la-nota]]` |
+
+Cada app sabe resolver sus IDs (`GET /api/v1/<app>/resolver/<id>`) y decir qué notas los citan (`…/usos/<id>`, a partir de la memoria).
+
+## 7. Búsqueda
+Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuelve
+`{ "total": n, "resultados": [ { "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ] }`. La puerta junta las de todas en
+`/api/v1/buscar`, por partes, con un plazo por app (una app lenta no frena a las demás).
+
+## 8. Eventos y avisos
+- Cada app tiene `GET /api/v1/eventos` (Server-Sent Events): `{ "tipo", "id", "fecha", "datos" }`, con `Last-Event-ID` para no perder
+  nada al reconectar. La puerta los junta en `/api/v1/eventos`.
+- **Avisos al iPhone**: la puerta guarda los tokens de APNs de cada dispositivo y la clave `.p8` de la instalación, y manda el aviso
+  cuando una app emite un evento que lo pide (correo nuevo). Ninguna app habla con Apple directamente.
+
+## 9. Configuración, secretos e instalación
+- Configuración por variables `ATENEA_*` y un archivo por app; **los secretos, en archivos** (credenciales de systemd o secretos de
+  Docker), nunca en variables que salgan en registros, nunca en git, nunca en la salida.
+- Cada servidor: un `Dockerfile` y un módulo de NixOS (`nixosModules.default`) en su repo. Este repo junta la suite: `docker compose`
+  con todas las piezas y un módulo de NixOS que las enciende juntas.
+- Datos de cada app en su carpeta (`/var/lib/atenea-<app>`), con su usuario.
+
+## 10. Apps de Apple
+- **SwiftUI, nativas**: una app por aplicación (Correo, Archivos), cada una para iPhone y con **su propia app de Mac** (mismo proyecto,
+  destinos separados). Versiones mínimas: las actuales menos una.
+- **`AteneaKit`** (Swift Package, en `apple/AteneaKit` de este repo): el cliente de la API, emparejar y guardar la clave en el
+  Llavero, los modelos comunes, los IDs y las citas, y la copia local (para usar sin conexión). Las apps lo usan como dependencia.
+- La copia local de cada app sigue al servidor y le manda los cambios; **el servidor manda** si hay diferencias.
+- Pruebas contra un **servidor de juguete** que cumple este contrato (lo da la batería de conformidad de este repo).
+
+## 11. Reglas para quien desarrolla
+- Español en código propio, comentarios, documentación, mensajes y commits.
+- Cabecera AGPL-3.0 donde toque y el `LICENSE` de este repo en cada uno.
+- **Ningún dato personal** en los repos (se publicarán): ni direcciones, ni dominios, ni nombres, ni rutas de nadie. Ejemplos inventados
+  (`ejemplo.com`).
+- **Nada contra servicios reales** en desarrollo ni en pruebas: juguetes y simuladores en `127.0.0.1`.
+- Pruebas para todo lo que se toque; nada se da por bueno sin pasarlas.
+- Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
