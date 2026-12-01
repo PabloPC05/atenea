@@ -38,6 +38,16 @@ final class EstadoAppPruebas: XCTestCase {
         )
     }
 
+    /// Espera a que pase algo (el juguete contesta en su hilo), hasta un segundo y medio.
+    private func esperar(_ condicion: @escaping () -> Bool, hasta segundos: Double = 1.5) async throws -> Bool {
+        let limite = Date().addingTimeInterval(segundos)
+        while Date() < limite {
+            if condicion() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return condicion()
+    }
+
     func testCargarTodoTraeCuentasYCarpetasYLaBandeja() async throws {
         let juguete = try CorreoJuguete()
         let estado = try montar(juguete)
@@ -336,6 +346,62 @@ final class EstadoAppPruebas: XCTestCase {
         XCTAssertFalse(estado.emparejado, "la clave revocada se borra")
         XCTAssertTrue(estado.aviso?.persistente ?? false)
         XCTAssertNil(try llavero.leer(servidor: juguete.base))
+    }
+
+    func testAlEmparejarSeEmpiezanAEscucharLosEventos() async throws {
+        let juguete = try CorreoJuguete()
+        let estado = EstadoApp(copia: try copiaVacia(), llavero: LlaveroEnMemoria())
+        estado.esperaDeEventos = .milliseconds(120)
+
+        // Sin aparato no hay flujo que abrir, y la app no se queda con la tarea puesta (era el fallo: se quedaba y el flujo
+        // no se abría nunca hasta reiniciar).
+        estado.empezarEventos()
+        XCTAssertEqual(juguete.recibidas.filter { $0.camino == "/api/v1/eventos" }.count, 0)
+
+        let bien = await estado.emparejar("ABCD2345", nombre: "Mac de pruebas", servidor: juguete.base)
+        XCTAssertTrue(bien)
+        XCTAssertTrue(estado.emparejado)
+
+        // Y se abre con la clave nueva, sin cerrar y abrir la app.
+        let abierto = try await esperar { juguete.recibidas.contains { $0.camino == "/api/v1/eventos" } }
+        XCTAssertTrue(abierto, "al emparejar tiene que abrirse el flujo de eventos")
+        estado.pararEventos()
+    }
+
+    func testElCodigoDelEmparejamientoSeLeeComoDiceElContrato() async throws {
+        let juguete = try CorreoJuguete()
+        let estado = EstadoApp(copia: try copiaVacia(), llavero: LlaveroEnMemoria())
+        // §4.2: da igual mayúsculas o minúsculas, y los guiones y los espacios se ignoran. La dirección va aparte: el QR lleva
+        // solo el código.
+        let bien = await estado.emparejar(" abcd-2345 ", nombre: "Mac de pruebas", servidor: juguete.base)
+        XCTAssertTrue(bien, "un código del §4.2 con guion y en minúscula tenía que valer: \(estado.aviso?.texto ?? "")")
+        let emparejado = juguete.recibidas.last { $0.camino == "/api/v1/dispositivos/emparejar" }
+        XCTAssertEqual(emparejado?.json["codigo"] as? String, "ABCD2345")
+
+        // La U no es del alfabeto del contrato: se dice antes de molestar a la puerta.
+        let otro = EstadoApp(copia: try copiaVacia(), llavero: LlaveroEnMemoria())
+        let conU = await otro.emparejar("ABCU2345", nombre: "Mac", servidor: juguete.base)
+        XCTAssertFalse(conU)
+        XCTAssertTrue(otro.aviso?.esError ?? false)
+        XCTAssertTrue(otro.aviso?.texto.contains("8 caracteres") ?? false)
+        XCTAssertFalse(juguete.recibidas.contains { $0.camino == "/api/v1/dispositivos/emparejar" && $0.json["codigo"] as? String == "ABCU2345" })
+    }
+
+    func testUnEnvioDudosoSeDesbloqueaAlDecirQueSeHaMirado() async throws {
+        let juguete = try CorreoJuguete()
+        juguete.estadoDelEnvio = "dudoso"
+        let estado = try montar(juguete)
+        await estado.cargarBandeja()
+
+        let envio = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Hola", texto: "Un saludo")
+        _ = await estado.enviar(envio)
+        XCTAssertFalse(estado.puedeMandar(envio), "no se manda otra vez a ciegas")
+
+        // Pero hay salida: quien lo mira en Enviados y ve que no salió, lo desbloquea.
+        estado.olvidarEnvioDudoso()
+        XCTAssertNil(estado.envioDudoso)
+        XCTAssertTrue(estado.puedeMandar(envio), "tiene que poder volver a mandarlo")
+        XCTAssertNil(estado.aviso, "el aviso de «pudo salir» se cierra con él")
     }
 
     func testLosEventosSeEscuchanSinMartillearElServidor() async throws {

@@ -61,6 +61,12 @@ public struct VistaRedactar: View {
                     Text("Este mensaje pudo salir y el servidor no lo confirma. Míralo en Enviados antes de mandarlo otra vez\(dudoso.aviso.map { ": \($0)" } ?? ".")")
                         .font(.callout)
                         .foregroundStyle(.orange)
+                    // El aviso no deja mandar el mismo borrador a ciegas, pero no puede dejar sin salida: quien lo mira en
+                    // Enviados y ve que no salió lo desbloquea desde aquí.
+                    Button("Ya lo he mirado: volver a mandarlo") {
+                        estado.olvidarEnvioDudoso()
+                    }
+                    .font(.callout)
                 }
             }
             .formStyle(.grouped)

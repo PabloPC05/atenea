@@ -105,22 +105,10 @@ public struct VistaEmparejar: View {
     private func emparejar() async {
         let direccion = servidor.trimmingCharacters(in: .whitespacesAndNewlines)
         let url = URL(string: direccion)
-        let invitacion: String
-        if let url, let codigoPuro = CodigoEmparejamiento(codigo) {
-            // Lo mismo que trae el QR de la puerta: `atenea://emparejar?codigo=…&servidor=…`.
-            var componentes = URLComponents()
-            componentes.scheme = "atenea"
-            componentes.host = "emparejar"
-            componentes.queryItems = [
-                URLQueryItem(name: "codigo", value: codigoPuro.valor),
-                URLQueryItem(name: "servidor", value: url.absoluteString)
-            ]
-            invitacion = componentes.url?.absoluteString ?? codigo
-        } else {
-            // Pegado del QR (que ya trae el servidor) o el código a secas.
-            invitacion = codigo
-        }
-        let bien = await estado.emparejar(invitacion, nombre: nombre, servidor: url)
+        // El QR de la puerta lleva el código y nada más (§4.2): lo que se lee del escáner o se escribe vale tal cual, y la
+        // dirección es la de la pantalla. Si lo pegado fuera un QR de una puerta de antes (`atenea://…`), `Invitacion` saca de
+        // ahí el código y su servidor.
+        let bien = await estado.emparejar(codigo, nombre: nombre, servidor: url)
         if bien { alTerminar() }
     }
 }

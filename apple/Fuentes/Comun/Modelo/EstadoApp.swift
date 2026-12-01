@@ -145,6 +145,8 @@ public final class EstadoApp {
     private var tareaDelAviso: Task<Void, Never>?
     private var tareaDeDeshacer: Task<Void, Never>?
     private var tareaDeEventos: Task<Void, Never>?
+    /// Cuál es la tarea de los eventos que manda: una que acaba no quita la que ha empezado después.
+    private var generacionDeEventos = 0
 
     /// Segundos que se guarda un envío para deshacerlo si el servidor no dice otra cosa.
     public var segundosParaDeshacer = 5
@@ -223,7 +225,7 @@ public final class EstadoApp {
     /// Empareja con lo que se ha escaneado o escrito (el QR o el código de 8 caracteres).
     public func emparejar(_ texto: String, nombre: String, servidor: URL?) async -> Bool {
         guard let invitacion = Invitacion(texto: texto) else {
-            avisar("Ese código no se entiende: son 8 caracteres, o el QR de la puerta.", esError: true)
+            avisar("Ese código no se entiende: son 8 caracteres del código de la puerta (sin I, L, O ni U), o su QR.", esError: true)
             return false
         }
         let destino = invitacion.servidor ?? servidor
@@ -248,6 +250,10 @@ public final class EstadoApp {
             cliente = ClienteCorreo(credencial: nueva)
             necesitaEmparejar = false
             avisar("Aparato emparejado. Ya puedes leer tu correo.")
+            // Los eventos se escuchan con la clave nueva (§8). La tarea de antes, si la había, se quedaba con la vieja: se para
+            // y se arranca otra, que es lo que faltaba para que el flujo se abriera al emparejar por primera vez.
+            pararEventos()
+            empezarEventos()
             await cargarTodo()
             return true
         } catch let error as ErrorAtenea {
@@ -261,6 +267,7 @@ public final class EstadoApp {
 
     /// Deja de usar este aparato (borra su clave del Llavero).
     public func desemparejar() {
+        pararEventos()
         if let credencial { try? llavero.borrar(servidor: credencial.servidor) }
         credencial = nil
         cliente = nil
@@ -505,6 +512,17 @@ public final class EstadoApp {
         return !(dudoso.asunto == envio.asunto && dudoso.para == envio.para)
     }
 
+    /// «Ya lo he mirado»: quien ha mirado Enviados y sabe que el correo no salió puede volver a mandarlo.
+    ///
+    /// Sin esto, el mismo borrador (mismo asunto y mismos destinatarios) no se podía mandar en toda la sesión: la app no
+    /// reintenta a ciegas, pero deja salir a quien lo ha comprobado.
+    public func olvidarEnvioDudoso() {
+        envioDudoso = nil
+        if aviso?.texto.hasPrefix("Pudo salir") == true {
+            cerrarAviso()
+        }
+    }
+
     /// Guarda el mensaje en Borradores sin enviarlo.
     @discardableResult
     public func guardarBorrador(_ envio: Envio) async -> Bool {
@@ -574,16 +592,25 @@ public final class EstadoApp {
         }
     }
 
-    /// Empieza a escuchar los eventos en una tarea de la app (la llama la raíz de cada plataforma).
+    /// Empieza a escuchar los eventos en una tarea de la app (la llama la raíz de cada plataforma, y `emparejar()` al terminar).
+    ///
+    /// Sin cliente no hay nada que escuchar: se vuelve sin dejar la tarea puesta, para que el emparejamiento pueda arrancarla.
     public func empezarEventos() {
-        guard tareaDeEventos == nil else { return }
+        guard cliente != nil, tareaDeEventos == nil else { return }
+        generacionDeEventos += 1
+        let generacion = generacionDeEventos
         tareaDeEventos = Task { [weak self] in
             await self?.escucharEventos()
+            // Al salir (un 401, un desemparejar o una tarea cancelada) la tarea deja de estar puesta, para que se pueda volver a
+            // arrancar. Solo la quita si sigue siendo la de ahora: `pararEventos()` y otra `empezarEventos()` dejan otra.
+            guard let self, self.generacionDeEventos == generacion else { return }
+            self.tareaDeEventos = nil
         }
     }
 
-    /// Deja de escuchar (al cerrar la app o al desemparejar).
+    /// Deja de escuchar (al cerrar la app, al desemparejar o al volver a emparejar).
     public func pararEventos() {
+        generacionDeEventos += 1
         tareaDeEventos?.cancel()
         tareaDeEventos = nil
     }

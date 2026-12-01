@@ -59,16 +59,21 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   `POST /api/v1/correo/acciones/<accion>` (el servidor acepta también `POST /api/v1/correo/<accion>`) con el objeto de argumentos en
   el cuerpo, y la app acepta que el resultado venga suelto o dentro de `{"resultado": …}`. Es el único sitio de la app que sabe de
   rutas (`ClienteCorreo`): si el servidor decide montarlo de otra manera, se cambia ahí y nada más.
-- **El QR y el código** (§4.2): el QR es `atenea://emparejar?codigo=ABCD2345&servidor=https://ejemplo.com` y el código se puede
-  escribir a mano (`ABCD-2345`). `Invitacion`, en `AteneaKit`, lee las dos cosas; una dirección sin HTTPS solo vale en `127.0.0.1`.
+- **El código y el QR** (§4.2, v0.4): el QR es **el código y nada más**, los ocho caracteres del alfabeto de Crockford
+  (`ABCD2345`); la dirección de la instalación se escribe en la pantalla, que la app ya sabe a quién habla. El código se puede
+  escribir a mano y se lee como dice el contrato: da igual mayúsculas o minúsculas, `I` y `L` valen por `1`, `O` por `0`, y los
+  espacios y los guiones se ignoran (un `U` no es del alfabeto y se dice antes de llamar a la puerta). `Invitacion`, en `AteneaKit`,
+  sigue leyendo el `atenea://…` de una puerta de antes; una dirección sin HTTPS solo vale en `127.0.0.1`.
 - **La retención y el «deshacer»** del envío los da el servidor: `enviar` contesta `{ id, envio, estado, retiene_hasta, deshacer }`.
   El `id` es el `c_…` del correo y **`envio` es el que pide `deshacer_envio`**; la app usa ese, y solo ofrece «deshacer» si el estado
   es `retenido`. Un `estado: "dudoso"` (`sin_confirmar`) no se ofrece para deshacer y se dice con un aviso que no se va solo: pudo
-  salir, hay que mirarlo en Enviados y no se vuelve a mandar el mismo borrador sin mirar.
+  salir, hay que mirarlo en Enviados y no se vuelve a mandar el mismo borrador sin mirar. **Y tiene salida**: en Redactar, un
+  «Ya lo he mirado: volver a mandarlo» desbloquea ese borrador cuando se ha comprobado que no salió.
 - **Sin conexión**: se lee de la copia del aparato (`AteneaKit.CopiaLocal`) y lo que se escribe se queda en la cola
-  (`CambioPendiente`) con su acción y sus argumentos; al volver la conexión se manda **solo** (al arrancar y al recargar), en orden
-  y con la misma clave de idempotencia, así que reintentar no duplica un envío. Lo que el servidor rechaza siempre se aparta tras
-  cinco intentos y se puede ver en Ajustes, en vez de reintentarse para siempre.
+  (`CambioPendiente`) con su acción y sus argumentos; se manda **al arrancar la app** y a mano (el botón de Ajustes y el aviso de
+  «N por mandar» de la bandeja), en orden y con la misma clave de idempotencia, así que reintentar no duplica un envío. No hay
+  monitor de red: recargar la bandeja no vacía la cola. Lo que el servidor rechaza siempre se aparta tras cinco intentos y se puede
+  ver en Ajustes, en vez de reintentarse para siempre.
 - **Archivar sin conexión no se deshace a la vista**: si el cambio se ha encolado, el mensaje se queda fuera de la lista y la copia
   lo apunta, para que al reabrir la app no vuelva a Recibidos.
 - **Abrir un mensaje solo lo marca leído si hay `gestionar`**: `leer` con `marcar_leido` escribe en el buzón y el servidor pide
@@ -98,16 +103,17 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 - §5: fechas ISO 8601 (también en la copia local), errores con `codigo` y `mensaje` (se enseñan tal cual), `Idempotency-Key` en las
   escrituras y la misma clave al reintentar.
 - §6: los IDs son `c_` + 12; la cita del mensaje se compone con el formato del contrato y se puede copiar.
-- §8: los eventos llegan por SSE desde la puerta (`/api/v1/eventos`) y la app los aplica (`correo_nuevo` recarga la bandeja); al
-  reconectar sigue con `Last-Event-ID`, y entre intentos espera (15 s, doblando hasta 5 minutos), también cuando el flujo se cierra
-  bien: no se martillea el servidor.
+- §8: los eventos llegan por SSE desde la puerta (`/api/v1/eventos`) y la app los aplica (`correo_nuevo` recarga la bandeja). El
+  flujo se abre **al arrancar con la clave ya guardada y al emparejar**, no solo al reiniciar; al reconectar devuelve el
+  `Last-Event-ID` tal cual llegó (`<app>:<id>`, `correo:12`), y entre intentos espera (15 s, doblando hasta 5 minutos), también
+  cuando el flujo se cierra bien: no se martillea el servidor.
 - §10: SwiftUI nativo, versiones mínimas actuales menos una, `AteneaKit` como dependencia y pruebas contra un servidor de juguete.
 - §11: español en código, comentarios, mensajes y commits; AGPL-3.0; ningún dato personal (todo es `ejemplo.com`); nada contra
   servicios reales (el juguete está en `127.0.0.1`).
 
 ## Pruebas
 
-55 pruebas por plataforma, con XCTest, contra el servidor de juguete (el producto `AteneaKitJuguete` y `Pruebas/Soporte`):
+58 pruebas por plataforma, con XCTest, contra el servidor de juguete (el producto `AteneaKitJuguete` y `Pruebas/Soporte`):
 
 ```sh
 ./guion/pruebas.sh
@@ -116,10 +122,11 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 - **Cliente del correo** (18): cuentas, carpetas, búsqueda con sus filtros de carpeta, límite y destacados, leer (y marcar leído),
   hilo, preparar respuesta y reenvío, enviar (idempotencia comprobada, `envio` y `estado`), un envío dudoso, mover, marcar, adjuntos,
   deshacer por el `envio`, la salud, los usos y los errores (sin clave, acción que no existe, falta el destinatario).
-- **Estado de la app** (22): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
-  enviar y deshacer, la cola sin conexión **sin revertir la vista**, el vaciado automático al volver, el envío dudoso, el 401 que
-  pide emparejar, los eventos sin martillear, `correo_nuevo`, no marcar leído sin `gestionar`, el token de avisos, el color estable y
-  la copia fuera de las copias de seguridad.
+- **Estado de la app** (25): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
+  enviar y deshacer, la cola sin conexión **sin revertir la vista**, el vaciado automático al arrancar, el envío dudoso y su salida
+  («ya lo he mirado»), el 401 que pide emparejar, los eventos sin martillear, **el flujo que se abre al emparejar**, el código del
+  §4.2 leído como dice el contrato, `correo_nuevo`, no marcar leído sin `gestionar`, el token de avisos, el color estable y la copia
+  fuera de las copias de seguridad.
 - **Redacción** (8): direcciones escritas de mil maneras, el borrador listo o no (con asunto), responder y reenviar, las citas, las
   fechas y la cita del contrato.
 - **Vistas** (7): las filas, las bandas de aviso, el hueco vacío, la barra lateral, la bandeja y la **banda de estado de la raíz** se
