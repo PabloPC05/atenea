@@ -5,7 +5,7 @@
 // parte sola. Lo demás de la API se prueba en `api.test.mjs`.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -157,6 +157,30 @@ test("no se sale de la carpeta de la web", async () => {
 
   const absolutas = await pedir("/estaticos/..%2F..%2Fsecreto.txt");
   assert.ok(!(await absolutas.text()).includes("no se puede servir esto"));
+});
+
+test("los estáticos no siguen enlaces simbólicos", async () => {
+  // Un enlace simbólico dentro de `web/dist` se servía tal cual (`ln -s /etc/hostname web/dist/fuga.txt` devolvía el
+  // archivo de fuera). Ahora la ruta la resuelve `absolutaDe`, el mismo ayudante que usan los documentos.
+  const deFuera = escribir(raizDocumentos, "de-fuera.txt", "esto no se sirve desde la web");
+  const carpetaDeFuera = join(raizDocumentos, "Universidad");
+  symlinkSync(deFuera, join(carpetaWeb, "fuga.txt"));
+  symlinkSync(carpetaDeFuera, join(carpetaWeb, "carpeta-enlazada"));
+  try {
+    for (const ruta of ["/fuga.txt", "/carpeta-enlazada/tasa.pdf"]) {
+      const cuerpo = await (await pedir(ruta)).text();
+      assert.ok(!cuerpo.includes("esto no se sirve desde la web"), `«${ruta}» no puede servir el archivo de fuera`);
+      assert.ok(!cuerpo.includes("%PDF-"), `«${ruta}» ni un documento de la carpeta de archivos`);
+    }
+  } finally {
+    rmSync(join(carpetaWeb, "fuga.txt"), { force: true });
+    rmSync(join(carpetaWeb, "carpeta-enlazada"), { force: true });
+  }
+
+  // Lo que de verdad está en la carpeta se sigue sirviendo.
+  const icono = await pedir("/icono.svg");
+  assert.equal(icono.status, 200);
+  assert.equal(icono.headers.get("content-type"), "image/svg+xml");
 });
 
 test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () => {

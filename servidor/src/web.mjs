@@ -15,7 +15,7 @@
 // Y solo se sirve en línea lo que el navegador puede enseñar sin ejecutar nada (PDF, imágenes y texto).
 
 import { createReadStream, readFileSync, statSync } from "node:fs";
-import { extname, join, sep } from "node:path";
+import { extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { noEsta } from "./errores.mjs";
 import { disposicion, tipoDe } from "./http.mjs";
@@ -201,25 +201,21 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     }
   }
 
-  /** Los trozos de una ruta sin decodificaciones raras: ni `..`, ni barras escondidas, ni bytes nulos. */
-  function trozosSeguros(ruta) {
-    const trozos = [];
-    for (const crudo of ruta.split("/")) {
-      if (crudo === "") continue;
-      const trozo = trozoDecodificado(crudo);
-      if (trozo === null || trozo === "" || trozo === "." || trozo === "..") return null;
-      if (trozo.includes("/") || trozo.includes("\\") || trozo.includes("\0")) return null;
-      trozos.push(trozo);
-    }
-    return trozos;
-  }
-
-  /** Sirve un archivo de la web si está en `dist`; si no, devuelve `false`. */
+  /**
+   * Sirve un archivo de la web si está en `dist`; si no, devuelve `false`.
+   *
+   * La ruta la resuelve `absolutaDe`, el mismo ayudante que usan los documentos: rechaza `..`, un enlace simbólico en
+   * el último tramo y cualquier camino real que se salga de la carpeta. Antes se comprobaba con cadenas
+   * (`startsWith`), que deja pasar un `ln -s /etc/hostname web/dist/fuga.txt`.
+   */
   function estatico(req, res, ruta) {
-    const trozos = trozosSeguros(ruta);
-    if (trozos === null || trozos.length === 0) return false;
-    const absoluta = join(carpeta, ...trozos);
-    if (!absoluta.startsWith(`${carpeta}${sep}`)) return false;
+    let absoluta;
+    let relativa;
+    try {
+      ({ absoluta, relativa } = absolutaDe(carpeta, ruta));
+    } catch {
+      return false;
+    }
     let datos;
     try {
       datos = statSync(absoluta);
@@ -235,7 +231,7 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
       "x-content-type-options": "nosniff",
       "referrer-policy": "same-origin",
       // Los de Vite llevan una huella en el nombre: no cambian, así que se pueden guardar. El resto, no.
-      "cache-control": trozos[0] === CARPETA_ESTATICOS ? CACHE_ESTATICO : SIN_CACHE,
+      "cache-control": relativa.split("/")[0] === CARPETA_ESTATICOS ? CACHE_ESTATICO : SIN_CACHE,
     });
     if (req.method === "HEAD") {
       res.end();
