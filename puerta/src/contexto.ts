@@ -33,7 +33,7 @@ export type Contexto = {
   limitadorEmparejar: Limitador;
   /** Entradas con passkey: pocos intentos por IP. */
   limitadorInicio: Limitador;
-  /** Cuántas peticiones a la vez se reenvían a las apps (cada cuerpo, en memoria). */
+  /** Cuántas peticiones pueden estar en vuelo a la vez hacia las apps (cada cuerpo, en memoria). */
   aforoApp: Aforo;
   /** Coge sitio para un flujo de eventos de ese sujeto; `false` si ya tiene demasiados abiertos. */
   abrirFlujo(sujeto: string): boolean;

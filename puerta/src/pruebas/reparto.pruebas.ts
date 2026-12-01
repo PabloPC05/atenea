@@ -371,6 +371,13 @@ test('las rutas raras se rechazan con 400 antes de llegar a ninguna app (contrat
       '/api/v1/correo/..%252fprivado',
       '/archivos/compartido/..%2fprivado/x',
       '/archivos/compartido/%2e%2e%2fprivado',
+      // `..;` y los puntos dobles codificados dos veces: un `..` para quien se coma los `;` o decodifique otra vez.
+      '/api/v1/archivos/compartido/..;/privado/x',
+      '/api/v1/archivos/compartido/..%3b/privado/x',
+      '/api/v1/correo/%252e%252e/privado',
+      // Puntos codificados que el parser de URLs normaliza: se miran en la ruta cruda, así que son 400 y no 404.
+      '/api/v1/correo/%2e%2e/privado',
+      '/api/v1/archivos/%2e%2e/privado/x',
     ];
     for (const ruta of raras) {
       const respuesta = await pedirCrudo(url, ruta);
@@ -452,6 +459,47 @@ test('más peticiones a la vez de las que se admiten dan 503, no un montón de c
     assert.equal(codigoDeError(rechazada.json()), 'demasiadas_peticiones');
   } finally {
     await puerta.cerrar();
+    await correo.cerrar();
+  }
+});
+
+test('un flujo largo por el prefijo de una app no se queda con el sitio del aforo', async () => {
+  const correo = await levantarJuguete({
+    clave: CLAVE_CORREO,
+    nombre: 'correo',
+    eventos: [{ tipo: 'correo.nuevo', id: '1', fecha: '2026-12-01T10:00:00Z' }],
+  });
+  const levantada = await crearPuertaDePrueba({
+    apps: [appConfig('correo', correo.url, CLAVE_CORREO)],
+    config: { peticionesSimultaneas: 1 },
+  });
+  const control = new AbortController();
+  try {
+    const agente = crearAgente(levantada.base, { permisos: ['leer'] });
+    const cabeceras = { authorization: `Bearer ${agente.clave}` };
+    const flujo = await fetch(`${levantada.url}/api/v1/correo/eventos`, {
+      headers: cabeceras,
+      signal: control.signal,
+    });
+    assert.equal(flujo.status, 200);
+    const lector = flujo.body?.getReader();
+    assert.ok(lector);
+
+    let leido = '';
+    const limite = Date.now() + 3000;
+    while (Date.now() < limite && !leido.includes('correo.nuevo')) {
+      const trozo = await lector.read();
+      if (trozo.value) leido += new TextDecoder().decode(trozo.value);
+    }
+    assert.match(leido, /correo\.nuevo/, 'el flujo del prefijo de la app tiene que traer su evento');
+    assert.equal(levantada.puerta.contexto.aforoApp.ocupados, 0, 'un flujo abierto no puede ocupar el aforo');
+
+    // Con el aforo a 1 y el flujo abierto, otra petición cabe: antes contestaba 503 por el flujo.
+    const buscar = await pedir(`${levantada.url}/api/v1/correo/buscar?q=a`, { cabeceras });
+    assert.equal(buscar.estado, 200, buscar.texto);
+  } finally {
+    control.abort();
+    await levantada.cerrar();
     await correo.cerrar();
   }
 });

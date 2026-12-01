@@ -65,7 +65,13 @@ async function salud(res: ServerResponse): Promise<void> {
   responderJson(res, 200, { estado: 'ok' });
 }
 
-/** Coge sitio en el aforo de peticiones a la vez, o contesta 503 sin acumular nada en memoria. */
+/**
+ * Coge sitio en el aforo de peticiones a la vez, o contesta 503 sin acumular nada en memoria.
+ *
+ * Lo que se protege es la petición en vuelo (su cuerpo, en memoria), así que el sitio se suelta cuando la
+ * app contesta, no cuando termina su respuesta: un flujo largo de una app no puede quedarse con el aforo y
+ * dejar fuera a los demás (N2 del informe de comprobación).
+ */
 function conSitio(ctx: Contexto, hacer: () => Promise<void>): Promise<void> {
   if (!ctx.aforoApp.entrar()) {
     throw new ErrorHttp(
