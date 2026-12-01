@@ -187,7 +187,9 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     for (const fila of filas) {
       const nombre = plano(fila.ruta);
       if (!terminos.every((t) => nombre.includes(t))) continue;
-      encontrados.set(fila.id, { ...documento(fila), resumen: null, en: "nombre" });
+      // `resumen` es **siempre una cadena** (§7): una coincidencia por el nombre no tiene texto que resumir y va vacía.
+      // Con `null`, la puerta y la batería de conformidad descartan el resultado entero como `respuesta_mala`.
+      encontrados.set(fila.id, { ...documento(fila), resumen: "", en: "nombre" });
     }
 
     // Buscar dentro del texto: lo caro, así que con tope y solo en documentos de los que se puede sacar texto.

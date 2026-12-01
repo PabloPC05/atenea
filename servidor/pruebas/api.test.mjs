@@ -114,6 +114,10 @@ test("la búsqueda mira dentro del texto de los documentos, y dice en qué acert
     const porNombre = await pedir({ ruta: "/buscar?q=carta" });
     assert.equal(porNombre.datos.total, 1);
     assert.equal(porNombre.datos.resultados[0].en, "nombre");
+    // El `resumen` es siempre una cadena: por el nombre no hay texto que resumir y va vacío. Con `null`, la puerta y la
+    // batería de conformidad descartan el resultado entero como `respuesta_mala` (§7).
+    assert.equal(typeof porNombre.datos.resultados[0].resumen, "string");
+    assert.equal(porNombre.datos.resultados[0].resumen, "");
 
     const porTexto = await pedir({ ruta: "/buscar?q=ajedrez" });
     assert.equal(porTexto.datos.total, 1, "la palabra solo está dentro del documento");

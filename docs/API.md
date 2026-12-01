@@ -79,7 +79,7 @@ Todo por variables `ATENEA_ARCHIVOS_*`. **Los secretos no van aquí: van en un a
 | `ATENEA_ARCHIVOS_PUERTO` | `8792` | El puerto (§3). |
 | `ATENEA_ARCHIVOS_URL_PUBLICA` | `https://atenea.ejemplo.com` | La dirección pública de la suite, para armar las URLs de los enlaces. |
 | `ATENEA_ARCHIVOS_MAX_SUBIDA_MB` | `10240` | Límite de una subida (10 GB). |
-| `ATENEA_ARCHIVOS_MAX_TROZO_MB` | `64` | Límite de un trozo de una subida por trozos. |
+| `ATENEA_ARCHIVOS_MAX_TROZO_MB` | `16` | Límite de un trozo de una subida por trozos (por debajo del tope de cuerpo de la puerta; ver abajo). |
 | `ATENEA_ARCHIVOS_MAX_ENLACE_MB` | `100` | Límite de lo que se sube por un enlace público. |
 | `ATENEA_ARCHIVOS_PAPELERA_DIAS` | `30` | Los días que se guarda lo borrado antes de purgarlo. |
 | `ATENEA_ARCHIVOS_ESCANEO_SEGUNDOS` | `300` | Cada cuánto se escanea la carpeta. `0` lo apaga (la papelera se sigue purgando cada hora). |
@@ -94,6 +94,11 @@ Todo por variables `ATENEA_ARCHIVOS_*`. **Los secretos no van aquí: van en un a
 
 Una subida suelta o un trozo se cortan con **413**. En una subida por trozos, el total también se comprueba al
 prepararla (`422` si ya se anuncia más grande de lo que cabe). Los límites son los de la tabla.
+
+El trozo va **holgado por debajo del tope de cuerpo de la puerta** (25 MB por defecto): la puerta lee el cuerpo entero
+en memoria para calcular el sha256 de la firma (§4.4), así que un trozo más grande que su tope se queda en su 413 antes
+de llegar aquí. De ahí los 16 MB: se puede subir `ATENEA_ARCHIVOS_MAX_TROZO_MB`, pero hay que subir también el de la
+puerta.
 
 ---
 
@@ -370,6 +375,8 @@ GET /buscar?q=tasa&limite=20
 ```
 
 - Mira **el nombre** siempre y, además, **el texto** de los documentos (salvo `?contenido=0`). `en` dice en qué acertó.
+- `resumen` es **siempre una cadena**: en una coincidencia por el nombre va vacía (`""`), porque no hay texto que
+  resumir. Nunca es `null`: la puerta y la batería de conformidad descartan el resultado entero si no es una cadena.
 - Ni mayúsculas ni acentos: «matrícula» se encuentra con `matricula`.
 - Con varias palabras, tienen que estar todas.
 - `?en=<carpeta>` limita a lo que hay dentro.
@@ -532,7 +539,7 @@ llegue, no se habrá perdido nada.
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (124 pruebas)
+npm run pruebas            # node --test (125 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 

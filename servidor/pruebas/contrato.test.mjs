@@ -117,6 +117,16 @@ test("§5: los límites de tamaño están y se respetan con 413", async () => {
   );
 });
 
+test("§5: el trozo por defecto cabe en lo que admite la puerta (16 MB, y la puerta corta en 25)", () => {
+  // La puerta lee el cuerpo entero en memoria para calcular el sha256 de la firma (§4.4) y su tope de cuerpo por defecto
+  // es 25 MB: un trozo de 64 MB —el que había— se quedaba en el 413 de la puerta antes de llegar a Archivos.
+  const porDefecto = cargarConfig({});
+  assert.equal(porDefecto.maxTrozo, 16 * 1024 * 1024, "el trozo por defecto son 16 MB");
+  assert.ok(porDefecto.maxTrozo < 25 * 1024 * 1024, "y cabe en el tope de cuerpo de la puerta (25 MB)");
+  // Sigue siendo configurable, con su variable de siempre.
+  assert.equal(cargarConfig({ ATENEA_ARCHIVOS_MAX_TROZO_MB: "48" }).maxTrozo, 48 * 1024 * 1024);
+});
+
 test("§6: los IDs son f_ y 8 caracteres, no cambian al mover ni al renombrar, y se resuelven", async () => {
   await conServidor(async ({ pedir }) => {
     const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=documento.pdf", cuerpo: Buffer.from("%PDF-1.4") });
@@ -153,6 +163,9 @@ test("§7: /buscar devuelve { total, resultados: [{ id, tipo, titulo, resumen, f
     assert.match(primero.fecha, FECHA_DEL_CONTRATO);
     assert.equal(primero.titulo, "presupuesto.txt");
     assert.match(primero.ruta_web, /^\/archivos\//);
+    // §7: `resumen` es una cadena siempre —por el nombre va vacía—, nunca `null`: la puerta descarta el resultado entero
+    // como `respuesta_mala` si no lo es.
+    assert.equal(typeof primero.resumen, "string");
 
     const sinConsulta = await pedir({ ruta: "/buscar" });
     assert.equal(sinConsulta.estado, 400);

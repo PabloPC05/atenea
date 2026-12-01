@@ -39,7 +39,10 @@ export function cargarConfig(entorno = process.env) {
   }
 
   const maxSubidaMb = entero(entorno, "ATENEA_ARCHIVOS_MAX_SUBIDA_MB", 10 * 1024);
-  const maxTrozoMb = entero(entorno, "ATENEA_ARCHIVOS_MAX_TROZO_MB", 64);
+  // 16 y no 64: la puerta lee el cuerpo entero en memoria para el sha256 de la firma (§4.4) y su tope de cuerpo por
+  // defecto es 25 MB, así que un trozo de más chocaría con su 413 antes de llegar aquí. Se puede subir, pero hay que
+  // subir también el de la puerta.
+  const maxTrozoMb = entero(entorno, "ATENEA_ARCHIVOS_MAX_TROZO_MB", 16);
   const maxEnlaceMb = entero(entorno, "ATENEA_ARCHIVOS_MAX_ENLACE_MB", 100);
 
   return {

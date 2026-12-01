@@ -97,8 +97,8 @@ in
 
     maxTrozoMb = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 64;
-      description = "El límite de un trozo de una subida por trozos, en MB.";
+      default = 16;
+      description = "El límite de un trozo de una subida por trozos, en MB. Va por debajo del tope de cuerpo de la puerta (25 MB), que lee el cuerpo entero para la firma; para subirlo más, súbelo también allí.";
     };
 
     maxEnlaceMb = lib.mkOption {
