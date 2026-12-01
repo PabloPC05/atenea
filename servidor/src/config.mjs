@@ -4,7 +4,7 @@
 // la puerta se lee siempre de un archivo (credencial de systemd o secreto de Docker).
 
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 const DATOS = "/var/lib/atenea-archivos";
 
@@ -69,5 +69,10 @@ export function cargarConfig(entorno = process.env) {
     esperaHashS: entero(entorno, "ATENEA_ARCHIVOS_ESPERA_HASH_SEGUNDOS", 60),
     /** Las carpetas que no se indexan (además de la papelera). Se puede añadir un archivo JSON con más. */
     exclusiones: texto(entorno, "ATENEA_ARCHIVOS_EXCLUSIONES", ""),
+    /**
+     * La web construida (los estáticos de `web/dist`), que sirve este mismo proceso. Por defecto, la del repositorio;
+     * en la imagen de Docker y en el módulo de NixOS se apunta a donde se copia.
+     */
+    web: resolve(texto(entorno, "ATENEA_ARCHIVOS_WEB", join(import.meta.dirname, "..", "..", "web", "dist"))),
   };
 }

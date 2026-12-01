@@ -1,0 +1,277 @@
+// La web que sirve el servidor: el index.html con su `<base>`, los estáticos, la vista previa de un documento y la
+// página de un enlace para compartir.
+//
+// No hay índice de verdad aquí: se le pasa uno de mentira con lo justo (un documento y un enlace), para probar esta
+// parte sola. Lo demás de la API se prueba en `api.test.mjs`.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+
+import { CSP, crearWeb, fechaLegible, tamanoLegible } from "../src/web.mjs";
+
+/** Una carpeta temporal propia de la prueba (se borra al terminar). */
+function temporal(prefijo = "atenea-web-") {
+  return mkdtempSync(join(tmpdir(), prefijo));
+}
+
+/** Escribe un archivo (creando sus carpetas) y devuelve su ruta absoluta. */
+function escribir(raiz, rel, contenido) {
+  const absoluta = join(raiz, rel);
+  mkdirSync(dirname(absoluta), { recursive: true });
+  writeFileSync(absoluta, contenido);
+  return absoluta;
+}
+
+/** La carpeta raíz de los documentos de las pruebas (fuera de la web) y la de la web construida. */
+const raizDocumentos = temporal("atenea-web-docs-");
+const carpetaWeb = temporal("atenea-web-dist-");
+
+escribir(carpetaWeb, "index.html", '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Archivos</title></head><body><div id="raiz"></div><script type="module" src="./estaticos/index-abc123.js"></script></body></html>');
+escribir(carpetaWeb, "estaticos/index-abc123.js", "console.log('web');");
+escribir(carpetaWeb, "icono.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>");
+escribir(carpetaWeb, "compartido.css", ":root { --fondo: #fbfbfa; --texto: #1d1d1b; --acento: #2d5f4f; } body { background: var(--fondo); }");
+escribir(raizDocumentos, "Universidad/tasa.pdf", "%PDF-1.4\nuna tasa\n");
+escribir(raizDocumentos, "Universidad/acta.html", "<script>alert(1)</script>");
+escribir(raizDocumentos, "secreto.txt", "no se puede servir esto");
+
+/** El índice de mentira: dos documentos con su ID, como los daría el de verdad. */
+const documentos = new Map([
+  ["f_7k2m9xqa", { id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", borrado: null }],
+  ["f_tasa0pdf", { id: "f_tasa0pdf", ruta: "Universidad/acta.html", borrado: null }],
+  ["f_papelera", { id: "f_papelera", ruta: "Universidad/tasa.pdf", borrado: "2026-11-30T10:00:00Z" }],
+]);
+
+/** Los enlaces de mentira: uno vivo, uno caducado y uno ya gastado. */
+const enlaces = new Map([
+  ["tok-vivo", { id: "e_uno", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-caducado", { id: "e_dos", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: "2020-01-01T00:00:00Z", usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-gastado", { id: "e_tres", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 1, revocado: null }],
+  ["tok-revocado", { id: "e_cuatro", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: "2026-11-30T10:00:00Z" }],
+  ["tok-subida", { id: "e_cinco", tipo: "subida", ruta: null, carpeta: "Universidad", nombre: "matricula.pdf", caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 5, usos_hechos: 0, revocado: null }],
+]);
+
+const indiceFalso = { porId: (id) => documentos.get(id) ?? null };
+const enlacesFalsos = { porToken: (token) => enlaces.get(token) ?? null };
+
+/**
+ * Un servidor de verdad con la web delante: si `atender` no la atiende, contesta 404 como haría el de la app cuando no
+ * hay ninguna ruta. Así se ve también lo que **no** es de la web.
+ */
+async function montarServidor() {
+  const web = crearWeb({ carpeta: carpetaWeb, config: { raiz: raizDocumentos }, indice: indiceFalso, enlaces: enlacesFalsos });
+  const servidor = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const metodo = (req.method ?? "GET").toUpperCase();
+    web
+      .atender(req, res, { metodo, ruta: url.pathname, url })
+      .then((atendida) => {
+        if (atendida) return;
+        res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: { codigo: "ruta_desconocida", mensaje: "No existe la ruta." } }));
+      })
+      .catch((error) => {
+        res.writeHead(error.estado ?? 500, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(error.cuerpo ? error.cuerpo() : { error: { codigo: "error_interno", mensaje: "Algo ha fallado." } }));
+      });
+  });
+  await new Promise((listo) => servidor.listen(0, "127.0.0.1", listo));
+  const { port } = servidor.address();
+  return {
+    base: `http://127.0.0.1:${port}`,
+    cerrar: () => new Promise((listo) => servidor.close(listo)),
+  };
+}
+
+const servidor = await montarServidor();
+
+after(() => {
+  servidor.cerrar();
+  rmSync(raizDocumentos, { recursive: true, force: true });
+  rmSync(carpetaWeb, { recursive: true, force: true });
+});
+
+/** Pide algo como lo haría el navegador detrás de la puerta, con la ruta pública original. */
+function pedir(ruta, { rutaOriginal = `/archivos${ruta === "/" ? "/" : ruta}`, metodo = "GET", acepta = "text/html" } = {}) {
+  return fetch(`${servidor.base}${ruta}`, {
+    method: metodo,
+    headers: { accept: acepta, "x-atenea-ruta-original": rutaOriginal },
+    redirect: "manual",
+  });
+}
+
+test("el index.html va con su <base>, la política de la suite y sin caché", async () => {
+  const respuesta = await pedir("/");
+  assert.equal(respuesta.status, 200);
+  assert.equal(respuesta.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(respuesta.headers.get("content-security-policy"), CSP);
+  assert.equal(respuesta.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(respuesta.headers.get("referrer-policy"), "same-origin");
+  assert.equal(respuesta.headers.get("cache-control"), "no-store");
+
+  const html = await respuesta.text();
+  assert.match(html, /<base href="\/archivos\/">/, "los estáticos relativos tienen que cuadrar bajo /archivos/");
+  assert.match(html, /index-abc123\.js/, "y el index de la web es el de la construcción");
+  assert.ok(html.indexOf("<base") < html.indexOf("index-abc123.js"), "el <base> va antes de los estáticos");
+  assert.equal((html.match(/<base /g) ?? []).length, 1, "un solo <base>");
+});
+
+test("una ruta honda vuelve a servir la web, para poder recargar el enlace", async () => {
+  for (const ruta of ["/Universidad/tasa.pdf", "/Universidad", "/recientes", "/papelera"]) {
+    const respuesta = await pedir(ruta);
+    assert.equal(respuesta.status, 200, `«${ruta}» tiene que ser la web`);
+    const html = await respuesta.text();
+    assert.match(html, /<base href="\/archivos\/">/);
+  }
+});
+
+test("los estáticos se sirven con su tipo, y los de Vite con caché de un año", async () => {
+  const js = await pedir("/estaticos/index-abc123.js");
+  assert.equal(js.status, 200);
+  assert.equal(js.headers.get("content-type"), "text/javascript; charset=utf-8");
+  assert.equal(js.headers.get("cache-control"), "public, max-age=31536000, immutable");
+  assert.equal(await js.text(), "console.log('web');");
+
+  const icono = await pedir("/icono.svg");
+  assert.equal(icono.headers.get("content-type"), "image/svg+xml");
+  assert.equal(icono.headers.get("cache-control"), "no-store", "lo que no lleva huella no se guarda");
+
+  // El HEAD dice lo mismo que el GET, sin cuerpo.
+  const cabeza = await pedir("/estaticos/index-abc123.js", { metodo: "HEAD" });
+  assert.equal(cabeza.status, 200);
+  assert.equal(cabeza.headers.get("content-length"), String("console.log('web');".length));
+  assert.equal(await cabeza.text(), "");
+});
+
+test("no se sale de la carpeta de la web", async () => {
+  // `..%2f` se decodifica a `../`: la ruta se rechaza y se sirve la web, nunca el archivo de al lado.
+  const respuesta = await pedir("/..%2Fsecreto.txt");
+  const cuerpo = await respuesta.text();
+  assert.ok(!cuerpo.includes("no se puede servir esto"), "el archivo de fuera de la web no se sirve");
+  assert.equal(respuesta.status, 200, "cae en la web (la ruta no existe como página, la decide la web)");
+  assert.match(cuerpo, /<base href="\/archivos\/">/);
+
+  const absolutas = await pedir("/estaticos/..%2F..%2Fsecreto.txt");
+  assert.ok(!(await absolutas.text()).includes("no se puede servir esto"));
+});
+
+test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () => {
+  // La API lista una carpeta en `/archivos` (sin prefijo). Con la cabecera de la puerta de la API, no es de la web.
+  const api = await fetch(`${servidor.base}/archivos?carpeta=Universidad`, { headers: { "x-atenea-ruta-original": "/api/v1/archivos/archivos?carpeta=Universidad" } });
+  assert.equal(api.status, 404, "sin la cabecera de la web, la web no contesta");
+  assert.equal((await api.json()).error.codigo, "ruta_desconocida");
+
+  // Y `/archivos` a pelo tampoco: es la ruta de la API que lista una carpeta.
+  const pelo = await fetch(`${servidor.base}/archivos`);
+  assert.equal(pelo.status, 404);
+
+  // Una escritura no es de la web, aunque llegue por su prefijo.
+  const escritura = await pedir("/Universidad", { metodo: "POST" });
+  assert.equal(escritura.status, 404);
+});
+
+test("un enlace se enseña en el navegador y los bytes se quedan para quien pide bytes", async () => {
+  const pagina = await pedir("/publico/tok-vivo", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "text/html,application/xhtml+xml" });
+  assert.equal(pagina.status, 200);
+  assert.equal(pagina.headers.get("content-disposition"), null, "la página no es la descarga");
+  const html = await pagina.text();
+  assert.match(html, /tasa\.pdf/, "el nombre del documento");
+  assert.match(html, /18 B|B/, "el tamaño");
+  assert.match(html, /href="\?descargar=1"/, "el botón de descargar");
+  assert.match(html, /href="\.\/compartido\.css"/, "la hoja de la suite, que también se ve sin sesión");
+
+  // Quien pide bytes (curl, la app) sigue recibiendo los bytes: eso lo hace la API, que aquí contesta su 404.
+  const bytes = await pedir("/publico/tok-vivo", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "*/*" });
+  assert.equal(bytes.status, 404);
+  assert.equal((await bytes.json()).error.codigo, "ruta_desconocida");
+
+  // Y con `?descargar=1` (el botón, desde el navegador) tampoco es la página: la descarga la hace la API.
+  const descarga = await pedir("/publico/tok-vivo?descargar=1", { rutaOriginal: "/api/v1/archivos/publico/tok-vivo", acepta: "text/html" });
+  assert.equal(descarga.status, 404);
+});
+
+test("un enlace que no vale es un 404 con su página, sin contar nada de más", async () => {
+  for (const token of ["tok-caducado", "tok-gastado", "tok-revocado", "tok-que-no-existe"]) {
+    const respuesta = await pedir(`/publico/${token}`, { rutaOriginal: `/api/v1/archivos/publico/${token}`, acepta: "text/html" });
+    assert.equal(respuesta.status, 404, `«${token}» no vale`);
+    const html = await respuesta.text();
+    assert.match(html, /Este enlace no vale/);
+    assert.ok(!html.includes("tasa.pdf"), "no se le cuenta el nombre a quien prueba tokens");
+  }
+});
+
+test("un enlace de subida lo dice, y no promete un formulario que no hay", async () => {
+  const respuesta = await pedir("/publico/tok-subida", { rutaOriginal: "/api/v1/archivos/publico/tok-subida", acepta: "text/html" });
+  assert.equal(respuesta.status, 200);
+  const html = await respuesta.text();
+  assert.match(html, /matricula\.pdf/);
+  assert.match(html, /Universidad/);
+  assert.match(html, /PUT/);
+});
+
+test("la vista previa sirve el PDF en línea y no deja ver lo que ejecuta", async () => {
+  const pdf = await pedir("/ver/f_7k2m9xqa");
+  assert.equal(pdf.status, 200);
+  assert.equal(pdf.headers.get("content-type"), "application/pdf");
+  assert.match(pdf.headers.get("content-disposition") ?? "", /^inline;/);
+  assert.equal(pdf.headers.get("x-atenea-id"), "f_7k2m9xqa");
+  assert.equal(await pdf.text(), "%PDF-1.4\nuna tasa\n");
+
+  // Un HTML en línea, en el mismo origen, sería un script con la sesión del dueño: no se sirve.
+  const html = await pedir("/ver/f_tasa0pdf");
+  assert.equal(html.status, 415);
+  assert.ok(!(await html.text()).includes("<script>alert(1)</script>"));
+
+  // Uno de la papelera tampoco.
+  const papelera = await pedir("/ver/f_papelera");
+  assert.equal(papelera.status, 404, "lo que está en la papelera se recupera antes de verlo");
+
+  const noEsta = await pedir("/ver/f_noexiste");
+  assert.equal(noEsta.status, 404);
+  assert.equal((await noEsta.json()).error.codigo, "no_encontrado");
+});
+
+test("la hoja de la página pública se sirve sin sesión y es la de la suite", async () => {
+  const respuesta = await pedir("/publico/compartido.css", { rutaOriginal: "/api/v1/archivos/publico/compartido.css", acepta: "text/css,*/*" });
+  assert.equal(respuesta.status, 200);
+  assert.equal(respuesta.headers.get("content-type"), "text/css; charset=utf-8");
+  const css = await respuesta.text();
+  assert.match(css, /--acento: #2d5f4f/, "las variables de la puerta, tal cual");
+});
+
+test("si la web no está construida, se dice, en vez de un 404 raro", async () => {
+  const vacia = temporal("atenea-web-sin-construir-");
+  const web = crearWeb({ carpeta: vacia, config: { raiz: raizDocumentos }, indice: indiceFalso, enlaces: enlacesFalsos });
+  const servidor = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    web.atender(req, res, { metodo: "GET", ruta: url.pathname, url }).then((atendida) => {
+      if (!atendida) res.writeHead(404).end();
+    });
+  });
+  await new Promise((listo) => servidor.listen(0, "127.0.0.1", listo));
+  const { port } = servidor.address();
+  try {
+    const respuesta = await fetch(`http://127.0.0.1:${port}/`, { headers: { "x-atenea-ruta-original": "/archivos/" } });
+    assert.equal(respuesta.status, 503);
+    assert.match(await respuesta.text(), /npm run build/);
+  } finally {
+    await new Promise((listo) => servidor.close(listo));
+    rmSync(vacia, { recursive: true, force: true });
+  }
+});
+
+test("los tamaños y las fechas se leen en español", () => {
+  assert.equal(tamanoLegible(0), "0 B");
+  assert.equal(tamanoLegible(999), "999 B");
+  assert.equal(tamanoLegible(1024), "1 KB");
+  assert.equal(tamanoLegible(1536), "1,5 KB");
+  assert.equal(tamanoLegible(20 * 1024 * 1024), "20 MB");
+  assert.equal(tamanoLegible(Number.NaN), "—");
+
+  assert.match(fechaLegible("2026-12-08T14:05:00Z"), /8 de diciembre de 2026/);
+  assert.match(fechaLegible("2026-12-08T14:05:00Z"), /UTC/);
+  assert.equal(fechaLegible("no es una fecha"), "—");
+});

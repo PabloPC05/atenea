@@ -15,6 +15,7 @@ import { pipeline } from "node:stream/promises";
 import { Fallo, noEsta } from "./errores.mjs";
 import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
 import { comprobarFirma, sha256Hex } from "./puerta.mjs";
+import { crearWeb } from "./web.mjs";
 
 /** El prefijo con el que se llama a Archivos cuando no se pasa por la puerta (§3: la puerta lo quita). */
 const PREFIJO = "/api/v1/archivos";
@@ -64,6 +65,9 @@ async function aTemporal(req, { carpeta, maximo, que }) {
 /** El servidor. Devuelve cómo escuchar, cómo pararlo y su dirección. */
 export function crearServidor({ config, indice, api, enlaces, operaciones, idempotencia, version }) {
   const carpetaTemporal = join(config.raiz, config.metadatos, "subidas");
+
+  // La web de la app (los estáticos, el index.html de cualquier ruta, la vista previa y la página de un enlace).
+  const web = crearWeb({ carpeta: config.web, config, indice, enlaces });
 
   /** Sirve un enlace público: descarga, subida o un HEAD que no gasta el uso. */
   async function atenderPublica({ req, res, metodo, token, url }) {
@@ -143,6 +147,10 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       const url = new URL(req.url ?? "/", "http://localhost");
       const metodo = (req.method ?? "GET").toUpperCase();
       const { ruta, formas } = formasDeRuta(url.pathname, url.search);
+
+      // La web, antes de la API: los estáticos y el index.html llegan por `/<app>/…` (la cabecera de la puerta dice
+      // por dónde se entró) y no se firman; la vista previa y la página de un enlace, tampoco.
+      if (await web.atender(req, res, { metodo, ruta, url })) return;
 
       // La salud no pide firma y no dice nada de nadie: es para el sistema que vigila el servicio.
       if (ruta === "/salud" || ruta === "/salud/") {

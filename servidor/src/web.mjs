@@ -1,0 +1,400 @@
+// La web de Archivos, servida por el mismo proceso que la API: los estáticos que deja `npm run build` en `web/dist`,
+// el index.html para cualquier ruta (para que un enlace directo a una carpeta o a un archivo se pueda recargar) y las
+// dos páginas que se ven sin sesión: la de un enlace para compartir y la vista previa de un documento.
+//
+// La puerta quita el prefijo de la app igual a la web que a la API: `/archivos/x` llega como `/x` con
+// `X-Atenea-Ruta-Original: /archivos/x`. Por esa cabecera se sabe que la petición viene por la web (web-comun). La web
+// nunca sabe su dominio: todo va en rutas relativas, y el `<base href>` que se pone aquí las deja bien también desde
+// una ruta honda como `/archivos/Universidad/tasa.pdf`.
+//
+// Esta parte no lleva la firma del §4.4: por la web entra el dueño con su sesión, en su navegador, y los estáticos no
+// se firman. Lo que sí se mira es que el documento de una vista previa exista y no esté en la papelera, y solo se
+// sirve en línea lo que el navegador puede enseñar sin ejecutar nada (PDF, imágenes y texto).
+
+import { createReadStream, readFileSync, statSync } from "node:fs";
+import { extname, join, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { noEsta } from "./errores.mjs";
+import { disposicion, tipoDe } from "./http.mjs";
+import { absolutaDe, nombreDe } from "./rutas.mjs";
+
+/** La política de seguridad de la suite (web-comun): nada de fuera y nada en línea. */
+export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'";
+
+/** El nombre de la app en las rutas públicas (`/<app>/…`, contrato §3). */
+export const APP = "archivos";
+
+/** La carpeta de los estáticos con el nombre que se pide (los de Vite, con su huella en el nombre). */
+const CARPETA_ESTATICOS = "estaticos";
+
+/** Los tipos de los estáticos de la web (los de los documentos ya los sabe `http.mjs`). */
+const TIPOS_WEB = {
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+  ".webmanifest": "application/manifest+json",
+  ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+/**
+ * Lo que se puede enseñar en línea en la vista previa. El resto se descarga: un HTML o un SVG servidos como documento
+ * en el mismo origen serían un script con la sesión abierta del dueño (el SVG queda fuera a propósito).
+ */
+const EN_LINEA = new Set(["application/pdf", "text/plain; charset=utf-8", "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"]);
+
+/** La cabecera de la suite para los estáticos con huella: no cambian nunca, así que se guardan un año. */
+const CACHE_ESTATICO = "public, max-age=31536000, immutable";
+
+/** Lo que no se guarda (el index.html y lo que se genera). */
+const SIN_CACHE = "no-store";
+
+/** Una cabecera de la petición como texto (puede llegar como lista). */
+function cabecera(req, nombre) {
+  const valor = req.headers[nombre];
+  if (Array.isArray(valor)) return valor[0] ?? "";
+  return valor ?? "";
+}
+
+/** Un tamaño en la forma en que se lee en una frase. */
+export function tamanoLegible(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  const unidades = ["KB", "MB", "GB", "TB"];
+  let valor = bytes / 1024;
+  let i = 0;
+  while (valor >= 1024 && i < unidades.length - 1) {
+    valor /= 1024;
+    i += 1;
+  }
+  const redondeado = valor >= 10 ? Math.round(valor) : Math.round(valor * 10) / 10;
+  return `${String(redondeado).replace(".", ",")} ${unidades[i]}`;
+}
+
+/** Una fecha del contrato (ISO, en UTC) como se lee en español. */
+export function fechaLegible(iso) {
+  const momento = new Date(iso);
+  if (Number.isNaN(momento.getTime())) return "—";
+  const texto = new Intl.DateTimeFormat("es-ES", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+  }).format(momento);
+  return `${texto} UTC`;
+}
+
+/** Se escapa lo que va a un HTML que se genera aquí (nombres de archivo de cualquiera, mensajes). */
+export function escaparHtml(texto) {
+  return String(texto).replace(/[&<>"']/g, (letra) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[letra]);
+}
+
+/** La hoja de la página pública, o una mínima si todavía no se ha construido la web (`web/dist`). */
+function hojaDeEstilo(carpeta) {
+  try {
+    const css = readFileSync(join(carpeta, "compartido.css"), "utf8");
+    if (css.trim().length > 0) return css;
+  } catch {
+    // Sin la web construida la página se lee igual, con la letra y los colores del sistema.
+  }
+  return ":root{color-scheme:light dark}body{margin:0;padding:2rem 1rem;font:16px/1.55 system-ui,sans-serif}";
+}
+
+/**
+ * La plantilla de las páginas que genera el servidor: la misma hoja de la suite, que se pide a la propia carpeta
+ * pública para que la pueda cargar quien no tiene sesión.
+ */
+function pagina({ titulo, cuerpo }) {
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>${escaparHtml(titulo)} · Archivos de Atenea</title>
+<link rel="stylesheet" href="./compartido.css">
+</head>
+<body>
+<main class="compartido">
+${cuerpo}
+</main>
+</body>
+</html>
+`;
+}
+
+/**
+ * La web: `atender` mira si la petición es de la web (los estáticos, el index.html, una vista previa o un enlace
+ * público) y, si lo es, la contesta y devuelve `true`. Si no, devuelve `false` y la petición sigue su camino a la API.
+ */
+export function crearWeb({ carpeta, config, indice, enlaces }) {
+  /** El index.html de la web, leído una vez y otra vez si cambia (si se reconstruye). */
+  let html = null;
+  let sello = 0;
+
+  /**
+   * El index.html, con el `<base href>` de la app delante de todo. Con `base: './'` (web-comun) los estáticos van en
+   * rutas relativas: así cuadran desde `/archivos/` y desde `/archivos/Universidad/tasa.pdf`.
+   */
+  function index() {
+    const ruta = join(carpeta, "index.html");
+    let datos;
+    try {
+      datos = statSync(ruta);
+    } catch {
+      return null;
+    }
+    if (html === null || datos.mtimeMs !== sello) {
+      const base = `<base href="/${APP}/">`;
+      const leido = readFileSync(ruta, "utf8");
+      html = leido.includes("<head>") ? leido.replace("<head>", `<head>\n    ${base}`) : `${base}${leido}`;
+      sello = datos.mtimeMs;
+    }
+    return html;
+  }
+
+  /** Contesta un HTML con la política de la suite. */
+  function responderHtml(res, estado, cuerpo, cabeceras = {}) {
+    if (res.headersSent) return;
+    res.writeHead(estado, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": Buffer.byteLength(cuerpo),
+      "content-security-policy": CSP,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "same-origin",
+      "cache-control": SIN_CACHE,
+      ...cabeceras,
+    });
+    res.end(cuerpo);
+  }
+
+  /** Los trozos de una ruta sin decodificaciones raras: ni `..`, ni barras escondidas, ni bytes nulos. */
+  function trozosSeguros(ruta) {
+    const trozos = [];
+    for (const crudo of ruta.split("/")) {
+      if (crudo === "") continue;
+      let trozo;
+      try {
+        trozo = decodeURIComponent(crudo);
+      } catch {
+        return null;
+      }
+      if (trozo === "" || trozo === "." || trozo === "..") return null;
+      if (trozo.includes("/") || trozo.includes("\\") || trozo.includes("\0")) return null;
+      trozos.push(trozo);
+    }
+    return trozos;
+  }
+
+  /** Sirve un archivo de la web si está en `dist`; si no, devuelve `false`. */
+  function estatico(req, res, ruta) {
+    const trozos = trozosSeguros(ruta);
+    if (trozos === null || trozos.length === 0) return false;
+    const absoluta = join(carpeta, ...trozos);
+    if (!absoluta.startsWith(`${carpeta}${sep}`)) return false;
+    let datos;
+    try {
+      datos = statSync(absoluta);
+    } catch {
+      return false;
+    }
+    if (!datos.isFile()) return false;
+
+    const tipo = TIPOS_WEB[extname(absoluta).toLowerCase()] ?? tipoDe(absoluta);
+    res.writeHead(200, {
+      "content-type": tipo,
+      "content-length": datos.size,
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "same-origin",
+      // Los de Vite llevan una huella en el nombre: no cambian, así que se pueden guardar. El resto, no.
+      "cache-control": trozos[0] === CARPETA_ESTATICOS ? CACHE_ESTATICO : SIN_CACHE,
+    });
+    if (req.method === "HEAD") {
+      res.end();
+      return true;
+    }
+    const flujo = createReadStream(absoluta);
+    flujo.on("error", () => res.destroy());
+    flujo.pipe(res);
+    return true;
+  }
+
+  /** La hoja de la página pública (se pide desde la propia página, que se ve sin sesión). */
+  function servirHoja(req, res) {
+    const css = hojaDeEstilo(carpeta);
+    res.writeHead(200, {
+      "content-type": "text/css; charset=utf-8",
+      "content-length": Buffer.byteLength(css),
+      "x-content-type-options": "nosniff",
+      "cache-control": SIN_CACHE,
+    });
+    res.end(css);
+    return true;
+  }
+
+  /** La página de un enlace para compartir, para quien lo abre en el navegador (sin sesión y sin firma). */
+  function paginaDeEnlace(res, token) {
+    const fila = enlaces.porToken(token);
+    const vale =
+      fila !== null && fila.revocado === null && Date.parse(fila.caduca) > Date.now() && Number(fila.usos_hechos) < Number(fila.usos);
+
+    if (!vale) {
+      responderHtml(
+        res,
+        404,
+        pagina({
+          titulo: "Este enlace no vale",
+          cuerpo: `<h1>Este enlace no vale</h1>
+<p class="pista">No existe, ha caducado, ya se ha usado o se ha revocado. Pide uno nuevo.</p>`,
+        }),
+      );
+      return true;
+    }
+
+    if (fila.tipo !== "descarga") {
+      responderHtml(
+        res,
+        200,
+        pagina({
+          titulo: "Un enlace para subir",
+          cuerpo: `<h1>Un enlace para subir un archivo</h1>
+<p class="pista">${escaparHtml(fila.carpeta ? `A la carpeta «${fila.carpeta}».` : "A la carpeta raíz.")} Se quedará como
+«${escaparHtml(fila.nombre)}». Caduca el ${escaparHtml(fechaLegible(fila.caduca))}.</p>
+<p>Se sube con la app o con la API: un <code>PUT</code> a esta misma dirección, con los bytes en el cuerpo.</p>`,
+        }),
+      );
+      return true;
+    }
+
+    let tamano = null;
+    try {
+      tamano = statSync(absolutaDe(config.raiz, fila.ruta).absoluta).size;
+    } catch {
+      // El documento puede haber desaparecido: la página se enseña igual y la descarga dirá que no está.
+    }
+    const nombre = nombreDe(fila.ruta);
+    const usos = Number(fila.usos);
+    responderHtml(
+      res,
+      200,
+      pagina({
+        titulo: nombre,
+        cuerpo: `<h1>${escaparHtml(nombre)}</h1>
+<p class="pista">${tamano === null ? "Un archivo compartido contigo." : `${escaparHtml(tamanoLegible(tamano))} · un archivo compartido contigo.`}</p>
+<p><a class="boton" href="?descargar=1">Descargar</a></p>
+<p class="pista">Este enlace caduca el ${escaparHtml(fechaLegible(fila.caduca))}${
+          usos === 1 ? " y vale una sola descarga." : ` y vale ${usos} descargas.`
+        }</p>`,
+      }),
+    );
+    return true;
+  }
+
+  /**
+   * La vista previa de un documento: los mismos bytes que `/descargar`, pero en línea, para que el navegador los
+   * enseñe dentro de la página (el PDF y las imágenes). Solo se sirve en línea lo que no ejecuta nada.
+   */
+  async function vistaPrevia(res, metodo, id) {
+    const fila = indice.porId(id);
+    if (!fila) throw noEsta(`No existe el documento ${id}.`);
+    if (fila.borrado !== null) throw noEsta(`El documento ${id} está en la papelera: recupéralo para verlo.`);
+
+    let absoluta;
+    try {
+      absoluta = absolutaDe(config.raiz, fila.ruta).absoluta;
+    } catch {
+      throw noEsta(`No existe el archivo de ${id}.`);
+    }
+    let datos;
+    try {
+      datos = statSync(absoluta);
+    } catch {
+      throw noEsta(`El archivo de ${id} ya no está en disco.`);
+    }
+    if (!datos.isFile()) throw noEsta(`${id} no es un archivo.`);
+
+    const tipo = tipoDe(fila.ruta);
+    if (!EN_LINEA.has(tipo)) {
+      responderHtml(
+        res,
+        415,
+        pagina({
+          titulo: "No se puede ver aquí",
+          cuerpo: `<h1>Este archivo no se ve en el navegador</h1>
+<p class="pista">«${escaparHtml(nombreDe(fila.ruta))}» se descarga, que es lo que se puede hacer con su tipo.</p>`,
+        }),
+      );
+      return true;
+    }
+
+    res.writeHead(200, {
+      "content-type": tipo,
+      "content-length": datos.size,
+      "content-disposition": disposicion(nombreDe(fila.ruta), { enLinea: true }),
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, no-store",
+      "x-atenea-id": fila.id,
+    });
+    if (metodo === "HEAD") {
+      res.end();
+      return true;
+    }
+    await pipeline(createReadStream(absoluta), res).catch(() => res.destroy());
+    return true;
+  }
+
+  /**
+   * La ruta pública original dice si la petición entra por `/<app>/` (la web) o por `/api/v1/<app>/` (la API). Sin
+   * puerta delante también vale pedir `/archivos/<algo>` a pelo; `/archivos` y `/archivos/` se dejan para la API, que
+   * lista una carpeta con esa ruta.
+   */
+  function prefijoDeWeb(req, ruta) {
+    const original = cabecera(req, "x-atenea-ruta-original");
+    if (original === `/${APP}` || original.startsWith(`/${APP}/`)) return `/${APP}`;
+    if (ruta.startsWith(`/${APP}/`) && ruta.length > APP.length + 2) return `/${APP}`;
+    return null;
+  }
+
+  /** Atiende lo que es de la web. Devuelve `true` si lo ha contestado. */
+  async function atender(req, res, { metodo, ruta, url }) {
+    if (metodo !== "GET" && metodo !== "HEAD") return false;
+
+    // Lo público se ve sin sesión: la hoja de la página del enlace y la página en sí.
+    if (ruta === "/publico/compartido.css") return servirHoja(req, res);
+    const enlace = /^\/publico\/([^/]+)$/.exec(ruta);
+    if (enlace && cabecera(req, "accept").includes("text/html") && url.searchParams.get("descargar") !== "1") {
+      return paginaDeEnlace(res, decodeURIComponent(enlace[1]));
+    }
+
+    const prefijo = prefijoDeWeb(req, ruta);
+    if (prefijo === null) return false;
+    const relativa = ruta.startsWith(prefijo) ? ruta.slice(prefijo.length) || "/" : ruta;
+
+    // La vista previa de un documento (`/ver/<id>`).
+    const vista = /^\/ver\/([^/]+)$/.exec(relativa);
+    if (vista) return vistaPrevia(res, metodo, decodeURIComponent(vista[1]));
+
+    // Un estático de los que deja la construcción (con su tipo y su caché).
+    if (relativa !== "/" && estatico(req, res, relativa)) return true;
+
+    // Cualquier otra ruta es la web: el index.html, para que un enlace directo a una carpeta o a un archivo se
+    // pueda recargar y la web decida qué enseñar.
+    const paginaWeb = index();
+    if (paginaWeb === null) {
+      responderHtml(res, 503, "<p>La web de Archivos no está construida todavía: compílala con «npm run build» en la carpeta web/.</p>");
+      return true;
+    }
+    responderHtml(res, 200, paginaWeb);
+    return true;
+  }
+
+  return { atender };
+}
