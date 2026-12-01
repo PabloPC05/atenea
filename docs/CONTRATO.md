@@ -1,4 +1,4 @@
-# El contrato común de Atenea (v0.3)
+# El contrato común de Atenea (v0.4)
 
 Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
 versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
@@ -71,7 +71,9 @@ Recuperación: una orden de la instalación que da un enlace de un solo uso (nun
 
 ### 4.2 Las apps: dispositivos emparejados
 1. Con la sesión abierta en la web, el dueño pide «añadir dispositivo»: la puerta da un **código de un solo uso** (5 minutos) como QR y
-   como 8 caracteres legibles.
+   como 8 caracteres legibles: **base32 de Crockford** (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 32 símbolos, sin `I`, `L`, `O` ni `U`),
+   sacados sin sesgo (un byte aleatorio por carácter, `& 31`). Quien lo lee no distingue mayúsculas y minúsculas, cambia `I` y `L`
+   por `1` y `O` por `0`, e ignora espacios y guiones. El QR lleva el mismo código y nada más (la app ya sabe a qué puerta habla).
 2. La app manda el código y un nombre (`POST /api/v1/dispositivos/emparejar`) y recibe **una clave propia** (32 bytes aleatorios,
    base64url) y los permisos que el dueño eligió. La app la guarda en el **Llavero** del aparato.
 3. Cada petición de la app lleva `Authorization: Bearer <clave>`. La puerta guarda solo el **sha256** de cada clave.
@@ -94,7 +96,9 @@ Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permis
 ## 5. Convenciones de la API
 - JSON en UTF-8, rutas en español y en minúsculas, versionadas: `/api/v1/…`.
 - Errores: el código HTTP que toque y `{ "error": { "codigo": "texto_corto", "mensaje": "frase en español" } }`.
-- Paginación: `?limite=` (por defecto 50, máximo 200) y `?despues=<cursor opaco>`; la respuesta lleva `siguiente` si hay más.
+- Paginación: `?limite=` (por defecto 50, máximo 200) y `?despues=<cursor opaco>`; la respuesta lleva `siguiente` si hay más. El
+  cursor es **siempre una cadena** (también en lo que junta la puerta: si junta varias apps, mete sus cursores en una sola cadena
+  opaca).
 - Fechas en ISO 8601 con zona (`2026-12-01T14:05:00Z`).
 - **Idempotencia**: toda escritura acepta `Idempotency-Key`; repetir la misma clave en 24 h devuelve la misma respuesta sin repetir el
   efecto (imprescindible para enviar correo).
@@ -112,11 +116,13 @@ Cada app sabe resolver sus IDs (`GET /api/v1/<app>/resolver/<id>`) y decir qué 
 ## 7. Búsqueda
 Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuelve
 `{ "total": n, "resultados": [ { "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ] }`. La puerta junta las de todas en
-`/api/v1/buscar`, por partes, con un plazo por app (una app lenta no frena a las demás).
+`/api/v1/buscar`, por partes, con un plazo por app (una app lenta no frena a las demás), y añade `"app"` a cada resultado y
+`"caidas": ["<app>", …]` con las que no contestaron a tiempo.
 
 ## 8. Eventos y avisos
 - Cada app tiene `GET /api/v1/eventos` (Server-Sent Events): `{ "tipo", "id", "fecha", "datos" }`, con `Last-Event-ID` para no perder
-  nada al reconectar. La puerta los junta en `/api/v1/eventos`.
+  nada al reconectar. La puerta los junta en `/api/v1/eventos` con el id `<app>:<id>`; quien escucha la puerta le devuelve en
+  `Last-Event-ID` **el id tal cual lo recibió**, y la puerta reparte a cada app el suyo.
 - **Avisos al iPhone**: la puerta guarda los tokens de APNs de cada dispositivo y la clave `.p8` de la instalación, y manda el aviso
   cuando una app emite un evento que lo pide (correo nuevo). Ninguna app habla con Apple directamente.
 
@@ -145,6 +151,9 @@ Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuel
 - Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
 
 ## Cambios
+- **v0.4** (2026-12-01): el código de emparejamiento, en base32 de Crockford y sin sesgo, y el QR con el mismo código (§4.2); el
+  cursor, siempre una cadena (§5); la búsqueda juntada con `app` y `caidas` (§7); y los ids de eventos de la puerta, `<app>:<id>`
+  (§8).
 - **v0.3** (2026-12-01): cada instalación pone su propio dominio detrás de su proxy, y `DOMINIO.md` da las alternativas a quien no
   lo tenga (§3); la puerta no da por buena una petición por venir de `127.0.0.1` (§3); cambiar de dominio obliga a registrar otra vez
   las passkeys (§4.1).
