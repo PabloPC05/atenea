@@ -2,7 +2,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 
 import { formatearEvento, formatearLatido } from './sse.js';
-import { peticionDesdeCabeceras, tienePermiso, verificarFirma, type ClaveFirma, type Permiso } from './firma.js';
+import {
+  FirmasVistas,
+  peticionDesdeCabeceras,
+  tienePermiso,
+  verificarFirma,
+  type ClaveFirma,
+  type Permiso,
+} from './firma.js';
 
 /**
  * Una app de juguete que cumple el contrato.
@@ -147,6 +154,8 @@ export async function levantarJuguete(opciones: OpcionesJuguete): Promise<Juguet
   const eventos: EventoJuguete[] = [...(opciones.eventos ?? [])];
   const suscriptores = new Set<(evento: EventoJuguete) => void>();
   const conexionesAbiertas = new Set<ServerResponse>();
+  // Las firmas que ya se aceptaron (contrato §4.4): una petición capturada no vale dos veces.
+  const firmasVistas = new FirmasVistas();
 
   let serie = 0;
   function nuevoIdEvento(): string {
@@ -167,6 +176,7 @@ export async function levantarJuguete(opciones: OpcionesJuguete): Promise<Juguet
           ? ({ ok: true } as const)
           : verificarFirma(peticion, opciones.clave, {
               ...(opciones.ventanaFirmaMs !== undefined ? { ventanaMs: opciones.ventanaFirmaMs } : {}),
+              repetidas: firmasVistas,
             });
 
       const registro: PeticionRegistrada = {
@@ -213,10 +223,16 @@ export async function levantarJuguete(opciones: OpcionesJuguete): Promise<Juguet
         }
         const q = (parametros.get('q') ?? '').trim().toLowerCase();
         const limite = Math.min(Math.max(Number.parseInt(parametros.get('limite') ?? '50', 10) || 50, 1), 200);
-        const encontrados = documentos
-          .filter((d) => q.length === 0 || `${d.titulo} ${d.resumen}`.toLowerCase().includes(q))
-          .slice(0, limite);
-        responderJson(res, 200, { total: encontrados.length, resultados: encontrados });
+        // Paginación del §5: el cursor es el número de resultados que se dejan atrás.
+        const desde = Math.max(Number.parseInt(parametros.get('despues') ?? '0', 10) || 0, 0);
+        const todos = documentos.filter((d) => q.length === 0 || `${d.titulo} ${d.resumen}`.toLowerCase().includes(q));
+        const encontrados = todos.slice(desde, desde + limite);
+        const siguiente = desde + encontrados.length < todos.length ? String(desde + encontrados.length) : undefined;
+        responderJson(res, 200, {
+          total: todos.length,
+          resultados: encontrados,
+          ...(siguiente !== undefined ? { siguiente } : {}),
+        });
         return;
       }
 

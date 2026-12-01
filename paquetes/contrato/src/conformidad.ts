@@ -58,6 +58,8 @@ type Contexto = {
   opciones: OpcionesConformidad;
   base: string;
   plazoMs: number;
+  /** La última hora firmada, para que dos sondas seguidas no firmen lo mismo (contrato §4.4, v0.2). */
+  ultimaHora: number;
   pedir: (peticion: Peticion) => Promise<RespuestaCorta>;
 };
 
@@ -65,13 +67,18 @@ async function enviarPeticion(ctx: Contexto, peticion: Peticion): Promise<Respue
   const metodo = peticion.metodo ?? 'GET';
   const cuerpo = peticion.cuerpo ?? '';
   const permisos = peticion.permisos ?? 'leer,enviar,gestionar';
+  // Dos sondas idénticas en el mismo milisegundo darían la misma firma, y la app haría bien en rechazar la
+  // segunda: se sube la hora un milisegundo para que cada sonda sea única.
+  const ahora = Date.now();
+  const hora = peticion.hora ?? (ahora > ctx.ultimaHora ? ahora : ctx.ultimaHora + 1);
+  if (peticion.hora === undefined) ctx.ultimaHora = hora;
   const firmadas = cabecerasFirmadas(
     {
       metodo,
       ruta: peticion.ruta,
       sujeto: peticion.sujeto ?? 'agente:conformidad',
       permisos,
-      hora: peticion.hora ?? Date.now(),
+      hora,
       cuerpo,
     },
     ctx.opciones.clave,
@@ -130,6 +137,7 @@ export async function ejecutarConformidad(opciones: OpcionesConformidad): Promis
     opciones,
     base,
     plazoMs: opciones.plazoMs ?? 5000,
+    ultimaHora: 0,
     pedir: (peticion) => enviarPeticion(ctx, peticion),
   };
   const pruebas: ResultadoPrueba[] = [];
@@ -210,6 +218,33 @@ export async function ejecutarConformidad(opciones: OpcionesConformidad): Promis
     return respuesta.status === 401
       ? { estado: 'bien', detalle: 'contesta 401' }
       : { estado: 'mal', detalle: `contesta ${respuesta.status} cuando debería ser 401` };
+  });
+
+  await probar('no acepta una firma repetida dentro de la ventana', async () => {
+    const ruta = `/buscar?q=repeticion&limite=5&sonda=${Date.now()}`;
+    const firmadas = cabecerasFirmadas(
+      { metodo: 'GET', ruta, sujeto: 'agente:conformidad', permisos: 'leer', cuerpo: '' },
+      opciones.clave,
+    );
+    const primera = await fetch(`${base}${ruta}`, {
+      headers: firmadas,
+      signal: AbortSignal.timeout(ctx.plazoMs),
+    });
+    if (primera.status !== 200) {
+      return { estado: 'mal', detalle: `la primera petición firmada contesta ${primera.status}` };
+    }
+    // La misma petición, con las mismas cabeceras: la firma ya se aceptó.
+    const segunda = await fetch(`${base}${ruta}`, {
+      headers: firmadas,
+      signal: AbortSignal.timeout(ctx.plazoMs),
+    });
+    if (segunda.status === 401) {
+      return { estado: 'bien', detalle: 'la segunda petición con la misma firma contesta 401' };
+    }
+    return {
+      estado: 'mal',
+      detalle: `repetir la misma firma contesta ${segunda.status}, cuando debería ser 401`,
+    };
   });
 
   await probar('busca con la forma del contrato', async () => {

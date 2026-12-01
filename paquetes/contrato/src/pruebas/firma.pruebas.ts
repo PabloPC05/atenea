@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import {
+  FirmasVistas,
+  RETENCION_FIRMAS_MS,
   cabecerasFirmadas,
   cadenaCanonica,
   firmarPeticion,
@@ -106,6 +108,50 @@ test('sin firma, o con una firma con mala forma, se dice por qué', () => {
   assert.equal(corta.ok === false && corta.codigo, 'firma_invalida');
   const noHex = verificarFirma({ ...p, firma: 'z'.repeat(64) }, CLAVE, { ahora: p.hora });
   assert.equal(noHex.ok === false && noHex.codigo, 'firma_invalida');
+});
+
+test('una firma que ya se aceptó no vale dos veces dentro de la ventana (contrato v0.2)', () => {
+  const p = peticion();
+  const firma = firmarPeticion(p, CLAVE);
+  const memoria = new FirmasVistas();
+
+  assert.deepEqual(verificarFirma({ ...p, firma }, CLAVE, { ahora: p.hora, repetidas: memoria }), { ok: true });
+
+  // La misma petición, reenviada tal cual 25 s después: la firma sigue dentro de los 30 s, pero ya se vio.
+  const repetida = verificarFirma({ ...p, firma }, CLAVE, { ahora: p.hora + 25_000, repetidas: memoria });
+  assert.equal(repetida.ok, false);
+  assert.equal(repetida.ok === false && repetida.codigo, 'firma_repetida');
+
+  // Una petición distinta (otra ruta) sigue entrando: la memoria es de firmas, no de sujetos.
+  const otra = peticion({ ruta: '/api/v1/correo/mensajes/1' });
+  const firmaOtra = firmarPeticion(otra, CLAVE);
+  assert.deepEqual(
+    verificarFirma({ ...otra, firma: firmaOtra }, CLAVE, { ahora: p.hora, repetidas: memoria }),
+    { ok: true },
+  );
+});
+
+test('la memoria de firmas guarda 60 s, se limpia sola y no crece sin freno', () => {
+  assert.equal(RETENCION_FIRMAS_MS, 60_000);
+  const memoria = new FirmasVistas({ maximo: 3 });
+
+  memoria.apuntar('a'.repeat(64), 1_000);
+  assert.equal(memoria.repetida('a'.repeat(64), 1_000 + RETENCION_FIRMAS_MS), true, 'justo en el borde');
+  assert.equal(memoria.repetida('a'.repeat(64), 1_000 + RETENCION_FIRMAS_MS + 1), false, 'pasada la retención');
+
+  // Con más firmas que el tope, las más viejas se van: no se puede llenar la memoria desde fuera.
+  for (let i = 0; i < 10; i += 1) memoria.apuntar(`${i}`.padStart(64, 'b'), 5_000 + i);
+  assert.ok(memoria.tamano <= 3, `guarda ${memoria.tamano} firmas y el tope es 3`);
+  assert.equal(memoria.repetida(`${9}`.padStart(64, 'b'), 5_010), true, 'la última sí se recuerda');
+  assert.equal(memoria.repetida(`${0}`.padStart(64, 'b'), 5_000), false, 'la primera se fue');
+});
+
+test('una firma repetida no se recuerda si no se verificó bien', () => {
+  const p = peticion();
+  const memoria = new FirmasVistas();
+  const falsa = firmarPeticion(p, OTRA_CLAVE);
+  assert.equal(verificarFirma({ ...p, firma: falsa }, CLAVE, { ahora: p.hora, repetidas: memoria }).ok, false);
+  assert.equal(memoria.tamano, 0, 'una firma inválida no se apunta');
 });
 
 test('los permisos se expanden como dice el contrato', () => {

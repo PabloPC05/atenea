@@ -18,6 +18,10 @@ test('la batería da por bueno el servidor de juguete', async () => {
     assert.ok(informe.pruebas.some((prueba) => prueba.nombre.includes('sin firma')));
     assert.ok(informe.pruebas.some((prueba) => prueba.nombre.includes('más de 30 s')));
     assert.ok(informe.pruebas.some((prueba) => prueba.nombre.includes('cuerpo')));
+    assert.ok(
+      informe.pruebas.some((prueba) => prueba.nombre.includes('firma repetida') && prueba.estado === 'bien'),
+      'la batería tiene que probar que una firma repetida se rechaza (contrato v0.2)',
+    );
   } finally {
     await juguete.cerrar();
   }
@@ -35,6 +39,7 @@ test('la batería caza una app que no mira la firma', async () => {
     const malas = informe.pruebas.filter((prueba) => prueba.estado === 'mal').map((prueba) => prueba.nombre);
     assert.ok(malas.some((nombre) => nombre.includes('sin firma')), malas.join(', '));
     assert.ok(malas.some((nombre) => nombre.includes('otra clave')), malas.join(', '));
+    assert.ok(malas.some((nombre) => nombre.includes('firma repetida')), malas.join(', '));
   } finally {
     await juguete.cerrar();
   }

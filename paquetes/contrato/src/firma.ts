@@ -23,6 +23,68 @@ export const CABECERAS_FIRMA = {
 /** Margen aceptado entre la hora de la puerta y la de la app (contrato §4.4: 30 s). */
 export const VENTANA_FIRMA_MS = 30_000;
 
+/**
+ * Cuánto se acuerda una app de las firmas que ya aceptó (contrato §4.4, desde la v0.2). Es el doble de la
+ * ventana: una firma que aún se podría reenviar sigue en la memoria.
+ */
+export const RETENCION_FIRMAS_MS = 60_000;
+
+/**
+ * Las firmas que una app ya aceptó, para que una petición capturada no se pueda repetir dentro de la ventana
+ * (contrato §4.4, v0.2).
+ *
+ * La clave es la firma: dos peticiones con la misma firma son la misma petición (mismo método, ruta, sujeto,
+ * permisos, hora y cuerpo). Se guardan `RETENCION_FIRMAS_MS` y nunca más de `maximo`, así que la memoria tiene
+ * un techo y no se puede llenar desde fuera.
+ */
+export class FirmasVistas {
+  private readonly vistas = new Map<string, number>();
+  private readonly retencionMs: number;
+  private readonly maximo: number;
+  private ultimaLimpieza = 0;
+
+  constructor(opciones: { retencionMs?: number; maximo?: number } = {}) {
+    this.retencionMs = opciones.retencionMs ?? RETENCION_FIRMAS_MS;
+    this.maximo = Math.max(1, opciones.maximo ?? 1000);
+  }
+
+  /** ¿Esta firma ya se aceptó hace menos de la retención? */
+  repetida(firma: string, ahora: number): boolean {
+    const vista = this.vistas.get(firma);
+    if (vista === undefined) return false;
+    if (ahora - vista > this.retencionMs) {
+      this.vistas.delete(firma);
+      return false;
+    }
+    return true;
+  }
+
+  /** Apunta una firma aceptada. Si la memoria está llena, se va la más vieja. */
+  apuntar(firma: string, ahora: number): void {
+    this.limpiar(ahora);
+    if (!this.vistas.has(firma) && this.vistas.size >= this.maximo) {
+      const masVieja = this.vistas.keys().next();
+      if (!masVieja.done) this.vistas.delete(masVieja.value);
+    }
+    this.vistas.set(firma, ahora);
+  }
+
+  /** Cuántas firmas se recuerdan ahora mismo. */
+  get tamano(): number {
+    return this.vistas.size;
+  }
+
+  private limpiar(ahora: number): void {
+    if (this.vistas.size === 0) return;
+    // No hace falta recorrer la memoria en cada petición: seis veces por ventana basta.
+    if (ahora - this.ultimaLimpieza < this.retencionMs / 6) return;
+    this.ultimaLimpieza = ahora;
+    for (const [firma, vista] of this.vistas) {
+      if (ahora - vista > this.retencionMs) this.vistas.delete(firma);
+    }
+  }
+}
+
 /** Los permisos del contrato, de menor a mayor. */
 export const PERMISOS = ['leer', 'enviar', 'gestionar'] as const;
 export type Permiso = (typeof PERMISOS)[number];
@@ -43,7 +105,7 @@ export type PeticionFirmable = {
 
 export type ClaveFirma = Buffer | Uint8Array | string;
 
-export type MotivoFirmaInvalida = 'sin_firma' | 'firma_invalida' | 'fuera_de_plazo';
+export type MotivoFirmaInvalida = 'sin_firma' | 'firma_invalida' | 'fuera_de_plazo' | 'firma_repetida';
 
 export type ResultadoVerificacion =
   | { ok: true }
@@ -105,13 +167,14 @@ export function firmarPeticion(peticion: PeticionFirmable, clave: ClaveFirma): s
 }
 
 /**
- * Comprueba la firma de una petición recibida en la app: primero la ventana de tiempo, luego el HMAC.
- * Devuelve el motivo para que la app pueda contestar 401 con un mensaje útil.
+ * Comprueba la firma de una petición recibida en la app: primero la ventana de tiempo, luego el HMAC y, si se
+ * pasa una memoria de firmas, que no sea una que ya se aceptó (contrato §4.4, v0.2). Devuelve el motivo para
+ * que la app pueda contestar 401 con un mensaje útil.
  */
 export function verificarFirma(
   peticion: PeticionFirmable & { firma: string | undefined },
   clave: ClaveFirma,
-  opciones: { ahora?: number; ventanaMs?: number } = {},
+  opciones: { ahora?: number; ventanaMs?: number; repetidas?: FirmasVistas } = {},
 ): ResultadoVerificacion {
   const ahora = opciones.ahora ?? Date.now();
   const ventanaMs = opciones.ventanaMs ?? VENTANA_FIRMA_MS;
@@ -134,6 +197,16 @@ export function verificarFirma(
   const recibida = Buffer.from(firma, 'hex');
   if (esperada.length !== recibida.length || !timingSafeEqual(esperada, recibida)) {
     return { ok: false, codigo: 'firma_invalida', mensaje: 'La firma no corresponde a la petición.' };
+  }
+  if (opciones.repetidas) {
+    if (opciones.repetidas.repetida(firma, ahora)) {
+      return {
+        ok: false,
+        codigo: 'firma_repetida',
+        mensaje: 'Esa firma ya se aceptó una vez: esas peticiones no valen dos veces.',
+      };
+    }
+    opciones.repetidas.apuntar(firma, ahora);
   }
   return { ok: true };
 }
