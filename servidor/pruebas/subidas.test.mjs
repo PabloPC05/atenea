@@ -108,3 +108,22 @@ test("una subida que anuncia más bytes de los que caben se dice al prepararla",
     { config: { maxSubida: 8 * 1024 * 1024 } },
   );
 });
+
+test("un cuerpo mucho más grande que el límite recibe su 413, no una conexión cortada", async () => {
+  // El 413 cortaba la conexión (`req.destroy`) cuando el cuerpo pasaba de `2 · límite + 8 MB`. Con un límite de 3 MB
+  // eso eran 14 MB: un cuerpo de 30 MB se quedaba sin respuesta y el cliente veía «fetch failed». Y con los 10 GB por
+  // defecto, el margen de cortesía eran ~28 GB que alguien sin firma podía meter por el socket.
+  const maximo = 3 * 1024 * 1024;
+  await conServidor(
+    async ({ pedir, base }) => {
+      const cuerpo = Buffer.alloc(30 * 1024 * 1024, 0x61);
+      const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=enorme.bin", cuerpo });
+      assert.equal(subida.estado, 413, "a 30 MB de un límite de 3 MB también se contesta");
+      assert.equal(subida.datos.error.codigo, "demasiado_grande");
+
+      // Y el servidor sigue entero: ni se ha quedado a medias ni se ha caído.
+      assert.equal((await fetch(`${base}/salud`)).status, 200);
+    },
+    { config: { maxSubida: maximo } },
+  );
+});

@@ -189,7 +189,8 @@ export function crearOperaciones({ indice }) {
     let actual = "";
     for (const parte of partes) {
       const siguiente = unirRuta(actual, parte);
-      const absoluta = join(raiz, siguiente);
+      // Por `absolutaDe`, como el resto: es la única escritura que se saltaba la comprobación de enlaces simbólicos.
+      const { absoluta } = absolutaDe(raiz, siguiente);
       if (!existsSync(absoluta)) {
         mkdirSync(absoluta);
         heredarGrupo(absoluta, join(raiz, actual), { esCarpeta: true });

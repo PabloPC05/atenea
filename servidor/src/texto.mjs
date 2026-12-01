@@ -19,8 +19,11 @@ export class SinTexto extends Error {
   }
 }
 
-/** Lo más grande que se lee entero como texto: más allá, `head`, `tail` o `rg` lo hacen mejor. */
-export const MAX_TEXTO_ARCHIVO = 50 * 1024 * 1024;
+/**
+ * Lo más grande que se lee entero como texto: más allá, `head`, `tail` o `rg` lo hacen mejor. Es 8 MB y no 50 porque la
+ * lectura es síncrona (`readFileSync`): con 50 MB, un `leer` de un permiso `leer` paraba el servidor entero un rato.
+ */
+export const MAX_TEXTO_ARCHIVO = 8 * 1024 * 1024;
 
 const PDF = [".pdf"];
 const DOCX = [".docx", ".docm", ".dotx"];
@@ -216,7 +219,7 @@ export function extraerTexto(absoluta, { paginas = null } = {}) {
   }
   if (esTexto(absoluta)) {
     if (statSync(absoluta).size > MAX_TEXTO_ARCHIVO) {
-      throw new SinTexto(`${basename(absoluta)} es un texto de más de 50 MB: no se lee entero`);
+      throw new SinTexto(`${basename(absoluta)} es un texto de más de ${MAX_TEXTO_ARCHIVO / 1024 / 1024} MB: no se lee entero`);
     }
     return readFileSync(absoluta, "utf8");
   }

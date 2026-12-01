@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash, createHmac } from "node:crypto";
-import { ALCANCE, comprobarFirma, exigirPermiso, firmar, permisosDe, sha256Hex } from "../src/puerta.mjs";
+import { ALCANCE, comprobarFirma, crearGuardaDeFirmas, exigirPermiso, firmar, permisosDe, sha256Hex } from "../src/puerta.mjs";
 import { firmar as firmarDeApoyo } from "./apoyo.mjs";
 
 const CLAVE = "clave-de-prueba";
@@ -114,4 +114,34 @@ test("los permisos: gestionar incluye los otros dos, enviar incluye leer, y lo i
   assert.doesNotThrow(() => exigirPermiso(new Set(["gestionar", "enviar", "leer"]), "gestionar"));
   assert.throws(() => exigirPermiso(new Set(["leer"]), "gestionar"), (error) => error.estado === 403 && error.codigo === "sin_permiso");
   assert.throws(() => exigirPermiso(permisosDe("enviar"), "gestionar"), /gestionar/);
+});
+
+test("una firma vale una sola vez, y a los 60 s se puede volver a usar (§4.4)", () => {
+  // La firma cubre método, ruta, sujeto, permisos, hora y cuerpo: la misma firma es la misma petición. Si ya se aceptó
+  // dentro de la ventana, es una petición capturada que se repite, y se rechaza con 401.
+  let ahora = 1_800_000_000_000;
+  const guarda = crearGuardaDeFirmas({ ventanaMs: 60_000, ahora: () => ahora });
+
+  assert.equal(guarda.apuntar("firma-uno"), true, "la primera vez se acepta");
+  assert.equal(guarda.apuntar("firma-uno"), false, "repetida dentro de la ventana, no");
+  assert.equal(guarda.cuantas(), 1);
+
+  // Justo en el borde de la ventana todavía se acuerda.
+  ahora += 60_000;
+  assert.equal(guarda.apuntar("firma-uno"), false);
+  // Pasada la ventana, ya no: la firma no valdría de todas formas (30 s de desfase).
+  ahora += 1;
+  assert.equal(guarda.apuntar("firma-uno"), true);
+  assert.equal(guarda.cuantas(), 1);
+});
+
+test("la guarda de firmas tiene un tope y olvida las más viejas", () => {
+  const guarda = crearGuardaDeFirmas({ ventanaMs: 60_000, tope: 3, ahora: () => 1_800_000_000_000 });
+  assert.equal(guarda.apuntar("a"), true);
+  assert.equal(guarda.apuntar("b"), true);
+  assert.equal(guarda.apuntar("c"), true);
+  assert.equal(guarda.cuantas(), 3);
+  assert.equal(guarda.apuntar("d"), true, "con el tope, la más vieja se olvida y la nueva entra");
+  assert.equal(guarda.cuantas(), 3);
+  assert.equal(guarda.apuntar("d"), false);
 });

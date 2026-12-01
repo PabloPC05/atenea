@@ -27,6 +27,20 @@ export const DESFASE_MAXIMO_MS = 30_000;
 /** El sha256 de un cuerpo, en hex (lo que entra en el mensaje firmado). */
 export const sha256Hex = (cuerpo) => createHash("sha256").update(cuerpo ?? Buffer.alloc(0)).digest("hex");
 
+/** Lo que se dice cuando una petición no trae la firma de la puerta. */
+const SIN_FIRMA = "Falta la firma de la puerta: esta petición no viene de ella.";
+
+/**
+ * Que vengan las cuatro cabeceras, sin comprobar el HMAC (que necesita el sha256 del cuerpo). Es lo barato y se hace
+ * **antes de leer el cuerpo**: así una subida sin firma se rechaza con 401 en el acto, en vez de escribir en disco todo
+ * lo que alguien quiera mandar para recibir el 401 al final.
+ */
+export function exigirCabecerasDeLaPuerta(cabeceras) {
+  if (!cabeceras["x-atenea-sujeto"] || !cabeceras["x-atenea-permisos"] || !cabeceras["x-atenea-hora"] || !cabeceras["x-atenea-firma"]) {
+    throw sinFirma(SIN_FIRMA);
+  }
+}
+
 /**
  * La firma que corresponde a una petición. `ruta` es «ruta con consulta», tal cual: `/buscar?q=tasa`.
  */
@@ -48,7 +62,8 @@ function iguales(a, b) {
  * de la app puesto (`/api/v1/archivos/buscar`) o ya quitado por la puerta (`/buscar`), y la puerta puede haber firmado
  * cualquiera de las dos. Se acepta la que cuadre; el resto de la firma tiene que ser exacta.
  *
- * Devuelve `{ sujeto, permisos, hora }` si vale; si no, lanza 401 con el motivo.
+ * Devuelve `{ sujeto, permisos, hora, firma }` si vale; si no, lanza 401 con el motivo. La firma se devuelve para
+ * apuntarla en la guarda de firmas de un solo uso (§4.4).
  */
 export function comprobarFirma({ clave, cabeceras, metodo, rutas, sha256Cuerpo, ahora = Date.now(), desfaseMs = DESFASE_MAXIMO_MS }) {
   if (!clave) throw sinFirma("El servidor no tiene la clave de la puerta: no se puede comprobar nada.");
@@ -58,9 +73,7 @@ export function comprobarFirma({ clave, cabeceras, metodo, rutas, sha256Cuerpo, 
   const hora = cabeceras["x-atenea-hora"];
   const firma = cabeceras["x-atenea-firma"];
 
-  if (!sujeto || !permisos || !hora || !firma) {
-    throw sinFirma("Falta la firma de la puerta: esta petición no viene de ella.");
-  }
+  exigirCabecerasDeLaPuerta(cabeceras);
   if (!/^(sesion|dispositivo|agente):.+$/.test(sujeto)) throw sinFirma("El sujeto de la petición no tiene la forma del contrato.");
   if (!/^\d+$/.test(String(hora))) throw sinFirma("La hora de la petición no es un número de milisegundos.");
   const desfase = Math.abs(ahora - Number(hora));
@@ -73,7 +86,52 @@ export function comprobarFirma({ clave, cabeceras, metodo, rutas, sha256Cuerpo, 
     throw sinFirma("La firma no cuadra con esta petición.");
   }
 
-  return { sujeto, permisos: permisosDe(permisos), permisosTexto: permisos, hora: Number(hora) };
+  return { sujeto, permisos: permisosDe(permisos), permisosTexto: permisos, hora: Number(hora), firma };
+}
+
+/** Cuánto se acuerdan las firmas aceptadas (§4.4: la ventana, 60 s). */
+export const VENTANA_FIRMAS_MS = 60_000;
+
+/**
+ * La guarda de firmas de un solo uso (§4.4): la firma cubre el método, la ruta, el sujeto, los permisos, la hora y el
+ * sha256 del cuerpo, así que dos peticiones con la misma firma son la misma petición. Si una firma ya se aceptó dentro
+ * de la ventana, se rechaza con 401: una petición capturada no se puede repetir.
+ *
+ * Se acuerda de las **aceptadas**, no de todas: una firma que no cuadra no gasta el sitio. Quien llama puede pasar su
+ * reloj (`ahora`), que es lo que usan las pruebas para no esperar un minuto.
+ */
+export function crearGuardaDeFirmas({ ventanaMs = VENTANA_FIRMAS_MS, tope = 10_000, ahora = () => Date.now() } = {}) {
+  const aceptadas = new Map(); // firma → cuándo se aceptó
+
+  const olvidarLoViejo = (instante) => {
+    for (const [firma, cuando] of aceptadas) {
+      if (instante - cuando <= ventanaMs) continue;
+      aceptadas.delete(firma);
+    }
+  };
+
+  /**
+   * Apunta una firma aceptada. Devuelve `true` si es nueva (adelante) y `false` si ya se aceptó dentro de la ventana
+   * (la petición es un reintento capturado).
+   */
+  function apuntar(firma) {
+    const instante = ahora();
+    olvidarLoViejo(instante);
+    if (aceptadas.has(firma)) return false;
+    // Con tope: si hay muchísimas a la vez, se van las más viejas. Olvidar una firma es volver a aceptarla, y eso no
+    // abre nada: pasado el desfase de 30 s del reloj, esa firma ya no vale por su hora. Lo que no puede es crecer sin fin.
+    while (aceptadas.size >= tope) aceptadas.delete(aceptadas.keys().next().value);
+    aceptadas.set(firma, instante);
+    return true;
+  }
+
+  /** Cuántas firmas se recuerdan ahora mismo (para las pruebas). */
+  const cuantas = () => {
+    olvidarLoViejo(ahora());
+    return aceptadas.size;
+  };
+
+  return { apuntar, cuantas };
 }
 
 /**

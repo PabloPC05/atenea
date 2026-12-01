@@ -18,7 +18,8 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
   PowerPoint, Excel, OpenDocument y texto), descargar, subir en flujo y **por trozos** con reanudación, carpetas, mover,
   copiar, papelera, recuperar, `id`, `ruta`, `resolver`, `usos` y compartir con **enlaces de un solo uso, con caducidad
   y revocables**, servidos por una ruta pública.
-- La **firma de la puerta** (§4.4) y los permisos `leer` / `enviar` / `gestionar`.
+- La **firma de la puerta** (§4.4), de un solo uso dentro de su ventana (una petición capturada no se repite), y los
+  permisos `leer` / `enviar` / `gestionar`.
 - **Eventos** en flujo (SSE) con `Last-Event-ID`, **búsqueda** del §7, idempotencia, paginación y errores con la forma
   del contrato.
 - Los archivos que crea **heredan el grupo de su carpeta** (el fallo del sistema anterior, arreglado y con prueba).
@@ -54,8 +55,8 @@ npm run pruebas
 ```
 
 Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro: el servidor no tiene dependencias de
-npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 106 pruebas (las dos del texto de un PDF se saltan si
-no hay `pdftotext`).
+npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 126 pruebas (una se salta sola si no hay `pdftotext`,
+y lo dice).
 
 La web:
 
@@ -109,7 +110,9 @@ Sin `--simular`, lo adopta de verdad: los IDs no cambian, las citas no se pierde
 ## Cómo está hecho
 
 - `servidor/src/indice/` — el índice y la adopción del anterior. El reconocimiento de renombrados y movimientos está
-  explicado en el propio código y en [`docs/API.md`](docs/API.md#9-el-índice-y-los-ids).
+  explicado en el propio código y en [`docs/API.md`](docs/API.md#9-el-índice-y-los-ids). **Está en el repositorio**: el
+  `.gitignore` ancla las carpetas de datos a la raíz (`/archivos/`, `/indice/`) para que un nombre de carpeta de datos no
+  se lleve por delante el código, y `pruebas/humo.test.mjs` lo vigila.
 - `servidor/src/api.mjs` — las rutas.
 - `servidor/src/puerta.mjs` — la firma y los permisos.
 - `servidor/src/enlaces.mjs`, `operaciones.mjs`, `texto.mjs` — compartir, lo que se hace con los archivos y leerlos.

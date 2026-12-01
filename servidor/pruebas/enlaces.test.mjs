@@ -36,7 +36,7 @@ test("un enlace se crea con caducidad y de un solo uso, y el token no se guarda 
     assert.equal(enlace.tipo, "descarga");
     assert.equal(enlace.usos, 1);
     assert.equal(enlace.documento, documento.id);
-    assert.match(enlace.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/publico\//);
+    assert.match(enlace.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/compartido\//);
     assert.ok(Date.parse(enlace.caduca) > Date.now() + 6 * 24 * 3600 * 1000, "siete días por defecto");
 
     // En la base solo está el sha256: ni el token ni el enlace.

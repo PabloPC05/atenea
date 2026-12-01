@@ -3,8 +3,12 @@ node_modules/
 *.log
 
 # Los datos del servidor: la carpeta, el índice y sus temporales de WAL.
-archivos/
-indice/
+#
+# Van anclados a la raíz del repositorio (la barra del principio). Sin ella, `indice/` se llevaba por delante
+# `servidor/src/indice/`, que es código, y el servidor no arrancaba desde un clon limpio. Para comprobar una ruta nueva:
+# `git check-ignore -v <ruta>`; y lo vigila `pruebas/humo.test.mjs`.
+/archivos/
+/indice/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

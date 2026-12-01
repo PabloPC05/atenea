@@ -5,8 +5,12 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { cabecerasDeLaPuerta, conServidor, docxConTexto, pdfConTexto } from "./apoyo.mjs";
+import { ahoraIso, msAIso } from "../src/tiempo.mjs";
+import { cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto } from "./apoyo.mjs";
 
 test("sin la firma de la puerta no se hace nada: 401 con el error del contrato", async () => {
   await conServidor(async ({ base, pedir }) => {
@@ -268,7 +272,7 @@ test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma"
     const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
     assert.equal(enlace.estado, 200);
     assert.equal(enlace.datos.usos, 1, "de un solo uso por defecto");
-    assert.match(enlace.datos.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/publico\/[A-Za-z0-9_-]{43}$/);
+    assert.match(enlace.datos.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/compartido\/[A-Za-z0-9_-]{43}$/);
     const rutaPublica = new URL(enlace.datos.url).pathname;
 
     // Sin firma: el token es la credencial.
@@ -302,7 +306,7 @@ test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma"
     void config;
 
     // El token no se puede inventar.
-    const inventado = await fetch(`${base}/api/v1/archivos/publico/${"a".repeat(43)}`);
+    const inventado = await fetch(`${base}/api/v1/archivos/compartido/${"a".repeat(43)}`);
     assert.equal(inventado.status, 404);
   });
 });
@@ -506,4 +510,303 @@ test("el mismo archivo se llama igual en la base y en el disco, y su sha256 es e
     assert.equal(fila.ruta, "hash.txt");
     void config;
   });
+});
+
+test("un enlace simbólico a un archivo no saca el servidor de la carpeta raíz", async () => {
+  // El confinement de la raíz se hacía comprobando la carpeta padre y luego uniendo el nombre: el último tramo de la
+  // ruta nunca pasaba por la comprobación, y `statSync` sigue los enlaces. Con un enlace a un archivo de fuera, `/leer`,
+  // `/descargar` y la ruta pública (sin firma) servían el archivo de fuera.
+  await conServidor(async ({ pedir, base, indice, enlaces, config }) => {
+    const SECRETO = "ESTO-ESTA-FUERA-DE-LA-RAIZ";
+    const fuera = join(dirname(config.raiz), "secreto.txt");
+    writeFileSync(fuera, SECRETO);
+    const enlace = join(config.raiz, "enlace.txt");
+    symlinkSync(fuera, enlace);
+    // Un enlace a una carpeta de fuera: ese ya se rechazaba, y tiene que seguir rechazándose.
+    const fueraDir = join(dirname(config.raiz), "carpeta-de-fuera");
+    mkdirSync(fueraDir, { recursive: true });
+    writeFileSync(join(fueraDir, "dentro.txt"), SECRETO);
+    symlinkSync(fueraDir, join(config.raiz, "carpeta-enlazada"));
+
+    // Las tres rutas que iban de la ruta del usuario al disco.
+    for (const ruta of ["/leer?ruta=enlace.txt", "/descargar?ruta=enlace.txt", "/id?ruta=enlace.txt"]) {
+      const respuesta = await pedir({ ruta });
+      assert.equal(respuesta.estado, 400, `${ruta} no puede seguir un enlace simbólico`);
+      assert.ok(!respuesta.texto.includes(SECRETO), `${ruta} no puede devolver el archivo de fuera`);
+    }
+    const carpeta = await pedir({ ruta: "/archivos?carpeta=carpeta-enlazada" });
+    assert.equal(carpeta.estado, 400, "una carpeta enlazada tampoco se lista");
+
+    // La búsqueda por el texto tampoco puede abrir un documento de fuera, aunque el índice tenga su fila.
+    indice.bd
+      .prepare("INSERT INTO archivos (id, ruta, inodo, tamano, mtime_ns, sha256, creado, visto, borrado, borrado_ruta) VALUES (?, ?, NULL, ?, NULL, NULL, ?, ?, NULL, NULL)")
+      .run("f_00000001", "enlace.txt", SECRETO.length, ahoraIso(), ahoraIso());
+    const buscado = await pedir({ ruta: "/buscar?q=fuera" });
+    assert.equal(buscado.estado, 200);
+    assert.equal(buscado.datos.total, 0, "la búsqueda no puede leer lo que hay fuera de la raíz");
+
+    // Y la ruta pública, que no pide firma, tampoco: con un enlace creado a mano sobre esa ruta, da 404 sin el archivo.
+    const token = "t".repeat(43);
+    indice.bd
+      .prepare("INSERT INTO enlaces (id, token_sha256, tipo, archivo_id, ruta, carpeta, nombre, creado, caduca, usos, usos_hechos) VALUES (?, ?, 'descarga', ?, ?, NULL, ?, ?, ?, 1, 0)")
+      .run("e_00000001", enlaces.hashToken(token), "f_00000001", "enlace.txt", "enlace.txt", ahoraIso(), msAIso(Date.now() + 3600 * 1000));
+    const publica = await fetch(`${base}/compartido/${token}`);
+    assert.equal(publica.status, 404);
+    assert.ok(!(await publica.text()).includes(SECRETO));
+  });
+});
+
+test("mover y copiar también con carpetas enteras", async () => {
+  // `/mover` y `/copiar` pasaban por `documentoDe`, que exige que la ruta sea un archivo: una carpeta daba 404 aunque
+  // `operaciones.mover` y `operaciones.copiar` saben con ellas (y la papelera sí las acepta).
+  await conServidor(async ({ pedir }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Origen" } });
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Destino" } });
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?carpeta=Origen&nombre=dentro.txt", cuerpo: Buffer.from("lo de dentro") });
+    const id = subida.datos.id;
+
+    const movido = await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { ruta: "Origen", carpeta: "Destino" } });
+    assert.equal(movido.estado, 200);
+    assert.equal(movido.datos.ruta, "Destino/Origen");
+    assert.equal(movido.datos.id, null, "las carpetas no tienen ID");
+
+    // Lo que llevaba dentro sigue vivo, con su ID, en la ruta nueva.
+    const dentro = await pedir({ ruta: `/leer?id=${id}` });
+    assert.equal(dentro.estado, 200);
+    assert.equal(dentro.datos.ruta, "Destino/Origen/dentro.txt");
+    assert.equal(dentro.datos.texto, "lo de dentro");
+
+    const copiado = await pedir({ metodo: "POST", ruta: "/copiar", cuerpo: { ruta: "Destino/Origen", nombre: "Copia" } });
+    assert.equal(copiado.estado, 200);
+    assert.equal(copiado.datos.ruta, "Destino/Copia");
+    assert.equal(copiado.datos.tipo, "carpeta");
+
+    const copia = await pedir({ ruta: "/archivos?carpeta=Destino/Copia" });
+    assert.equal(copia.datos.total, 1);
+    assert.notEqual(copia.datos.elementos[0].id, id, "la copia es un documento nuevo");
+
+    // Y una ruta que no existe sigue siendo un 404, no un 500.
+    assert.equal((await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { ruta: "no-existe", carpeta: "Destino" } })).estado, 404);
+    assert.equal((await pedir({ metodo: "POST", ruta: "/copiar", cuerpo: {} })).estado, 400);
+  });
+});
+
+test("el enlace público va por el ID del documento, no por su ruta", async () => {
+  // La ruta pública hacía `join(raiz, fila.ruta)` con la ruta guardada al crear el enlace, así que un renombrado dejaba
+  // el enlace muerto (aunque el ID no cambie, que es la gracia del ID) y, si otro archivo ocupaba esa ruta, el enlace
+  // servía el otro. Tampoco miraba `borrado`: se salvaba porque el archivo ya no estaba en su ruta.
+  await conServidor(async ({ pedir, base }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=original.txt", cuerpo: Buffer.from("el original") });
+    const id = subida.datos.id;
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id, usos: 5 } });
+    const rutaPublica = new URL(enlace.datos.url).pathname;
+
+    // Se renombra: el enlace tiene que seguir valiendo.
+    assert.equal((await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { id, nombre: "renombrado.txt" } })).estado, 200);
+    const porId = await fetch(`${base}${rutaPublica}`);
+    assert.equal(porId.status, 200, "el ID no ha cambiado: el enlace sigue siendo suyo");
+    assert.equal(await porId.text(), "el original");
+
+    // A la papelera, y otro archivo ocupa la ruta vieja: el enlace no puede servir al otro.
+    assert.equal((await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id } })).estado, 200);
+    const otro = await pedir({ metodo: "POST", ruta: "/subir?nombre=renombrado.txt", cuerpo: Buffer.from("otro archivo distinto") });
+    assert.notEqual(otro.datos.id, id);
+    const muerto = await fetch(`${base}${rutaPublica}`);
+    assert.equal(muerto.status, 404, "está en la papelera: el enlace no vale, aunque su ruta esté ocupada");
+    assert.ok(!(await muerto.text()).includes("otro archivo"));
+  });
+});
+
+/** Las cabeceras de la respuesta a una petición cruda por un socket (para poder mandar cabeceras sin cuerpo). */
+function primeraRespuesta(puerto, texto, { limiteMs = 2500 } = {}) {
+  return new Promise((terminar, mal) => {
+    const socket = connect({ host: "127.0.0.1", port: puerto });
+    let recibido = "";
+    const acabar = (error) => {
+      clearTimeout(temporizador);
+      socket.destroy();
+      if (error) mal(error);
+      else terminar(recibido);
+    };
+    const temporizador = setTimeout(() => acabar(new Error("el servidor no contestó: se quedó esperando el cuerpo")), limiteMs);
+    socket.on("connect", () => socket.write(texto));
+    socket.on("data", (trozo) => {
+      recibido += trozo.toString("latin1");
+      if (recibido.includes("\r\n\r\n")) acabar();
+    });
+    socket.on("error", (error) => acabar(error));
+  });
+}
+
+test("una subida sin firma se rechaza antes de leer el cuerpo, no después de escribirlo entero", async () => {
+  // La firma se comprobaba después de volcar el cuerpo a un temporal: un `POST /subir` con `content-length` enorme y
+  // una firma basura dejaba al servidor esperando (y escribiendo) el cuerpo entero para contestar 401 al final.
+  await conServidor(async ({ servidor }) => {
+    const empezado = Date.now();
+    const respuesta = await primeraRespuesta(
+      servidor.puerto,
+      ["POST /subir?nombre=sin-firma.bin HTTP/1.1", "Host: 127.0.0.1", "Content-Length: 900000000", "Connection: close", "", ""].join("\r\n"),
+    );
+    const tardado = Date.now() - empezado;
+    assert.match(respuesta, /^HTTP\/1\.1 401/, "sin las cabeceras de la puerta es un 401 en el acto");
+    assert.ok(tardado < 1000, `contestó en ${tardado} ms: no puede esperar al cuerpo`);
+  });
+});
+
+test("el token de un enlace no queda escrito en la base por la idempotencia", async () => {
+  // `POST /compartir` devuelve `{…, url, token}` y la idempotencia guardaba la respuesta entera en la tabla
+  // `idempotencia`: el token quedaba en claro 24 h en el fichero de la base, y un volcado daba enlaces vivos, que es
+  // justo lo que el PR decía que no pasaba.
+  await conServidor(async ({ pedir, indice, config }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=con-enlace.txt", cuerpo: Buffer.from("x") });
+    const cabeceras = { "idempotency-key": "clave-del-enlace" };
+    const primero = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id }, cabeceras });
+    assert.equal(primero.estado, 200);
+    const token = primero.datos.token;
+    assert.ok(token && token.length >= 40);
+
+    // Ni en la tabla de idempotencia…
+    const guardada = indice.bd.prepare("SELECT respuesta FROM idempotencia WHERE clave = ?").get("clave-del-enlace");
+    assert.ok(guardada, "la respuesta se sigue guardando");
+    assert.ok(!guardada.respuesta.includes(token), "el token no puede estar en la respuesta guardada");
+    assert.ok(!guardada.respuesta.includes(primero.datos.url), "ni la url con el token dentro");
+
+    // …ni en el fichero de la base (con su -wal, que es donde va lo que aún no se ha volcado).
+    const enDisco = [config.indice, `${config.indice}-wal`].filter((ruta) => existsSync(ruta)).map((ruta) => readFileSync(ruta).toString("latin1")).join("");
+    assert.ok(!enDisco.includes(token), "el token no puede estar en el fichero de la base");
+
+    // Y repetir la clave mientras el servidor sigue en marcha devuelve el mismo enlace, con su token.
+    const segundo = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id }, cabeceras });
+    assert.equal(segundo.estado, 200);
+    assert.equal(segundo.datos.token, token, "el reintento recibe el mismo token");
+    assert.equal(segundo.datos.id, primero.datos.id);
+  });
+});
+
+test("una búsqueda dentro del texto deja contestar a /salud mientras trabaja", async () => {
+  // `extraerTexto` es síncrono (`readFileSync`) y la búsqueda abría hasta 200 documentos de hasta 5 MB en el bucle del
+  // proceso: con 240 MB de documentos, `/salud` (que no pide firma) esperaba ~750 ms, y con él las descargas, los
+  // eventos y las subidas. Lo dispara `leer`, el permiso más bajo. Ahora se cede el bucle entre documento y documento.
+  await conServidor(async ({ pedir, config, indice, base }) => {
+    const relleno = "lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(18000); // ~1 MB
+    for (let i = 0; i < 40; i++) escribir(config.raiz, `relleno/relleno-${i}.txt`, relleno);
+    // El índice al día antes de medir: lo que se mide es la búsqueda, no el escaneo.
+    await indice.escanear();
+
+    let busquedaAcabada = false;
+    const busqueda = pedir({ ruta: "/buscar?q=no-esta-en-ningun-documento" }).then((respuesta) => {
+      busquedaAcabada = true;
+      return respuesta;
+    });
+
+    // Con la búsqueda en marcha, /salud tiene que poder contestar (que es lo que no hacía).
+    await new Promise((listo) => setTimeout(listo, 10));
+    const salud = await fetch(`${base}/salud`);
+    assert.equal(salud.status, 200);
+    assert.equal(busquedaAcabada, false, "la búsqueda no puede quedarse con el proceso hasta terminar");
+
+    const respuesta = await busqueda;
+    assert.equal(respuesta.estado, 200);
+    assert.equal(respuesta.datos.total, 0);
+  });
+});
+
+test("la ruta pública se llama /compartido y /publico sigue valiendo; un token roto es 404, no 500", async () => {
+  // §3 (v0.3): lo público de Archivos es `/compartido/<token>`. Se mantiene `/publico/` como alias para lo que ya
+  // estuviera publicado. Y `/compartido/%zz` no es un token: un 404, no un 500 con su traza en el registro.
+  await conServidor(async ({ pedir, base }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=alias.txt", cuerpo: Buffer.from("por los dos nombres") });
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id, usos: 2 } });
+    const token = enlace.datos.token;
+
+    const porCompartido = await fetch(`${base}/compartido/${token}`);
+    assert.equal(porCompartido.status, 200);
+    const porPublico = await fetch(`${base}/publico/${token}`);
+    assert.equal(porPublico.status, 200, "el nombre viejo sigue valiendo");
+
+    for (const ruta of ["/compartido/%zz", "/publico/%zz"]) {
+      const rota = await fetch(`${base}${ruta}`);
+      assert.equal(rota.status, 404, `${ruta} no es un token`);
+      const cuerpo = await rota.json();
+      assert.equal(cuerpo.error.codigo, "no_encontrado");
+    }
+  });
+});
+
+test("una descarga cortada por el cliente no deja una traza de 500 en el registro", async () => {
+  // El corte de una descarga a medias (`ERR_STREAM_PREMATURE_CLOSE`) se trataba como un fallo del servidor y cada corte
+  // ensuciaba el registro. Y el uso del enlace se devuelve igual: un corte de red no gasta un enlace de un solo uso.
+  const errores = [];
+  const original = console.error;
+  console.error = (...argumentos) => errores.push(argumentos.join(" "));
+  try {
+    await conServidor(async ({ pedir, base }) => {
+      const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=corte.bin", cuerpo: Buffer.alloc(8 * 1024 * 1024, 0x61) });
+      const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id } });
+      const rutaPublica = new URL(enlace.datos.url).pathname;
+
+      const respuesta = await fetch(`${base}${rutaPublica}`);
+      const lector = respuesta.body.getReader();
+      await lector.read(); // se lee un trozo y se corta, como un navegador que se cierra
+      await lector.cancel();
+      await new Promise((listo) => setTimeout(listo, 100));
+
+      const trazadas = errores.filter((linea) => linea.includes("ERR_STREAM_PREMATURE_CLOSE") || linea.includes("Error ["));
+      assert.deepEqual(trazadas, [], "un corte del cliente no es un 500 del servidor");
+
+      // El enlace no se ha gastado con el corte.
+      const entera = await fetch(`${base}${rutaPublica}`);
+      assert.equal(entera.status, 200);
+      await entera.arrayBuffer();
+    });
+  } finally {
+    console.error = original;
+  }
+});
+
+test("el listado de una carpeta dice si se ha truncado, y un nombre raro no rompe el Content-Disposition", async () => {
+  await conServidor(async ({ pedir }) => {
+    const subida = await pedir({ metodo: "POST", ruta: `/subir?nombre=${encodeURIComponent("informe' (1).txt")}`, cuerpo: Buffer.from("x") });
+    assert.equal(subida.estado, 200);
+
+    const lista = await pedir({ ruta: "/archivos" });
+    assert.equal(lista.datos.truncado, false, "con pocas cosas no se trunca, y lo dice");
+
+    const descarga = await pedir({ ruta: `/descargar?id=${subida.datos.id}` });
+    const disposicion = descarga.cabeceras.get("content-disposition");
+    // RFC 5987: `'`, `(`, `)` y `*` no son `attr-char` y tienen que ir escapados.
+    assert.ok(!/[()']/.test(disposicion.split("filename*=UTF-8''")[1]), `el filename* va escapado: ${disposicion}`);
+    assert.match(disposicion, /filename\*=UTF-8''informe%27%20%281%29\.txt/);
+  });
+});
+
+test("los eventos tienen un tope de conexiones por sujeto", async () => {
+  // `/eventos` es SSE: una conexión no se cierra sola. Sin tope, un cliente con un bucle deja al servidor con las que
+  // quiera abiertas.
+  await conServidor(
+    async ({ base, config }) => {
+      // Abrir es tener las cabeceras: no se espera a un evento (el primer latido tarda 25 s).
+      const abrir = async () => {
+        const respuesta = await fetch(`${base}/eventos`, { headers: cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/eventos" }) });
+        return { respuesta, cuerpo: respuesta.status === 200 ? respuesta.body : null };
+      };
+
+      const una = await abrir();
+      const dos = await abrir();
+      const tres = await abrir();
+      assert.equal(una.respuesta.status, 200);
+      assert.equal(dos.respuesta.status, 200);
+      assert.equal(tres.respuesta.status, 429, "la tercera conexión del mismo sujeto no entra");
+      assert.equal((await tres.respuesta.json()).error.codigo, "demasiadas_conexiones");
+
+      // Al cerrar una, vuelve a haber sitio.
+      await una.cuerpo.cancel();
+      await dos.cuerpo.cancel();
+      await new Promise((listo) => setTimeout(listo, 50));
+      const otra = await abrir();
+      assert.equal(otra.respuesta.status, 200);
+      await otra.cuerpo.cancel();
+    },
+    { config: { eventosMaximos: 2 } },
+  );
 });

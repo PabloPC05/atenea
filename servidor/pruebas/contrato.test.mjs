@@ -6,6 +6,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { cargarConfig } from "../src/config.mjs";
 import { cabecerasDeLaPuerta, conServidor } from "./apoyo.mjs";
 
 /** La forma de un ID del contrato (§6): `f_` y 8 caracteres de base32 de Crockford en minúscula. */
@@ -13,10 +14,15 @@ const ID_DEL_CONTRATO = /^f_[0-9a-hjkmnp-tv-z]{8}$/;
 /** Una fecha ISO 8601 con zona (§5): «2026-12-01T14:05:00Z». */
 const FECHA_DEL_CONTRATO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
-test("§3: escucha solo en 127.0.0.1 y es la puerta la que lo expone", async () => {
+test("§3: escucha en 127.0.0.1:8792 por defecto, y es la puerta la que lo expone", async () => {
+  // La configuración por defecto, que es la que se lleva quien no toque nada: nunca 0.0.0.0, y el puerto de la suite.
+  const porDefecto = cargarConfig({});
+  assert.equal(porDefecto.escucha, "127.0.0.1", "el servidor no se expone directamente");
+  assert.equal(porDefecto.puerto, 8792, "el puerto de Archivos en la suite (§3)");
+  // Y de verdad escucha en la dirección de la configuración, no en otra.
   await conServidor(async ({ servidor, config }) => {
-    assert.equal(config.escucha, "127.0.0.1", "el servidor no se expone directamente");
     assert.ok(servidor.puerto > 0);
+    assert.equal(config.escucha, "127.0.0.1");
   });
 });
 
@@ -187,5 +193,25 @@ test("§5: las rutas son en español y en minúsculas", async () => {
       const respuesta = await pedir({ ruta });
       assert.ok([200, 400].includes(respuesta.estado), `${ruta} tiene que existir: ${respuesta.estado}`);
     }
+  });
+});
+
+test("§4.4: una firma ya aceptada no se puede repetir, y una nueva sí vale", async () => {
+  // El contrato v0.2 lo pide así: la app guarda las firmas aceptadas durante la ventana (60 s) y rechaza con 401 la
+  // repetición, para que una petición capturada no se pueda volver a mandar.
+  await conServidor(async ({ base, config }) => {
+    const cabeceras = cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/archivos" });
+
+    const primera = await fetch(`${base}/archivos`, { headers: cabeceras });
+    assert.equal(primera.status, 200);
+
+    const repetida = await fetch(`${base}/archivos`, { headers: cabeceras });
+    assert.equal(repetida.status, 401, "la misma firma, otra vez: 401");
+    const cuerpo = await repetida.json();
+    assert.equal(cuerpo.error.codigo, "sin_firma");
+
+    // La misma petición con una hora nueva (y su firma) sí vale: es lo que hace la puerta en cada petición.
+    const otra = await fetch(`${base}/archivos`, { headers: cabecerasDeLaPuerta({ clave: config.claveFirma, metodo: "GET", ruta: "/archivos" }) });
+    assert.equal(otra.status, 200);
   });
 });
