@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
+# El sistema con el que se prueba el módulo de NixOS (`pruebas/nix-eval.sh`): un NixOS mínimo, las cuatro piezas encendidas
+# y **paquetes falsos que sí traen su binario** (`bin/atenea-<pieza>`), para que una ruta equivocada se note en vez de quedar
+# tapada. Nada de aquí se construye como sistema: solo se evalúa (el `toplevel` incluido, que es lo que hace `nixos-rebuild`)
+# y se construyen los cuatro paquetes falsos, que son cuatro guiones de dos líneas.
+#
+# Los parámetros existen para poder comprobar que el módulo **rechaza** lo que tiene que rechazar (sin dominio, sin el
+# archivo de la clave, con una `.p8` que no está): `pruebas/nix-eval.sh` los usa con `nix eval` esperando el fallo.
+
+{
+  # `nix eval --impure` y una ruta a un archivo que existe: la clave compartida la crea la propia prueba.
+  sistema ? builtins.currentSystem,
+  # null = no se pone (el módulo tiene que exigirlo).
+  dominio ? "atenea.ejemplo.com",
+  claveCompartida ? builtins.getEnv "ATENEA_PRUEBA_CLAVE",
+  abrirPuerto ? false,
+  escucha ? "127.0.0.1",
+  apns ? null,
+  piezas ? [ "puerta" "correo" "archivos" "memoria" ],
+}:
+
+let
+  flake = builtins.getFlake (toString ../.);
+  nixpkgs = flake.inputs.nixpkgs;
+  pkgs = import nixpkgs { inherit sistema; };
+  lib = nixpkgs.lib;
+
+  /** Un paquete de mentira, con el mismo nombre de binario que el de verdad. */
+  paqueteFalso =
+    pieza:
+    pkgs.runCommand "atenea-${pieza}-de-mentira" { } ''
+      mkdir -p $out/bin
+      printf '#!/bin/sh\nexit 0\n' > $out/bin/atenea-${pieza}
+      chmod +x $out/bin/atenea-${pieza}
+    '';
+
+  nombres = [ "puerta" "correo" "archivos" "memoria" ];
+
+  config = (nixpkgs.lib.nixosSystem {
+    system = sistema;
+    modules = [
+      flake.nixosModules.default
+      (
+        { lib, ... }:
+        {
+          system.stateVersion = "25.05";
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "/dev/sda1";
+            fsType = "ext4";
+          };
+          services.atenea =
+            {
+              enable = true;
+              inherit abrirPuerto escucha;
+              claveCompartidaArchivo = claveCompartida;
+            }
+            // lib.optionalAttrs (dominio != null) { inherit dominio; }
+            // lib.optionalAttrs (apns != null) { apns.claveArchivo = apns; }
+            // {
+              puerta.paquete = paqueteFalso "puerta";
+              correo.paquete = paqueteFalso "correo";
+              archivos.paquete = paqueteFalso "archivos";
+              memoria.paquete = paqueteFalso "memoria";
+              puerta.enable = lib.elem "puerta" piezas;
+              correo.enable = lib.elem "correo" piezas;
+              archivos.enable = lib.elem "archivos" piezas;
+              memoria.enable = lib.elem "memoria" piezas;
+            };
+        }
+      )
+    ];
+  }).config;
+
+  /** Lo que deja un servicio, pieza por pieza (null si la pieza está apagada y no hay servicio). */
+  servicio =
+    pieza:
+    let
+      nombre = "atenea-${pieza}";
+      s = config.systemd.services.${nombre} or null;
+    in
+    if s == null then
+      null
+    else
+      {
+        descripcion = s.description;
+        usuario = s.serviceConfig.User;
+        grupo = s.serviceConfig.Group;
+        carpeta = s.serviceConfig.StateDirectory;
+        modoCarpeta = s.serviceConfig.StateDirectoryMode;
+        credenciales = s.serviceConfig.LoadCredential;
+        protectSystem = s.serviceConfig.ProtectSystem;
+        protectHome = s.serviceConfig.ProtectHome;
+        noNewPrivileges = s.serviceConfig.NoNewPrivileges;
+        capabilityBoundingSet = s.serviceConfig.CapabilityBoundingSet;
+        entorno = s.environment;
+        arranque = toString s.serviceConfig.ExecStart;
+      };
+
+  descripciones = builtins.listToAttrs (
+    map (pieza: {
+      name = "atenea-${pieza}";
+      value = config.users.users.${"atenea-${pieza}"}.description;
+    }) (builtins.filter (pieza: lib.elem pieza piezas) nombres)
+  );
+in
+{
+  inherit config pkgs paqueteFalso;
+
+  /** Los cuatro paquetes falsos como una sola derivación: `nix build` de esto los deja en el almacén. */
+  paquetes = pkgs.linkFarm "atenea-paquetes-de-mentira" (
+    map (pieza: {
+      name = pieza;
+      path = paqueteFalso pieza;
+    }) nombres
+  );
+
+  /**
+    Los guiones de arranque de los servicios (cada uno exporta las credenciales y lanza la app). Se construyen para poder
+    leerlos: en una evaluación no se puede leer el texto de un `writeShellScript`, y es justo lo que hay que comprobar.
+  */
+  arranques = pkgs.linkFarm "atenea-arranques" (
+    map (pieza: {
+      name = pieza;
+      path = "${config.systemd.services."atenea-${pieza}".serviceConfig.ExecStart}";
+    }) (builtins.filter (pieza: lib.elem pieza piezas) nombres)
+  );
+
+  /** Lo que mira la prueba del módulo (todo menos `config`, que no se puede serializar tal cual). */
+  resumen = {
+    # Evaluar esto es lo que hace `nixos-rebuild`: si el módulo no compila (un GECOS con dos puntos, por ejemplo), aquí salta.
+    toplevel = config.system.build.toplevel.drvPath;
+    servicios = builtins.sort builtins.lessThan (builtins.filter (nombre: config.systemd.services ? ${nombre}) (
+      map (pieza: "atenea-${pieza}") nombres
+    ));
+    usuarios = builtins.sort builtins.lessThan (builtins.filter (usuario: builtins.match "atenea-.*" usuario != null) (
+      builtins.attrNames config.users.users
+    ));
+    inherit descripciones;
+    piezas = builtins.listToAttrs (
+      map (pieza: {
+        name = pieza;
+        value = servicio pieza;
+      }) nombres
+    );
+    binarios = builtins.listToAttrs (
+      map (pieza: {
+        name = pieza;
+        value = config.services.atenea.${pieza}.binario;
+      }) nombres
+    );
+    puertos = [
+      config.services.atenea.puerta.puerto
+      config.services.atenea.correo.puerto
+      config.services.atenea.archivos.puerto
+      config.services.atenea.memoria.puerto
+    ];
+    cortafuegos = config.networking.firewall.allowedTCPPorts;
+    dominio = config.services.atenea.dominio;
+    urlPublica = config.services.atenea.urlPublica;
+    escucha = config.services.atenea.escucha;
+  };
+}
