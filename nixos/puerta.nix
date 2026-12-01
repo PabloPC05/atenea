@@ -164,6 +164,9 @@ in
         contrato (§3) pone un proxy delante de la puerta, y sin esto todos los clientes comparten un solo cubo.
         Solo se cree el **último** salto de la cabecera, y solo si quien llama es de loopback o de la red
         privada, así que exponer la puerta directamente no abre nada.
+
+        El TLS lo pone ese proxy: la puerta habla HTTP plano y su cookie de sesión va con `Secure`, que solo
+        vale sobre HTTPS. Sin proxy delante no hay sesión de navegador, así que no expongas el puerto.
       '';
     };
 

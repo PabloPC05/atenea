@@ -155,7 +155,10 @@ Están aquí para que se puedan discutir, no porque sean invisibles:
    reutiliza el anterior porque solo se guarda su `sha256`.
 11. **Límites de lo que se acumula**: como mucho `peticionesSimultaneas` peticiones a la vez hacia las apps
    (503 si se pasa) y cinco flujos de eventos por sujeto (429). Cada cuerpo se lee entero en memoria, así que
-   el tope es lo que evita que veinte subidas a la vez se coman la máquina.
+   el tope es lo que evita que veinte subidas a la vez se coman la máquina. El sitio se suelta en cuanto la app
+   contesta, así que una respuesta que se alarga (los eventos de una app) no se queda con el aforo: lo que se
+   acumula es el cuerpo, y ese ya se ha leído. El peor caso de memoria es `peticionesSimultaneas ×
+   tamanoMaximo` por app, así que en una máquina pequeña baja los dos valores.
 12. **Los tokens de APNs tienen dueño**: un token vivo que ya es de un dispositivo no se reasigna (409); si
    estaba revocado, sí (un aparato reinstalado).
 

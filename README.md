@@ -23,4 +23,8 @@ la licencia va dentro de la imagen y del paquete).
 Instalación: `nixosModules.default` (o `nixosModules.puerta`) con `services.atenea.puerta`, y
 `nix build .#puerta` para el paquete; `nix flake check` evalúa el módulo con apps y sin ellas.
 
+> La puerta habla HTTP plano: el TLS lo pone un proxy delante (Caddy o el que sea, §3 del contrato) y la cookie
+> de sesión va con `Secure`, que solo vale sobre HTTPS. Sin proxy no hay sesión de navegador; no expongas el
+> puerto tal cual.
+
 > En desarrollo: todavía no hay una versión que instalar.
