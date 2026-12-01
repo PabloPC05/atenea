@@ -66,14 +66,21 @@ export async function manejarApi(
         'Ya tienes demasiados flujos de eventos abiertos: cierra alguno antes de abrir otro.',
       );
     }
-    const flujo = servirEventos({
-      config: ctx.config,
-      req,
-      res,
-      sujeto: llamante.sujeto,
-      permisos: llamante.permisos,
-      ...(opciones.latidoEventosMs !== undefined ? { latidoMs: opciones.latidoEventosMs } : {}),
-    });
+    let flujo: { cerrar(): void };
+    try {
+      flujo = servirEventos({
+        config: ctx.config,
+        req,
+        res,
+        sujeto: llamante.sujeto,
+        permisos: llamante.permisos,
+        ...(opciones.latidoEventosMs !== undefined ? { latidoMs: opciones.latidoEventosMs } : {}),
+      });
+    } catch (error) {
+      // Si no se pudo ni abrir, el sitio del sujeto se suelta en el acto.
+      ctx.cerrarFlujo(llamante.sujeto);
+      throw error;
+    }
     ctx.flujos.add(flujo);
     res.on('close', () => {
       ctx.flujos.delete(flujo);
