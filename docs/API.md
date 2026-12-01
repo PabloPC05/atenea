@@ -207,6 +207,16 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 No se listan los archivos ocultos (los que empiezan por `.`) ni la carpeta de los metadatos del servidor. De una carpeta
 se leen como mucho **20 000** entradas de una vez; si hay más, `truncado` lo dice en vez de callarse.
 
+**Los nombres son los bytes del disco.** El nombre de un archivo no se normaliza: si en el disco está en NFD (`café`
+con la `e` y el acento sueltos, lo que dejan macOS, `rsync` y Syncthing), la `ruta` que dan `/archivos`, `/ruta`,
+`/resolver` y `/buscar` es esa, y `/leer`, `/descargar` y el enlace público la encuentran. Pedirla en NFC también vale
+—son el mismo archivo—, y se resuelve tramo a tramo (una carpeta en NFD y un archivo en NFC, o al revés).
+
+**Comprobar y abrir es el mismo acto.** Un documento se abre con un descriptor (`O_NOFOLLOW`, y el camino real del
+descriptor comprobado contra la raíz) y se sirve de ahí, así que cambiar el archivo por un enlace simbólico entre la
+comprobación y la lectura no sirve de nada: sale 404. Un archivo que ya no está es un **404** `no_encontrado`, no un
+500.
+
 **`/leer`** devuelve `{ id, ruta, texto, total, desde, siguiente }`; si `siguiente` no es `null`, se sigue con
 `?desde=<ese número>`. Formatos: PDF (con `pdftotext`), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
 OpenDocument (`.odt`, `.ods`, `.odp`), `.zip` (su listado) y cualquier archivo de texto. `?paginas=3` o `2-5` solo vale
@@ -474,14 +484,19 @@ limpiarla, o que un ID ya ocupe con otra ruta en el destino, sale en el informe 
 El informe dice también `idsCambiados`, que se mira de verdad (la ruta y el estado de cada ID en el destino, no solo que
 la fila exista) y tiene que salir **0**.
 
+Y dice `nombresDelDisco`: las filas en las que el índice trae el nombre en una forma (NFC) y el disco lo tiene en la otra
+(NFD). Esos se adoptan con el nombre del disco —el índice, la ruta y el archivo tienen que decir lo mismo, o el escaneo
+siguiente no los reconoce y el ID se pierde— y salen en el informe con las dos formas, para poder mirarlos. Un nombre que
+no está en el disco en ninguna de las dos formas no entra aquí: se adopta tal cual viene.
+
 Las **citas** (`doc_refs`) se conservan en la tabla `citas` aunque `usos` todavía devuelva vacío: cuando la memoria
 llegue, no se habrá perdido nada.
 
 ---
 
-## 10. El contrato: lo que dice (v0.3) y lo que queda abierto
+## 10. El contrato: lo que dice (v0.5) y lo que queda abierto
 
-**Lo que el contrato v0.2 y v0.3 añadieron, y aquí ya está:**
+`GET /` dice la versión que esta app cumple: `"contrato": "v0.5"`. **Lo que las v0.2 a v0.5 añadieron, y aquí ya está:**
 
 - **Una firma vale una sola vez** (§4.4): las aceptadas se recuerdan la ventana (60 s) y repetirlas es un 401. Ver §3.
 - **Las rutas públicas** (§3) van con `X-Atenea-Sujeto: anonimo` y sin permisos, y es la app la que comprueba el token.
@@ -490,6 +505,13 @@ llegue, no se habrá perdido nada.
   escrito en el código ni en las pruebas (solo `atenea.ejemplo.com` en los ejemplos).
 - **Rutas raras y cabeceras del cliente** (§3): las corta la puerta, no esta app; aquí no se acepta ninguna `X-Atenea-*`
   que no venga firmada, porque sin firma válida no se atiende nada.
+- **El cursor es siempre una cadena** (v0.4, §5): `siguiente` es el base64url de un JSON pequeño, en `/archivos`,
+  `/buscar`, `/papelera` y `/compartir`, y es lo que se pasa en `?despues=`.
+- **`ruta_web`** (v0.4, §7): `/<app>/<ruta>`, con cada tramo codificado. Aquí nunca es `null`: los documentos tienen web.
+- **Los ids de los eventos y `Last-Event-ID`** (v0.4, §8): el `id:` de SSE es la secuencia, y se devuelve tal cual para
+  seguir donde se quedó. La puerta los junta como `<app>:<id>`; eso es cosa suya.
+- **El id de una nota y `ruta_web` nula** (v0.5, §6 y §7): son de la memoria; Archivos da IDs a documentos y siempre tiene
+  web, así que no le tocan.
 
 **Lo que sigue sin decir, y cómo se ha resuelto:**
 
@@ -510,7 +532,7 @@ llegue, no se habrá perdido nada.
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (114 pruebas)
+npm run pruebas            # node --test (124 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -526,9 +548,11 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
 | `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle, el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
 | `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
-| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID y una búsqueda que no para el servidor. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID y una búsqueda que no para el servidor. |
 | `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
+| `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
+| `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |
 
 ---

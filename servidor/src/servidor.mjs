@@ -14,12 +14,12 @@
 // también. Está contado en docs/API.md.
 
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Fallo, noEsta, sinFirma } from "./errores.mjs";
-import { absolutaDe, nombreDe } from "./rutas.mjs";
+import { abrirDentro, nombreDe } from "./rutas.mjs";
 import { CABECERAS_BASE, MAX_JSON, consumirCuerpo, disposicion, drenar, leerCuerpo, responderFallo, responderJson, tipoDe } from "./http.mjs";
 import { comprobarFirma, crearGuardaDeFirmas, exigirCabecerasDeLaPuerta, sha256Hex } from "./puerta.mjs";
 
@@ -76,11 +76,12 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
   // pueda repetir.
   const firmasVistas = crearGuardaDeFirmas({ ventanaMs: config.firmasVentanaMs ?? 60_000 });
 
-  /** La ruta absoluta de lo que sirve un enlace: por `absolutaDe`, para que un enlace simbólico no lo saque de la raíz.
-   * Como es una ruta pública, cualquier cosa que no sea un documento de la carpeta es un 404, sin explicar nada. */
-  function absolutaDeLoPublico(rel) {
+  /** Abre el documento de un enlace público, **comprobando y abriendo en el mismo acto** (`abrirDentro`). Como es una
+   * ruta pública, cualquier cosa que no sea un documento de la carpeta es un 404, sin explicar nada. Quien llama cierra
+   * el descriptor. */
+  function abrirDeLoPublico(documento) {
     try {
-      return absolutaDe(config.raiz, rel).absoluta;
+      return abrirDentro(config.raiz, documento.ruta);
     } catch {
       throw noEsta("El documento de este enlace ya no está.");
     }
@@ -113,15 +114,17 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       };
       if (fila.tipo === "descarga") {
         const documento = documentoDelEnlace(fila);
-        const absoluta = absolutaDeLoPublico(documento.ruta);
-        if (!existsSync(absoluta)) throw noEsta("El documento de este enlace ya no está.");
-        const datos = statSync(absoluta);
-        contestar({
-          "content-type": tipoDe(documento.ruta),
-          "content-length": datos.size,
-          "content-disposition": disposicion(nombreDe(documento.ruta)),
-          "x-atenea-id": documento.id,
-        });
+        const abierto = abrirDeLoPublico(documento);
+        try {
+          contestar({
+            "content-type": tipoDe(documento.ruta),
+            "content-length": abierto.tamano,
+            "content-disposition": disposicion(nombreDe(documento.ruta)),
+            "x-atenea-id": documento.id,
+          });
+        } finally {
+          closeSync(abierto.fd);
+        }
       } else {
         contestar({ "x-atenea-enlace": "subida" });
       }
@@ -130,24 +133,27 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
 
     if (metodo === "GET" && fila.tipo === "descarga") {
       const documento = documentoDelEnlace(fila);
-      const absoluta = absolutaDeLoPublico(documento.ruta);
-      if (!existsSync(absoluta)) throw noEsta("El documento de este enlace ya no está.");
-      const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
-      const datos = statSync(absoluta);
-      res.writeHead(200, {
-        "content-type": tipoDe(documento.ruta),
-        "content-length": datos.size,
-        "content-disposition": disposicion(nombreDe(documento.ruta)),
-        "cache-control": "private, no-store",
-        "x-content-type-options": "nosniff",
-      });
+      const abierto = abrirDeLoPublico(documento);
       try {
-        // Si se corta a medias, el uso se devuelve: un corte de red no puede gastar un enlace de un solo uso.
-        await pipeline(createReadStream(absoluta), res);
-        enlaces.anotarBytes(reclamado.id, datos.size);
-      } catch (error) {
-        enlaces.liberar(reclamado.id);
-        throw error;
+        const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
+        res.writeHead(200, {
+          "content-type": tipoDe(documento.ruta),
+          "content-length": abierto.tamano,
+          "content-disposition": disposicion(nombreDe(documento.ruta)),
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
+        });
+        try {
+          // Se sirve desde el descriptor comprobado. Si se corta a medias, el uso se devuelve: un corte de red no puede
+          // gastar un enlace de un solo uso.
+          await pipeline(createReadStream(null, { fd: abierto.fd, autoClose: false }), res);
+          enlaces.anotarBytes(reclamado.id, abierto.tamano);
+        } catch (error) {
+          enlaces.liberar(reclamado.id);
+          throw error;
+        }
+      } finally {
+        closeSync(abierto.fd);
       }
       return;
     }

@@ -215,3 +215,14 @@ test("§4.4: una firma ya aceptada no se puede repetir, y una nueva sí vale", a
     assert.equal(otra.status, 200);
   });
 });
+
+test("la app dice qué versión del contrato cumple, y es la de ahora (v0.5)", async () => {
+  // `GET /` contestaba `contrato: "v0.1"` cuando ya implementaba la v0.2 (las firmas de un solo uso) y el contrato iba
+  // por la v0.5. Es una cadena, pero es justo la que se mira para saber si una pieza está al día.
+  await conServidor(async ({ pedir }) => {
+    const raiz = await pedir({ ruta: "/" });
+    assert.equal(raiz.estado, 200);
+    assert.equal(raiz.datos.app, "archivos");
+    assert.equal(raiz.datos.contrato, "v0.5");
+  });
+});

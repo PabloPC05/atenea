@@ -218,24 +218,27 @@ export function crearOperaciones({ indice }) {
     const rel = fila ? fila.ruta : limpiarRuta(ruta ?? "");
     if (!rel) throw malPeticion("Dime qué se tira a la papelera.");
 
-    const absoluta = join(raiz, rel);
+    // Por `absolutaDe`, como el resto de las escrituras: si la carpeta de la fila es hoy un enlace simbólico (alguien la
+    // cambió después del escaneo, o la adoptó cuando lo era), armar la ruta con `join` movía a la papelera un archivo de
+    // fuera de la raíz. Es el mismo defecto que tenía `crearPadres`.
+    const { absoluta, relativa } = absolutaDe(raiz, rel);
     if (!existsSync(absoluta)) throw noEsta(`No existe «${rel}».`);
     const esCarpeta = statSync(absoluta).isDirectory();
     if (esCarpeta && fila) throw noEsta(`«${rel}» es una carpeta: díselo por la ruta.`);
 
     // Un archivo que no estaba en el índice se registra ahora, para que tenga un ID que devolver.
-    if (!esCarpeta && !fila) fila = indice.registrar(rel);
+    if (!esCarpeta && !fila) fila = indice.registrar(relativa);
     const idPapelera = esCarpeta ? nuevoId() : fila.id;
     const copia = esCarpeta ? `c-${idPapelera}` : idPapelera;
 
     mkdirSync(indice.carpetaPapelera, { recursive: true });
     renameSync(absoluta, join(indice.carpetaPapelera, copia));
 
-    indice.anotarEnPapelera({ id: idPapelera, ruta: rel, tipo: esCarpeta ? "carpeta" : "archivo", nombre: nombreDe(rel), copia, sujeto });
-    if (esCarpeta) indice.borrarCarpetaSuave(rel);
-    else indice.borrarSuave(fila.id, rel);
+    indice.anotarEnPapelera({ id: idPapelera, ruta: relativa, tipo: esCarpeta ? "carpeta" : "archivo", nombre: nombreDe(relativa), copia, sujeto });
+    if (esCarpeta) indice.borrarCarpetaSuave(relativa);
+    else indice.borrarSuave(fila.id, relativa);
 
-    return { id: idPapelera, ruta: rel, tipo: esCarpeta ? "carpeta" : "archivo" };
+    return { id: idPapelera, ruta: relativa, tipo: esCarpeta ? "carpeta" : "archivo" };
   }
 
   /**

@@ -54,7 +54,12 @@ export function crearEnlaces({ indice, config }) {
     }
     return s;
   };
-  const hacer = (sql, ...args) => preparar(sql).run(...args);
+  const hacer = (sql, ...args) => {
+    // Al apagar el servidor con una descarga en vuelo, el índice ya está cerrado y sus sentencias no valen. Devolver el
+    // uso de un enlace o apuntar sus bytes es lo último que se hace y no puede acabar en una traza que no es de nadie.
+    if (indice.bd.isOpen === false) return { changes: 0 };
+    return preparar(sql).run(...args);
+  };
   const una = (sql, ...args) => {
     const fila = preparar(sql).get(...args);
     return fila ? { ...fila } : null;

@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -143,7 +143,7 @@ test("la búsqueda quita acentos y mayúsculas, como se escribe", async () => {
 });
 
 test("el texto de un PDF y de un Word (con pdftotext y unzip)", async (t) => {
-  await conServidor(async ({ pedir, indice }) => {
+  await conServidor(async ({ pedir, indice, config }) => {
     const pdf = await pedir({ metodo: "POST", ruta: "/subir?nombre=tramite.pdf", cuerpo: pdfConTexto("Certificado de notas") });
     assert.equal(pdf.estado, 200);
     const leidoPdf = await pedir({ ruta: `/leer?id=${pdf.datos.id}` });
@@ -163,6 +163,9 @@ test("el texto de un PDF y de un Word (con pdftotext y unzip)", async (t) => {
     assert.equal(leidoDocx.estado, 200, JSON.stringify(leidoDocx.datos));
     assert.match(leidoDocx.datos.texto, /La memoria del proyecto/);
     assert.ok(indice.porId(docx.datos.id));
+    // El Word se lee de una copia (el descriptor no lo puede abrir `unzip`), y la copia se borra al terminar.
+    const copias = join(config.raiz, ".atenea", "lectura");
+    assert.deepEqual(existsSync(copias) ? readdirSync(copias) : [], [], "no se queda ninguna copia a medias");
   });
 });
 
@@ -553,6 +556,69 @@ test("un enlace simbólico a un archivo no saca el servidor de la carpeta raíz"
     const publica = await fetch(`${base}/compartido/${token}`);
     assert.equal(publica.status, 404);
     assert.ok(!(await publica.text()).includes(SECRETO));
+  });
+});
+
+test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y compartir", async () => {
+  // `limpiarRuta` pasaba la ruta a NFC y con eso se armaba la del disco. En un disco que no normaliza (Linux, el
+  // /var/lib/atenea-archivos de verdad) un nombre en NFD no está en esa ruta: el documento tenía ID —el índice guarda
+  // los bytes del disco— pero `/leer`, `/descargar` y el enlace público daban 404. Justo lo que el arreglo de B.2
+  // venía a salvar, quedándose a medias.
+  await conServidor(async ({ base, pedir, config, indice }) => {
+    const enNfd = "cafe\u0301-nfd.txt";
+    const enNfc = enNfd.normalize("NFC");
+    assert.notEqual(enNfd, enNfc, "el nombre de la prueba tiene que ser otro en NFC (si no, no prueba nada)");
+    const contenido = "el café del documento con el nombre en NFD";
+    escribir(config.raiz, enNfd, contenido);
+    escribir(config.raiz, `${enNfd}-carpeta/dentro.txt`, "lo de dentro");
+    await indice.escanear();
+
+    // La búsqueda lo encuentra y da la ruta con los bytes que tiene en el disco.
+    const buscado = await pedir({ ruta: `/buscar?q=${encodeURIComponent("café")}` });
+    assert.equal(buscado.estado, 200);
+    const resultado = buscado.datos.resultados.find((r) => r.ruta === enNfd);
+    assert.ok(resultado, "el documento con el nombre en NFD sale en la búsqueda, con su ruta del disco");
+    const id = resultado.id;
+
+    // Por la ruta: tal como está en el disco y tal como la teclea una persona (en NFC).
+    for (const ruta of [enNfd, enNfc]) {
+      const porRuta = await pedir({ ruta: `/id?ruta=${encodeURIComponent(ruta)}` });
+      assert.equal(porRuta.estado, 200, `/id con «${ruta}»`);
+      assert.equal(porRuta.datos.id, id, `/id con «${ruta}» da el mismo ID`);
+      const leido = await pedir({ ruta: `/leer?ruta=${encodeURIComponent(ruta)}` });
+      assert.equal(leido.estado, 200, `/leer con «${ruta}»`);
+      assert.equal(leido.datos.texto, contenido);
+    }
+
+    // Y por el ID: leer, descargar, resolver y compartir.
+    const leido = await pedir({ ruta: `/leer?id=${id}` });
+    assert.equal(leido.estado, 200, "un documento con ID se tiene que poder leer");
+    assert.equal(leido.datos.ruta, enNfd, "y su ruta es la del disco");
+    assert.equal(leido.datos.texto, contenido);
+
+    const descargado = await pedir({ ruta: `/descargar?id=${id}` });
+    assert.equal(descargado.estado, 200, "y descargar");
+    assert.equal(descargado.texto, contenido);
+    assert.match(descargado.cabeceras.get("content-disposition"), /caf/);
+
+    const resuelto = await pedir({ ruta: `/resolver/${id}` });
+    assert.equal(resuelto.estado, 200);
+    assert.equal(resuelto.datos.ruta, enNfd);
+
+    const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id, usos: 2, caduca: 3600 } });
+    assert.equal(enlace.estado, 200);
+    const publico = await fetch(`${base}/compartido/${enlace.datos.token}`);
+    assert.equal(publico.status, 200, "y el enlace público, que es lo que más duele si no");
+    assert.equal(await publico.text(), contenido);
+
+    // La carpeta en NFD también se lista y se entra con su nombre en NFC.
+    const carpeta = await pedir({ ruta: `/archivos?carpeta=${encodeURIComponent(`${enNfc}-carpeta`)}` });
+    assert.equal(carpeta.estado, 200);
+    assert.equal(carpeta.datos.carpeta, `${enNfd}-carpeta`, "la carpeta se dice con los bytes del disco");
+    assert.equal(carpeta.datos.elementos[0].ruta, `${enNfd}-carpeta/dentro.txt`);
+    const dentro = await pedir({ ruta: `/leer?ruta=${encodeURIComponent(`${enNfc}-carpeta/dentro.txt`)}` });
+    assert.equal(dentro.estado, 200, "un tramo en NFC y otro en NFD se resuelven por separado");
+    assert.equal(dentro.datos.texto, "lo de dentro");
   });
 });
 

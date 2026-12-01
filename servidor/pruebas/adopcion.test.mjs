@@ -265,6 +265,34 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se adopta tal cual, y no cambia
   });
 });
 
+test("el caso espejo de NFD: el índice en NFC y el disco en NFD, se avisa y el ID se conserva", async () => {
+  // El revés del anterior: el índice trae el nombre en NFC (los archivos pasaron por macOS después de indexarse) y en
+  // el disco está en NFD. La fila se adoptaba con la forma del índice, el escaneo siguiente no la reconocía —ni por
+  // ruta, ni por inodo, ni por contenido, porque la adopción no trae sha256— y el ID se perdía en silencio. Ahora se
+  // adopta el nombre del disco, se dice en el informe, y el ID se queda.
+  await conIndices(async ({ indice, raiz, rutaVieja }) => {
+    const enNfd = "cafe\u0301.txt";
+    const enNfc = enNfd.normalize("NFC");
+    assert.notEqual(enNfd, enNfc);
+    escribir(raiz, enNfd, "un café");
+    crearIndiceViejo(rutaVieja, raiz, [{ id: "f_0tt4v9zw", path: enNfc }]);
+
+    const informe = adoptar(indice, { desde: rutaVieja });
+    assert.equal(informe.archivos, 1);
+    assert.deepEqual(informe.conflictos, []);
+    assert.equal(informe.idsCambiados, 0);
+    assert.equal(informe.nombresDelDisco.length, 1, "la adopción avisa de que el nombre se ha tomado del disco");
+    assert.deepEqual(informe.nombresDelDisco[0], { id: "f_0tt4v9zw", indice: enNfc, disco: enNfd });
+    assert.equal(indice.porId("f_0tt4v9zw").ruta, enNfd, "la ruta adoptada es la del disco, byte a byte");
+
+    const resumen = await indice.escanear();
+    assert.equal(resumen.nuevos, 0, "el escaneo no puede inventarse un archivo que ya estaba");
+    assert.equal(resumen.borrados, 0, "ni dar de baja la fila adoptada");
+    assert.equal(indice.porRuta(enNfd).id, "f_0tt4v9zw");
+    assert.equal(indice.porId("f_0tt4v9zw").borrado, null, "el ID tiene que seguir vivo");
+  });
+});
+
 test("una ruta que se queda vacía se cuenta como conflicto y no se adopta", async () => {
   await conIndices(async ({ indice, raiz, rutaVieja }) => {
     escribir(raiz, "notas.txt", "unas notas");
