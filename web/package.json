@@ -1,0 +1,34 @@
+{
+  "name": "atenea-correo-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "La web de Correo de Atenea: todas las cuentas en una bandeja, con el aspecto de la suite.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "pruebas": "vitest run",
+    "pruebas:e2e": "playwright test",
+    "capturas": "node pruebas/capturas.mjs",
+    "comprobar": "npm run pruebas && npm run build && npm run pruebas:e2e"
+  },
+  "dependencies": {
+    "dompurify": "^3.2.7",
+    "preact": "^10.27.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.0",
+    "@preact/preset-vite": "^2.10.2",
+    "@testing-library/preact": "^3.2.4",
+    "@types/node": "^22.20.7",
+    "jsdom": "^31.0.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.1.9",
+    "vitest": "^3.2.4"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}

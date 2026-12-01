@@ -1,0 +1,96 @@
+// El cuerpo del correo, en su `iframe`: `sandbox` sin `allow-scripts` ni `allow-same-origin`, el HTML ya saneado, y las imágenes
+// remotas quietas hasta que se piden. Es lo que no puede fallar.
+
+import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/preact";
+import { CorreoHtml, altoEstimado } from "../src/componentes/CorreoHtml";
+
+const CON_IMAGEN = '<p>Hola</p><img src="https://avisar.example/pixel.gif" alt="logotipo">';
+
+/** El `srcdoc` del `iframe` que hay en pantalla. */
+function elDocumento(): string {
+    const marco = document.querySelector("iframe[data-prueba='correo-iframe']") as HTMLIFrameElement | null;
+    expect(marco).toBeTruthy();
+    return marco?.getAttribute("srcdoc") ?? "";
+}
+
+describe("el cuerpo de un correo", () => {
+    it("va en un iframe con `sandbox` vacío: ni scripts, ni mismo origen, ni formularios", () => {
+        render(<CorreoHtml texto="hola" html="<p>hola</p>" />);
+        const marco = document.querySelector("iframe") as HTMLIFrameElement;
+        const sandbox = marco.getAttribute("sandbox") ?? "";
+        expect(marco.hasAttribute("sandbox")).toBe(true);
+        expect(sandbox).toBe("");
+        expect(sandbox).not.toContain("allow-scripts");
+        expect(sandbox).not.toContain("allow-same-origin");
+        expect(sandbox).not.toContain("allow-forms");
+        expect(sandbox).not.toContain("allow-popups");
+        expect(sandbox).not.toContain("allow-top-navigation");
+        expect(marco.getAttribute("referrerpolicy")).toBe("no-referrer");
+        expect(marco.getAttribute("title")).toBe("Contenido del correo");
+    });
+
+    it("el documento lleva su propia CSP y no scripts", () => {
+        render(<CorreoHtml texto="hola" html={'<p>hola</p><script>window.__ataca = 1</script>'} />);
+        const documento = elDocumento();
+        expect(documento).toMatch(/Content-Security-Policy/);
+        expect(documento).toMatch(/default-src 'none'/);
+        expect(documento).not.toMatch(/<script/i);
+        expect(documento).not.toMatch(/__ataca/);
+    });
+
+    it("sin pedirlo, ninguna imagen remota se carga (no se avisa a nadie al abrir el correo)", () => {
+        render(<CorreoHtml texto="hola" html={CON_IMAGEN} />);
+        const documento = elDocumento();
+        expect(documento).not.toContain("avisar.example");
+        expect(documento).toMatch(/<p>Hola<\/p>/);
+    });
+
+    it("el botón de «mostrar imágenes» dice cuántas y, al pulsarlo, las deja", () => {
+        render(<CorreoHtml texto="hola" html={CON_IMAGEN} />);
+        const boton = screen.getByRole("button", { name: /Mostrar imágenes \(1\)/ });
+        expect(elDocumento()).not.toContain("avisar.example");
+        fireEvent.click(boton);
+        expect(elDocumento()).toContain("https://avisar.example/pixel.gif");
+        expect(screen.queryByRole("button", { name: /Mostrar imágenes/ })).toBeNull();
+    });
+
+    it("los enlaces del correo se abren desde la ventana, con `noopener noreferrer`", () => {
+        render(<CorreoHtml texto="hola" html={'<p>Mira <a href="https://ejemplo.com/pagina">esto</a></p>'} />);
+        const enlace = screen.getByRole("link", { name: "esto" });
+        expect(enlace.getAttribute("href")).toBe("https://ejemplo.com/pagina");
+        expect(enlace.getAttribute("target")).toBe("_blank");
+        expect(enlace.getAttribute("rel")).toBe("noopener noreferrer");
+        // Y dentro del `iframe` también queda con destino (aunque el sandbox no le deje abrirlo).
+        expect(elDocumento()).toMatch(/target="_blank" rel="noopener noreferrer"/);
+    });
+
+    it("un enlace con `javascript:` no se convierte en enlace en la ventana", () => {
+        render(<CorreoHtml texto="hola" html={'<p><a href="javascript:alert(1)">pulsa</a></p>'} />);
+        expect(screen.queryByRole("link")).toBeNull();
+        expect(elDocumento()).not.toMatch(/javascript:/i);
+    });
+
+    it("un correo sin HTML (lo que da la API hoy) se pinta escapado", () => {
+        render(<CorreoHtml texto={"<b>no soy negrita</b>\nlínea 2"} />);
+        const documento = elDocumento();
+        expect(documento).toMatch(/&lt;b&gt;/);
+        expect(documento).toMatch(/texto-plano/);
+        expect(documento).toMatch(/línea 2/);
+    });
+
+    it("cambiar de correo vuelve a esconder las imágenes", () => {
+        const { rerender } = render(<CorreoHtml texto="uno" html={CON_IMAGEN} />);
+        fireEvent.click(screen.getByRole("button", { name: /Mostrar imágenes/ }));
+        expect(elDocumento()).toContain("avisar.example");
+        rerender(<CorreoHtml texto="otro" html={'<p>otro<img src="https://otro.example/p.gif"></p>'} />);
+        expect(elDocumento()).not.toContain("otro.example");
+        expect(screen.getByRole("button", { name: /Mostrar imágenes/ })).toBeTruthy();
+    });
+
+    it("el alto del hueco se calcula sin poder medir el contenido (es de otro origen)", () => {
+        expect(altoEstimado("")).toBe(140);
+        expect(altoEstimado("x".repeat(2000))).toBeLessThanOrEqual(760);
+        expect(altoEstimado("x".repeat(2000))).toBeGreaterThan(altoEstimado("corto"));
+    });
+});

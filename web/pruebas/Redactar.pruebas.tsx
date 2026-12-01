@@ -1,0 +1,189 @@
+// Escribir: redactar, responder y reenviar; el borrador que se guarda solo **con su versión** (y avisa si se editó en otro sitio);
+// y la retención del servidor al enviar, con su cuenta atrás y su «deshacer».
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { FalloApi, api } from "../src/api/cliente";
+import { poner } from "../src/estado/almacen";
+import { Redactar } from "../src/vistas/Redactar";
+
+const CUENTAS = [{ id: "a", correo: "ana@ejemplo.com", tipo: "imap", estado: "al día" }];
+
+const conCuenta = () => poner({ cuentas: CUENTAS, carpetas: [] });
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});
+
+describe("escribir un correo", () => {
+    it("desde qué cuenta, a quién y de qué: con la primera cuenta puesta", async () => {
+        conCuenta();
+        render(<Redactar modo="nuevo" />);
+        expect(screen.getByRole("heading", { name: "Escribir" })).toBeTruthy();
+        expect((screen.getByLabelText("Desde") as HTMLSelectElement).value).toBe("ana@ejemplo.com");
+    });
+
+    it("sin cuentas, lo dice y lleva a darlas de alta", () => {
+        poner({ cuentas: [], carpetas: [] });
+        render(<Redactar modo="nuevo" />);
+        expect(screen.getByRole("heading", { name: "Todavía no hay ninguna cuenta" })).toBeTruthy();
+        expect(screen.getByRole("link", { name: "Da una de alta" }).getAttribute("href")).toBe("/correo/cuentas");
+    });
+
+    it("no deja enviar sin «Para» ni «Asunto»", () => {
+        conCuenta();
+        render(<Redactar modo="nuevo" />);
+        const enviar = screen.getByRole("button", { name: "Enviar" }) as HTMLButtonElement;
+        expect(enviar.disabled).toBe(true);
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "bea@ejemplo.com" } });
+        expect((screen.getByRole("button", { name: "Enviar" }) as HTMLButtonElement).disabled).toBe(true);
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola" } });
+        expect((screen.getByRole("button", { name: "Enviar" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("el borrador se guarda solo, y la segunda vez con su versión", async () => {
+        conCuenta();
+        const guardar = vi
+            .spyOn(api, "guardarBorrador")
+            .mockResolvedValueOnce({ id: "c_5", version: 1 })
+            .mockResolvedValueOnce({ id: "c_5", version: 2 });
+        render(<Redactar modo="nuevo" />);
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "bea@ejemplo.com" } });
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola" } });
+        fireEvent.input(screen.getByLabelText("Mensaje"), { target: { value: "Qué tal" } });
+
+        await waitFor(() => expect(guardar).toHaveBeenCalledTimes(1), { timeout: 4000 });
+        const primera = guardar.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(primera.id).toBeUndefined();
+        expect(primera.version).toBeUndefined();
+        expect(primera.para).toEqual(["bea@ejemplo.com"]);
+        expect(primera.asunto).toBe("Hola");
+        expect(primera.texto).toBe("Qué tal");
+        expect(primera.cuenta).toBe("ana@ejemplo.com");
+
+        fireEvent.input(screen.getByLabelText("Mensaje"), { target: { value: "Qué tal, Ana" } });
+        await waitFor(() => expect(guardar).toHaveBeenCalledTimes(2), { timeout: 4000 });
+        const segunda = guardar.mock.calls[1]?.[0] as Record<string, unknown>;
+        // Con la versión que devolvió la primera: así una edición vieja no pisa una nueva.
+        expect(segunda.id).toBe("c_5");
+        expect(segunda.version).toBe(1);
+    });
+
+    it("si el borrador se editó en otro sitio, avisa en vez de pisarlo", async () => {
+        conCuenta();
+        vi.spyOn(api, "guardarBorrador")
+            .mockResolvedValueOnce({ id: "c_5", version: 1 })
+            .mockRejectedValueOnce(new FalloApi(409, "conflicto_de_version", "el borrador se editó en otro sitio (versión 4)"));
+        render(<Redactar modo="nuevo" />);
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "bea@ejemplo.com" } });
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola" } });
+        await waitFor(() => expect(api.guardarBorrador).toHaveBeenCalledTimes(1), { timeout: 4000 });
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola otra vez" } });
+        const aviso = await screen.findByRole("alert", {}, { timeout: 4000 });
+        expect(aviso.textContent).toContain("se editó en otro sitio");
+        expect(screen.getByRole("button", { name: "Volver a leerlo" })).toBeTruthy();
+    });
+
+    it("un borrador que se edita llega con su versión", async () => {
+        conCuenta();
+        vi.spyOn(api, "leerBorrador").mockResolvedValue({
+            id: "c_9",
+            version: 3,
+            cuenta: "ana@ejemplo.com",
+            de: "ana@ejemplo.com",
+            para: ["bea@ejemplo.com"],
+            cc: [],
+            cco: [],
+            asunto: "Ya empezado",
+            texto: "lo que había",
+            adjuntos: []
+        });
+        render(<Redactar modo="borrador" id="c_9" />);
+        await screen.findByDisplayValue("Ya empezado");
+        expect((screen.getByLabelText("Mensaje") as HTMLTextAreaElement).value).toBe("lo que había");
+        expect((screen.getByLabelText("Para") as HTMLInputElement).value).toBe("bea@ejemplo.com");
+        expect(screen.getByRole("heading", { name: "Borrador" })).toBeTruthy();
+    });
+
+    it("responder rellena con lo que monta `preparar`, y al enviar lleva el hilo", async () => {
+        conCuenta();
+        vi.spyOn(api, "preparar").mockResolvedValue({
+            modo: "responder",
+            para: ["bea@ejemplo.com"],
+            cc: [],
+            asunto: "RE: Presupuesto",
+            citado: "> lo que decía",
+            enRespuestaA: "<msg-1@ejemplo.com>",
+            referencias: ["<msg-1@ejemplo.com>"],
+            hilo: "hilo-1"
+        });
+        const enviar = vi.spyOn(api, "enviar").mockResolvedValue({ id: "c_10", envio: "e_1", estado: "enviado" });
+        render(<Redactar modo="responder" id="c_1" />);
+        await screen.findByDisplayValue("RE: Presupuesto");
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+        await waitFor(() => expect(enviar).toHaveBeenCalledTimes(1));
+        const datos = enviar.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(datos.en_respuesta_a).toBe("<msg-1@ejemplo.com>");
+        expect(datos.referencias).toEqual(["<msg-1@ejemplo.com>"]);
+        expect(datos.hilo).toBe("hilo-1");
+        expect(datos.texto).toContain("> lo que decía");
+    });
+
+    it("al enviar: la retención con su cuenta atrás y el «deshacer»", async () => {
+        conCuenta();
+        vi.spyOn(api, "enviar").mockResolvedValue({
+            id: "c_10",
+            envio: "e_1",
+            estado: "retenido",
+            retiene_hasta: new Date(Date.now() + 5000).toISOString(),
+            deshacer: "/api/v1/correo/envios/e_1/deshacer"
+        });
+        const deshacer = vi.spyOn(api, "deshacerEnvio").mockResolvedValue({ deshecho: true, estado: "deshecho" });
+        render(<Redactar modo="nuevo" />);
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "bea@ejemplo.com" } });
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola" } });
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+
+        const franja = await screen.findByRole("status");
+        expect(franja.textContent).toContain("Se manda en");
+        expect(franja.textContent).toMatch(/Se manda en \d+ s/);
+        fireEvent.click(screen.getByRole("button", { name: "Deshacer" }));
+        await waitFor(() => expect(deshacer).toHaveBeenCalledWith("e_1"));
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Deshacer" })).toBeNull());
+    });
+
+    it("un envío ya hecho lo dice y lleva a Enviados", async () => {
+        conCuenta();
+        vi.spyOn(api, "enviar").mockResolvedValue({ id: "c_11", envio: "e_2", estado: "enviado" });
+        render(<Redactar modo="nuevo" />);
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "bea@ejemplo.com" } });
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola" } });
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+        const franja = await screen.findByRole("status");
+        expect(franja.textContent).toContain("Enviado");
+        expect(screen.getByRole("link", { name: "Ver enviados" }).getAttribute("href")).toBe("/correo/c/enviados");
+    });
+
+    it("si el envío falla, se cuenta y no se pierde lo escrito", async () => {
+        conCuenta();
+        vi.spyOn(api, "enviar").mockRejectedValue(new FalloApi(502, "envio_fallido", "el proveedor lo rechazó"));
+        render(<Redactar modo="nuevo" />);
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "bea@ejemplo.com" } });
+        fireEvent.input(screen.getByLabelText("Asunto"), { target: { value: "Hola" } });
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+        await waitFor(() => expect(api.enviar).toHaveBeenCalled());
+        // El formulario sigue con lo escrito: no se ha perdido nada.
+        expect((screen.getByLabelText("Asunto") as HTMLInputElement).value).toBe("Hola");
+    });
+
+    it("se puede adjuntar (y quitar) antes de enviar", async () => {
+        conCuenta();
+        render(<Redactar modo="nuevo" />);
+        const entrada = screen.getByLabelText("Adjuntar archivos") as HTMLInputElement;
+        const archivo = new File(["hola"], "nota.txt", { type: "text/plain" });
+        fireEvent.change(entrada, { target: { files: [archivo] } });
+        const quitar = await screen.findByRole("button", { name: "Quitar nota.txt" });
+        fireEvent.click(quitar);
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Quitar nota.txt" })).toBeNull());
+    });
+});
