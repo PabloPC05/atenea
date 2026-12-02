@@ -48,7 +48,9 @@ export function comoDirecciones(valor: unknown): string[] {
         const con = trozo as { name?: unknown; address?: unknown; nombre?: unknown; correo?: unknown };
         const correo = String(con.address ?? con.correo ?? "").trim();
         const nombre = String(con.name ?? con.nombre ?? "").trim();
-        if (correo) salida.push(nombre ? `${nombre} <${correo}>` : correo);
+        // Un nombre con coma, punto y coma o comillas va entre comillas, o la dirección se partiría al volver a leerla.
+        const nombreEscrito = /[,;"<>]/.test(nombre) ? `"${nombre.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : nombre;
+        if (correo) salida.push(nombre ? `${nombreEscrito} <${correo}>` : correo);
     }
     return salida;
 }

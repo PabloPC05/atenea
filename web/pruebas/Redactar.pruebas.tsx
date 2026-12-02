@@ -129,6 +129,65 @@ describe("escribir un correo", () => {
         expect(datos.texto).toContain("> lo que decía");
     });
 
+    it("responder desde la dirección tuya que recibió el correo, no la del remitente", async () => {
+        poner({ cuentas: [{ id: "a", correo: "ana@ejemplo.com", tipo: "imap", estado: "al día", remitentes: ["ana.alias@ejemplo.com"] }], carpetas: [] });
+        vi.spyOn(api, "preparar").mockResolvedValue({
+            modo: "responder", para: [{ name: "Luis", address: "luis@ejemplo.com" }], cc: [], cco: [], asunto: "RE: Hola", citado: "> hola",
+            enRespuestaA: "<m@ejemplo.com>", referencias: [], hilo: "h", deSugerido: "ana@ejemplo.com", cuenta: "ana@ejemplo.com", adjuntos: []
+        });
+        const enviar = vi.spyOn(api, "enviar").mockResolvedValue({ id: "c_10", envio: "e_1", estado: "enviado" });
+        render(<Redactar modo="responder" id="c_1" />);
+        await screen.findByDisplayValue("RE: Hola");
+        expect((screen.getByLabelText("Desde") as HTMLSelectElement).value).toBe("ana@ejemplo.com");
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+        await waitFor(() => expect(enviar).toHaveBeenCalledTimes(1));
+        const datos = enviar.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(datos.cuenta).toBe("ana@ejemplo.com");
+        expect(datos.para).toEqual(["Luis <luis@ejemplo.com>"]);
+    });
+
+    it("un nombre con coma no parte la dirección: lo que `preparar` da vuelve igual al enviar", async () => {
+        conCuenta();
+        vi.spyOn(api, "preparar").mockResolvedValue({
+            modo: "responder",
+            para: [{ name: "Pérez, Luis", address: "luis@ejemplo.com" }, { name: "", address: "marta@ejemplo.com" }],
+            cc: [{ name: "Gómez, Ana", address: "ana.g@ejemplo.com" }], cco: [], asunto: "RE: Coma", citado: "", enRespuestaA: null, referencias: [], hilo: null,
+            deSugerido: "ana@ejemplo.com", adjuntos: []
+        });
+        const enviar = vi.spyOn(api, "enviar").mockResolvedValue({ id: "c_10", envio: "e_1", estado: "enviado" });
+        render(<Redactar modo="todos" id="c_1" />);
+        await screen.findByDisplayValue("RE: Coma");
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+        await waitFor(() => expect(enviar).toHaveBeenCalledTimes(1));
+        const datos = enviar.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(datos.para).toEqual(['"Pérez, Luis" <luis@ejemplo.com>', "marta@ejemplo.com"]);
+        expect(datos.cc).toEqual(['"Gómez, Ana" <ana.g@ejemplo.com>']);
+    });
+
+    it("reenviar lleva el original dentro **con sus adjuntos**, por referencia, y se pueden quitar", async () => {
+        conCuenta();
+        vi.spyOn(api, "preparar").mockResolvedValue({
+            modo: "reenviar", para: [], cc: [], cco: [], asunto: "RV: Informe", citado: "---------- Mensaje reenviado ----------\n> el informe",
+            enRespuestaA: null, referencias: [], hilo: null, deSugerido: "ana@ejemplo.com", cuenta: "ana@ejemplo.com",
+            adjuntos: [{ indice: 0, nombre: "informe.pdf", tipo: "application/pdf", tamano: 1234 }, { indice: 1, nombre: "foto.png", tipo: "image/png", tamano: 99 }]
+        });
+        const adjunto = vi.spyOn(api, "adjunto");
+        const enviar = vi.spyOn(api, "enviar").mockResolvedValue({ id: "c_10", envio: "e_1", estado: "enviado" });
+        render(<Redactar modo="reenviar" id="c_7" />);
+        await screen.findByDisplayValue("RV: Informe");
+        // Los adjuntos del original están en la lista, y quitar uno es quitarlo.
+        await screen.findByRole("button", { name: "Quitar informe.pdf" });
+        fireEvent.click(screen.getByRole("button", { name: "Quitar foto.png" }));
+        fireEvent.input(screen.getByLabelText("Para"), { target: { value: "marta@ejemplo.com" } });
+        fireEvent.click(screen.getByRole("button", { name: "Enviar" }));
+        await waitFor(() => expect(enviar).toHaveBeenCalledTimes(1));
+        const datos = enviar.mock.calls[0]?.[0] as Record<string, unknown>;
+        expect(datos.texto).toContain("> el informe");
+        // Por referencia: ni se bajan los bytes al navegador ni se vuelven a subir.
+        expect(datos.adjuntos).toEqual([{ de: "c_7", indice: 0, nombre: "informe.pdf", tipo: "application/pdf" }]);
+        expect(adjunto).not.toHaveBeenCalled();
+    });
+
     it("al enviar: la retención con su cuenta atrás y el «deshacer»", async () => {
         conCuenta();
         vi.spyOn(api, "enviar").mockResolvedValue({

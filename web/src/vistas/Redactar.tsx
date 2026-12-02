@@ -25,7 +25,17 @@ export const MAXIMO_ADJUNTOS = 12 * 1024 * 1024;
  * Un adjunto ya leído. `clave` es suya y de nadie más (nombre y número): con ella se sabe si los del servidor son los mismos sin
  * comparar los base64, que son enormes.
  */
-type AdjuntoParaEnviar = { nombre: string; tipo: string; base64: string; tamano: number; clave: string };
+type AdjuntoParaEnviar = {
+    nombre: string;
+    tipo: string;
+    /** Los bytes; vacío en uno **por referencia** (`de` e `indice`), que es el adjunto de otro correo y no viaja por aquí. */
+    base64: string;
+    tamano: number;
+    clave: string;
+    /** El correo del que es el adjunto (al reenviar: el original) y su número; el servidor lee los bytes él mismo. */
+    de?: string;
+    indice?: number;
+};
 
 /** Los campos del mensaje que se está escribiendo. */
 type Datos = {
@@ -40,12 +50,27 @@ type Datos = {
 
 const vacio: Datos = { de: "", para: "", cc: "", cco: "", asunto: "", texto: "", adjuntos: [] };
 
-/** Las direcciones de una cabecera escrita a mano (`Ana <a@x>, b@y`). */
-const direccionesEscritas = (texto: string): string[] =>
-    String(texto ?? "")
-        .split(/[,;]/)
-        .map((x) => x.trim())
-        .filter(Boolean);
+/**
+ * Las direcciones de una cabecera escrita a mano (`Ana <a@x>, b@y`). Se parte por las comas y los puntos y comas **de fuera** de
+ * las comillas y de los ángulos: `"Pérez, Luis" <luis@x>` es una dirección, no dos.
+ */
+const direccionesEscritas = (texto: string): string[] => {
+    const trozos: string[] = [];
+    let actual = "";
+    let comillas = false;
+    let angulos = false;
+    for (const c of String(texto ?? "")) {
+        if (c === '"') comillas = !comillas;
+        else if (!comillas && c === "<") angulos = true;
+        else if (!comillas && c === ">") angulos = false;
+        if (!comillas && !angulos && (c === "," || c === ";")) {
+            trozos.push(actual);
+            actual = "";
+        } else actual += c;
+    }
+    trozos.push(actual);
+    return trozos.map((x) => x.trim()).filter(Boolean);
+};
 
 /** Leer un archivo como base64 (para adjuntarlo). */
 function comoBase64(archivo: File): Promise<Omit<AdjuntoParaEnviar, "clave">> {
@@ -129,7 +154,11 @@ export function Redactar({
                     cco: "",
                     asunto: p.asunto,
                     texto: p.citado ? `\n\n${p.citado}` : "",
-                    adjuntos: [] as AdjuntoParaEnviar[],
+                    // Al reenviar, los adjuntos del original van en la lista **por referencia**: se ven, se pueden quitar, y el
+                    // servidor los lee del correo (no se bajan al navegador para volver a subirlos).
+                    adjuntos: (modo === "reenviar" ? (p.adjuntos ?? []) : []).map(
+                        (x): AdjuntoParaEnviar => ({ nombre: x.nombre, tipo: x.tipo, base64: "", tamano: x.tamano, clave: `original-${x.indice}-${x.nombre}`, de: id, indice: x.indice })
+                    ),
                     version: undefined,
                     borradorId: undefined,
                     respuesta: { enRespuestaA: p.enRespuestaA ?? undefined, referencias: p.referencias, hilo: p.hilo ?? undefined }
@@ -176,7 +205,10 @@ export function Redactar({
 
     /** Los adjuntos como los quiere la API. */
     const adjuntosParaLaApi = useMemo(
-        () => datos.adjuntos.map((a) => ({ nombre: a.nombre, tipo: a.tipo, base64: a.base64 })),
+        () =>
+            datos.adjuntos.map((a) =>
+                a.de !== undefined ? { de: a.de, indice: a.indice, nombre: a.nombre, tipo: a.tipo } : { nombre: a.nombre, tipo: a.tipo, base64: a.base64 }
+            ),
         [datos.adjuntos]
     );
 
@@ -470,7 +502,7 @@ export function Redactar({
                             }
                             const nuevos = leidos.map((adjunto) => ({ ...adjunto, clave: `${siguienteAdjunto.current++}-${adjunto.nombre}` }));
                             // Y el del total del mensaje: en base64 crece un tercio, y el cuerpo de la petición tiene su tope.
-                            const total = [...datos.adjuntos, ...nuevos].reduce((suma, adjunto) => suma + adjunto.tamano, 0);
+                            const total = [...datos.adjuntos, ...nuevos].filter((adjunto) => adjunto.de === undefined).reduce((suma, adjunto) => suma + adjunto.tamano, 0);
                             if (total > MAXIMO_ADJUNTOS) {
                                 avisar(
                                     `Los adjuntos pasan de ${tamanoLegible(MAXIMO_ADJUNTOS)} (${tamanoLegible(total)}): quita alguno o mándalo de otra forma`,

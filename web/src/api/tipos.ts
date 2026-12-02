@@ -119,12 +119,16 @@ export type Preparado = {
     /** Las direcciones llegan como `{name, address}`, no como textos (ver `comoDirecciones`). */
     para: Direccion[];
     cc: Direccion[];
+    cco?: Direccion[];
     asunto: string;
     citado: string;
     enRespuestaA?: string | null;
     referencias?: string[];
     hilo?: string | null;
+    /** **Tu** dirección con la que contestar (la que recibió el correo), no la del remitente. */
     deSugerido?: string | null;
+    /** La cuenta del correo. */
+    cuenta?: string | null;
     adjuntos?: Adjunto[];
 };
 
