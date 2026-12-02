@@ -8,6 +8,34 @@ import { join, resolve } from "node:path";
 
 const DATOS = "/var/lib/atenea-archivos";
 
+/**
+ * Las exclusiones de más que se le piden al índice (`ATENEA_ARCHIVOS_EXCLUSIONES`): la ruta de un JSON con listas de textos
+ * en `carpetas`, `archivosSueltos`, `prefijos`, `nombres`, `patrones` y `conflictos` (lo que no se dice, queda como estaba;
+ * se suman a las de siempre, no las sustituyen). Vacía, no hay ninguna de más. Un JSON que no se puede leer, o que no es
+ * un objeto de listas de textos, para el arranque en vez de dejar entrar lo que se quería dejar fuera.
+ */
+export function leerExclusiones(ruta) {
+  if (ruta === undefined || ruta === null || ruta === "") return {};
+  let datos;
+  try {
+    datos = JSON.parse(readFileSync(ruta, "utf8"));
+  } catch (error) {
+    throw new Error(`no pude leer las exclusiones de ${ruta}: ${error.message}`);
+  }
+  if (datos === null || typeof datos !== "object" || Array.isArray(datos)) {
+    throw new Error(`las exclusiones de ${ruta} tienen que ser un objeto JSON`);
+  }
+  const salida = {};
+  for (const clave of ["carpetas", "archivosSueltos", "prefijos", "nombres", "patrones", "conflictos"]) {
+    if (datos[clave] === undefined) continue;
+    if (!Array.isArray(datos[clave]) || !datos[clave].every((v) => typeof v === "string")) {
+      throw new Error(`en ${ruta}, «${clave}» tiene que ser una lista de textos`);
+    }
+    salida[clave] = datos[clave];
+  }
+  return salida;
+}
+
 /** Un número entero de una variable, con su valor por defecto. */
 function entero(entorno, nombre, porDefecto) {
   const crudo = entorno[nombre];

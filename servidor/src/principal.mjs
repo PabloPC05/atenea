@@ -12,7 +12,7 @@
 // Las variables están en docs/API.md y en el módulo de NixOS. Los secretos, siempre en archivos (§9).
 
 import { pathToFileURL } from "node:url";
-import { cargarConfig } from "./config.mjs";
+import { cargarConfig, leerExclusiones } from "./config.mjs";
 import { abrirIndice } from "./indice/indice.mjs";
 import { crearOperaciones } from "./operaciones.mjs";
 import { crearEnlaces } from "./enlaces.mjs";
@@ -28,7 +28,8 @@ export function montar(config) {
     rutaBd: config.indice,
     raiz: config.raiz,
     papeleraDias: config.papeleraDias,
-    exclusiones: config.exclusiones,
+    // La ruta de un JSON (o vacía): se lee aquí, no en la configuración, para que el que monta sin ella no abra nada.
+    exclusiones: typeof config.exclusiones === "string" ? leerExclusiones(config.exclusiones) : config.exclusiones,
     esperaHashS: config.esperaHashS,
   });
   const operaciones = crearOperaciones({ indice });

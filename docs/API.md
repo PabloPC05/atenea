@@ -93,7 +93,7 @@ Todo por variables `ATENEA_ARCHIVOS_*`. **Los secretos no van aquí: van en un a
 | `ATENEA_ARCHIVOS_IDEMPOTENCIA_HORAS` | `24` | Cuánto vale una `Idempotency-Key`. |
 | `ATENEA_ARCHIVOS_MAX_TEXTO` | `100000` | Lo más que devuelve `leer` de una vez (y lo que se mira al buscar dentro). |
 | `ATENEA_ARCHIVOS_ESPERA_HASH_SEGUNDOS` | `60` | Cuánto se espera antes de calcular el sha256 (puede estar a medio escribir). |
-| `ATENEA_ARCHIVOS_EXCLUSIONES` | *(vacío)* | Un JSON con más carpetas y patrones que no se indexan. |
+| `ATENEA_ARCHIVOS_EXCLUSIONES` | *(vacío)* | La ruta de un JSON con más cosas que no se indexan, que se suman a las de siempre: listas de textos en `carpetas` (carpetas enteras, por su ruta desde la raíz: `Universidad/Apuntes`), `archivosSueltos` (carpetas de las que solo entran las subcarpetas, no los archivos sueltos en ellas), `prefijos` (cualquier trozo de la ruta que empiece así), `nombres`, `patrones` (por el nombre del archivo) y `conflictos`. Es el mismo formato que el índice del sistema anterior. Si no se puede leer, el servidor no arranca. |
 
 ### Los límites de tamaño (§5)
 

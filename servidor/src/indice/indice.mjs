@@ -98,6 +98,10 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     nombres: [...EXCLUSIONES_POR_DEFECTO.nombres, ...(exclusiones.nombres ?? [])],
     patrones: [...EXCLUSIONES_POR_DEFECTO.patrones, ...(exclusiones.patrones ?? [])],
     conflictos: [...EXCLUSIONES_POR_DEFECTO.conflictos, ...(exclusiones.conflictos ?? [])],
+    // Solo se piden de fuera: carpetas enteras que no entran (`Universidad/Apuntes`) y carpetas de las que solo entran sus
+    // subcarpetas, no los archivos que haya sueltos en ellas (`Universidad`). Rutas relativas a la raíz, con `/`.
+    carpetas: (exclusiones.carpetas ?? []).map((c) => c.replace(/^\/+|\/+$/g, "")),
+    archivosSueltos: (exclusiones.archivosSueltos ?? []).map((c) => c.replace(/^\/+|\/+$/g, "")),
   };
 
   // Un juego de sentencias preparadas y reutilizadas; todas leen los enteros como BigInt.
@@ -138,6 +142,8 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
    * nombre, o (si es archivo) un patrón del nombre. */
   const excluida = (rel, esCarpeta) => {
     const trozos = rel.split("/");
+    if (reglas.carpetas.some((c) => rel === c || rel.startsWith(`${c}/`))) return true;
+    if (!esCarpeta && reglas.archivosSueltos.some((c) => trozos.length === (c === "" ? 1 : c.split("/").length + 1) && rel.startsWith(c === "" ? "" : `${c}/`))) return true;
     if (reglas.prefijos.some((p) => trozos.some((t) => t.startsWith(p)))) return true;
     if (trozos.some((t) => reglas.nombres.includes(t))) return true;
     if (!esCarpeta) {
