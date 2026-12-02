@@ -224,12 +224,17 @@ La web va en el mismo servidor, pero **no** es API: no lleva `/api/v1` ni se fir
 la puerta pasa a este servidor la ruta tal y como la pidió el navegador en `X-Atenea-Ruta-Original` (que puede no ser la que llega,
 porque la puerta quita su prefijo).
 
-- `GET`/`HEAD` de `/correo/` y de cualquier ruta de la app (`/correo/c/enviados`, `/correo/correo/<id>`, …) devuelve `index.html`
-  (la app es de una sola página) con `<base href="/correo/">`.
-- `GET` de `/correo/assets/…` y del resto de lo construido, tal cual, con su tipo.
-- Todo lo demás, `404`; los métodos que no son `GET`/`HEAD`, `405`. Las rutas con `..`, `%2f` o una barra doble, `404` (no se sale de
-  la carpeta de la web).
-- Las cabeceras de seguridad de la suite (CSP, `X-Content-Type-Options`, `Referrer-Policy`) van también en la web.
+- `GET`/`HEAD` de `/correo/` y de cualquier ruta de la app (`/correo/c/enviados`, `/correo/correo/<id>`, `/correo/cuenta/<dirección>`,
+  …) devuelve `index.html` (la app es de una sola página) con `<base href="/correo/">`. Se mira la ruta **sin su consulta**: una
+  dirección acaba en `.com` y una etiqueta en `v1.2`, y eso son páginas, no archivos.
+- `GET` de `/correo/assets/…` y del resto de lo construido, tal cual, con su tipo (también si la petición trae `?v=1`).
+- Un `404` solo para un estático que no está: algo dentro de `assets/` o con la extensión de lo que la web sirve (`.js`, `.css`,
+  `.png`…). Todo lo demás, `404`; los métodos que no son `GET`/`HEAD`, `405`. Las rutas con `..`, `%2f` o una barra doble, `404`, y
+  nada se sirve desde fuera de la carpeta de la web, tampoco por un enlace simbólico que alguien meta dentro.
+- Las cabeceras de seguridad de la suite (CSP, `X-Content-Type-Options`, `Referrer-Policy`) van también en la web. La CSP es la de
+  la suite con **una diferencia, la de Correo**: `img-src 'self' data: blob: https:`, porque es la única app que enseña las
+  imágenes de un correo, y solo cuando se pulsa «mostrar imágenes» en ese correo (su `iframe` lleva su propia CSP, que no deja
+  entrar ninguna imagen remota hasta entonces ni ninguna por `http:`).
 
 Si la web no está construida, esas rutas contestan `404` y la API funciona igual. La web habla con la API por `/api/v1/correo/…`
 (su propia ruta pública), así que no depende de dónde esté.

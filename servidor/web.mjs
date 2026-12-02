@@ -6,8 +6,10 @@
 // la web; si no, es de la API (que se atiende como siempre).
 //
 // Lo que hace esto:
-//   1. sirve lo que hay en la carpeta de la web construida (`web/dist`), con su tipo;
-//   2. para cualquier otra ruta de la web, `index.html` (los enlaces directos a una bandeja o a un correo se pueden recargar);
+//   1. sirve lo que hay de verdad en la carpeta de la web construida (`web/dist`), con su tipo, y nada que salga de ella: ni por
+//      un `..` en la ruta ni por un enlace simbólico dentro de la carpeta;
+//   2. para cualquier otra ruta de la web, `index.html` (los enlaces directos a una bandeja o a un correo se pueden recargar). La
+//      ruta se mira **sin su consulta**: una dirección acaba en `.com` y una etiqueta en `.2`, y eso son páginas, no archivos;
 //   3. le pone a `index.html` un `<base href="/correo/">` para que los estáticos (`./assets/…`, que van con `base: './'`) se
 //      resuelvan bien también desde una ruta honda como `/correo/correo/c_3hq8z0v2k1ma`;
 //   4. manda las cabeceras que pide la suite con la web (CSP, `nosniff` y `Referrer-Policy`).
@@ -15,19 +17,26 @@
 // No sabe ni escribe el dominio de la instalación: todo lo que devuelve son rutas del mismo origen (§3 y el documento de las webs).
 // Sin dependencias.
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { extname, join, normalize, sep } from "node:path";
 
 /** El prefijo público de la web de esta app (contrato §3: `/<app>/`). */
 export const PREFIJO = "/correo";
 
-/** Las cabeceras de la suite para la web (las mismas en las dos webs de Atenea). */
+/**
+ * Las cabeceras de la suite para la web, con **una diferencia propia de Correo**: su `img-src` deja `https:`.
+ *
+ * Es la única app de la suite que enseña imágenes que no son suyas (las de un correo) y solo cuando se pulsa «mostrar imágenes»
+ * en ese correo; sin `https:` aquí, la CSP del padre se hereda en el `iframe` del correo y el botón no mostraría nada (auditoría
+ * del PR #3, punto 2). La segunda valla es la del `iframe` (`web/src/modelo/correo-html.ts`), que sigue sin dejar entrar ninguna
+ * imagen remota hasta que se pulsa, y ni una sola por `http:`. Lo demás de la CSP de la suite, igual.
+ */
 export const CABECERAS_SEGURIDAD = {
     "Content-Security-Policy": [
         "default-src 'self'",
         "script-src 'self'",
         "style-src 'self'",
-        "img-src 'self' data: blob:",
+        "img-src 'self' data: blob: https:",
         "connect-src 'self'",
         "frame-ancestors 'none'"
     ].join("; "),
@@ -67,6 +76,27 @@ export function rutaAdmitida(ruta) {
     return true;
 }
 
+/**
+ * La ruta de una petición **sin su consulta**. La puerta manda en `X-Atenea-Ruta-Original` la ruta pública con la consulta, y
+ * aquí la consulta no decide nada: sin cortarla, `/correo/cuenta/ana@ejemplo.com` parecía pedir un archivo `.com` y contestaba
+ * 404 en vez del `index.html` (auditoría del PR #3, puntos 1 y 8).
+ */
+export function rutaSinConsulta(ruta) {
+    const texto = String(ruta ?? "");
+    const corte = texto.indexOf("?");
+    return corte === -1 ? texto : texto.slice(0, corte);
+}
+
+/**
+ * ¿La ruta pide un archivo de los que sirve la web? Se mira **solo** el texto de la ruta (ya sin consulta) y solo cuenta como
+ * archivo lo que tiene la extensión de algo que esta web sirve (`.js`, `.css`, `.png`…) o lo que va dentro de `assets/`, que es lo
+ * que pone Vite. Cualquier otra cosa es una página: una dirección acaba en `.com` y una etiqueta en `v1.2`, y las dos son la web.
+ */
+export function pideArchivo(ruta) {
+    const pedido = String(ruta ?? "");
+    return pedido.startsWith("/assets/") || TIPOS[extname(pedido).toLowerCase()] !== undefined;
+}
+
 /** El `index.html` con su `<base>` delante, para que los estáticos se resuelvan desde cualquier ruta. */
 export function conBase(html, prefijo = PREFIJO) {
     const base = `<base href="${prefijo}/">`;
@@ -86,22 +116,54 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
     const indice = raiz ? join(raiz, "index.html") : "";
     let avisado = false;
 
-    const hayWeb = () => {
-        if (!raiz) return false;
-        if (existsSync(indice)) return true;
-        if (!avisado) {
-            avisado = true;
-            log("no hay la web construida: mira ATENEA_CORREO_WEB (por defecto, web/dist)", { carpeta: raiz });
+    /** La carpeta con sus enlaces simbólicos resueltos: contra esta ruta real se compara lo que se sirve. */
+    const raizReal = () => {
+        try {
+            return realpathSync(raiz);
+        } catch {
+            return "";
         }
-        return false;
     };
 
-    /** La cabecera que dice por dónde se entró, sin consulta. */
-    const rutaPublica = req => {
-        const crudo = req?.headers?.["x-atenea-ruta-original"];
-        const texto = String(Array.isArray(crudo) ? crudo[0] : crudo ?? "");
-        const corte = texto.indexOf("?");
-        return corte === -1 ? texto : texto.slice(0, corte);
+    /**
+     * La ruta de verdad de un archivo de la web, o `null` si no es un archivo normal o si se sale de la carpeta.
+     *
+     * - `lstatSync` **no** sigue un enlace simbólico: uno colado en `dist/` no es un archivo normal y no se sirve;
+     * - `realpathSync` resuelve los enlaces de las carpetas del medio (un `dist/dir/` que apunta fuera), y la ruta real tiene que
+     *   seguir dentro de la carpeta: es la cerradura que prometía el comentario de antes y no estaba (auditoría del PR #3, punto 3).
+     */
+    const archivoDeLaWeb = fichero => {
+        let ficha;
+        try {
+            ficha = lstatSync(fichero);
+        } catch {
+            return null;
+        }
+        if (!ficha.isFile()) return null;
+        let real;
+        try {
+            real = realpathSync(fichero);
+        } catch {
+            return null;
+        }
+        const dentro = raizReal();
+        if (!dentro) return null;
+        return real === dentro || real.startsWith(`${dentro}${sep}`) ? real : null;
+    };
+
+    const hayWeb = () => {
+        if (!raiz) return false;
+        if (archivoDeLaWeb(indice)) return true;
+        if (!avisado) {
+            avisado = true;
+            log(
+                existsSync(indice)
+                    ? "el index.html de la web no es un archivo normal (un enlace simbólico no se sirve): mira ATENEA_CORREO_WEB"
+                    : "no hay la web construida: mira ATENEA_CORREO_WEB (por defecto, web/dist)",
+                { carpeta: raiz }
+            );
+        }
+        return false;
     };
 
     const responder = (res, codigo, cabeceras, cuerpo, metodo) => {
@@ -120,9 +182,14 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
      * El `index.html` con su `<base>`. Se lee en cada petición (son unos pocos KiB y así un despliegue nuevo se ve sin reiniciar).
      */
     const servirIndice = (res, metodo) => {
+        const real = archivoDeLaWeb(indice);
+        if (!real) {
+            log("no pude leer el index.html de la web (no está, o no es un archivo de la carpeta)", { carpeta: raiz });
+            return error(res, 404, "la web no está construida en esta instalación", metodo);
+        }
         let html;
         try {
-            html = readFileSync(indice, "utf8");
+            html = readFileSync(real, "utf8");
         } catch (e) {
             log("no pude leer el index.html de la web", { carpeta: raiz, error: e.message });
             return error(res, 404, "la web no está construida en esta instalación", metodo);
@@ -140,7 +207,10 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
      * de la API o no hay web que servir.
      */
     function atender(req, res, { rutaOriginal } = {}) {
-        const publica = String(rutaOriginal ?? "");
+        const cabecera = req?.headers?.["x-atenea-ruta-original"];
+        const deLaCabecera = String(Array.isArray(cabecera) ? cabecera[0] : cabecera ?? "");
+        // La consulta no es parte de la ruta (la puerta la manda en la cabecera, con su `?`): se corta antes de mirar nada.
+        const publica = rutaSinConsulta(rutaOriginal ?? deLaCabecera);
         if (!publica.startsWith(`${prefijo}/`) && publica !== prefijo) return false;
         if (!hayWeb()) return false;
 
@@ -164,34 +234,30 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
         if (pedido.includes("\0")) return error(res, 404, "la ruta no es válida", metodo);
 
         const fichero = normalize(join(raiz, pedido));
-        // Nada fuera de la carpeta de la web, ni siquiera si el sistema de archivos dice que sí (un enlace simbólico).
+        // Nada fuera de la carpeta de la web ni por el texto de la ruta…
         if (fichero !== raiz && !fichero.startsWith(`${raiz}${sep}`)) {
             return error(res, 404, "esa ruta no se sirve", metodo);
         }
 
         if (pedido === "/" || pedido === "") return servirIndice(res, metodo);
 
-        let ficha = null;
-        try {
-            ficha = statSync(fichero);
-        } catch {
-            ficha = null;
-        }
-        if (!ficha || !ficha.isFile()) {
-            // Los enlaces directos: cualquier ruta que no sea un archivo es la web (y la web decide qué pintar).
-            const pareceArchivo = /\.[A-Za-z0-9]{1,8}$/.test(pedido);
-            if (pareceArchivo) return error(res, 404, `no hay ese archivo: ${pedido}`, metodo);
+        // …ni por el sistema de archivos, que es por donde se sale un enlace simbólico.
+        const real = archivoDeLaWeb(fichero);
+        if (!real) {
+            // Los enlaces directos: una ruta que no es un archivo de la web es la web (y ella decide qué pintar). Solo es un 404
+            // lo que pide un estático que no está: `assets/…` o algo con la extensión de lo que aquí se sirve.
+            if (pideArchivo(pedido)) return error(res, 404, `no hay ese archivo: ${pedido}`, metodo);
             return servirIndice(res, metodo);
         }
 
-        const tipo = TIPOS[extname(fichero).toLowerCase()] ?? "application/octet-stream";
+        const tipo = TIPOS[extname(real).toLowerCase()] ?? "application/octet-stream";
         // Los de `assets/` los pone Vite con su hash en el nombre: no cambian nunca y se pueden guardar un año. El resto, no.
-        const conHash = fichero.startsWith(join(raiz, "assets") + sep);
+        const conHash = pedido.startsWith("/assets/");
         let cuerpo;
         try {
-            cuerpo = readFileSync(fichero);
+            cuerpo = readFileSync(real);
         } catch (e) {
-            log("no pude leer un estático de la web", { fichero, error: e.message });
+            log("no pude leer un estático de la web", { fichero: real, error: e.message });
             return error(res, 404, "no pude leer ese archivo", metodo);
         }
         return responder(
@@ -202,5 +268,5 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
         );
     }
 
-    return { atender, carpeta: raiz, prefijo, hay: () => Boolean(raiz && existsSync(indice)) };
+    return { atender, carpeta: raiz, prefijo, hay: () => Boolean(raiz && archivoDeLaWeb(indice)) };
 }

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { CABECERAS_SEGURIDAD, PREFIJO, conBase, crearWeb, rutaAdmitida } from "../web.mjs";
+import { CABECERAS_SEGURIDAD, PREFIJO, conBase, crearWeb, pideArchivo, rutaAdmitida, rutaSinConsulta } from "../web.mjs";
 
 /** Un `res` de mentira que apunta lo que se le manda. */
 function respuestaFalsa() {
@@ -35,6 +35,7 @@ const atender = (web, { metodo = "GET", rutaOriginal, res }) => web.atender(
 describe("la web de la app", () => {
     let carpeta;
     let fuera;
+    let carpetaEnlazada;
 
     before(() => {
         carpeta = mkdtempSync(join(tmpdir(), "atenea-web-"));
@@ -43,14 +44,21 @@ describe("la web de la app", () => {
         mkdirSync(join(carpeta, "assets"));
         writeFileSync(join(carpeta, "assets", "index-abc12345.js"), "console.log('la web')");
         writeFileSync(join(carpeta, "correo-email.css"), "body { color: #000 }");
-        writeFileSync(join(fuera, "secreto.txt"), "no se sirve");
-        // Un enlace simbólico que se sale de la carpeta: tampoco.
+        writeFileSync(join(fuera, "secreto.txt"), "SECRETO-FUERA-DE-LA-WEB");
+        writeFileSync(join(fuera, "otro.txt"), "SECRETO-FUERA-EN-UNA-CARPETA");
+        // Enlaces simbólicos que se salen de la carpeta: tampoco se sirven (auditoría del PR #3, punto 3).
         symlinkSync(join(fuera, "secreto.txt"), join(carpeta, "assets", "colado.txt"));
+        symlinkSync(join(fuera, "secreto.txt"), join(carpeta, "avisado.txt"));
+        symlinkSync(fuera, join(carpeta, "dirfuera"));
+        // Y una carpeta entera cuya `index.html` es un enlace: no es una web que se pueda servir.
+        carpetaEnlazada = mkdtempSync(join(tmpdir(), "atenea-web-enlazada-"));
+        symlinkSync(join(carpeta, "index.html"), join(carpetaEnlazada, "index.html"));
     });
 
     after(() => {
         rmSync(carpeta, { recursive: true, force: true });
         rmSync(fuera, { recursive: true, force: true });
+        rmSync(carpetaEnlazada, { recursive: true, force: true });
     });
 
     const web = () => crearWeb({ carpeta });
@@ -73,7 +81,7 @@ describe("la web de la app", () => {
     });
 
     it("un enlace directo (una bandeja, un correo) es la web, no un 404", () => {
-        for (const ruta of ["/correo/correo/c_3hq8z0v2k1ma", "/correo/cuenta/cuenta2/recibidos", "/correo/buscar"]) {
+        for (const ruta of ["/correo/c_3hq8z0v2k1ma", "/cuenta/cuenta2/recibidos", "/buscar"]) {
             const res = respuestaFalsa();
             assert.equal(atender(web(), { rutaOriginal: `${PREFIJO}${ruta}`, res }), true, ruta);
             assert.equal(res.apuntes.codigo, 200, ruta);
@@ -91,7 +99,25 @@ describe("la web de la app", () => {
         const csp = res.apuntes.cabeceras["Content-Security-Policy"];
         assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
         assert.match(csp, /frame-ancestors 'none'/);
-        assert.match(csp, /img-src 'self' data: blob:/);
+    });
+
+    it("la CSP de Correo, y solo la de Correo, deja las imágenes por https (para «mostrar imágenes»)", () => {
+        const csp = CABECERAS_SEGURIDAD["Content-Security-Policy"];
+        // Es la de la suite con una sola diferencia: `https:` en `img-src` (auditoría del PR #3, punto 2).
+        assert.equal(
+            csp,
+            [
+                "default-src 'self'",
+                "script-src 'self'",
+                "style-src 'self'",
+                "img-src 'self' data: blob: https:",
+                "connect-src 'self'",
+                "frame-ancestors 'none'"
+            ].join("; ")
+        );
+        // Y nada de `http:` desnudo, ni de abrir nada más que las imágenes.
+        assert.doesNotMatch(csp, /http:/);
+        assert.match(csp, /script-src 'self'; style-src 'self';/);
     });
 
     it("sirve los estáticos con su tipo y los de `assets/` para guardar", () => {
@@ -117,18 +143,78 @@ describe("la web de la app", () => {
 
     it("no sirve nada que se salga de la carpeta de la web", () => {
         for (const ruta of [
-            "/correo/../servidor/api.mjs",
-            "/correo/%2e%2e/servidor/api.mjs",
-            "/correo/assets/..%2f..%2fservidor%2fapi.mjs",
-            "/correo//etc/passwd",
-            "/correo/%00.json",
-            "/correo/assets/colado.txt"
+            "/../servidor/api.mjs",
+            "/%2e%2e/servidor/api.mjs",
+            "/assets/..%2f..%2fservidor%2fapi.mjs",
+            "//etc/passwd",
+            "/%00.json"
         ]) {
             const res = respuestaFalsa();
             const atendido = atender(web(), { rutaOriginal: `${PREFIJO}${ruta}`, res });
             assert.equal(atendido, true, ruta);
             assert.equal(res.apuntes.codigo, 404, ruta);
-            assert.doesNotMatch(String(res.apuntes.cuerpo), /export function|no se sirve$/, ruta);
+            assert.doesNotMatch(String(res.apuntes.cuerpo), /export function|SECRETO-FUERA/, ruta);
+        }
+    });
+
+    it("un enlace simbólico dentro de la carpeta no sirve lo de fuera", () => {
+        // Un enlace a un archivo, otro a un archivo en una carpeta enlazada y otro a la carpeta entera: los tres, fuera.
+        for (const ruta of ["/assets/colado.txt", "/avisado.txt", "/dirfuera/otro.txt", "/dirfuera/secreto.txt"]) {
+            const res = respuestaFalsa();
+            assert.equal(atender(web(), { rutaOriginal: `${PREFIJO}${ruta}`, res }), true, ruta);
+            assert.equal(res.apuntes.codigo, 404, ruta);
+            assert.doesNotMatch(String(res.apuntes.cuerpo), /SECRETO-FUERA/, ruta);
+        }
+        // Y el que no se sale de la carpeta se sigue sirviendo: la cerradura no rompe lo normal.
+        const res = respuestaFalsa();
+        atender(web(), { rutaOriginal: `${PREFIJO}/assets/index-abc12345.js`, res });
+        assert.equal(res.apuntes.codigo, 200);
+        assert.equal(String(res.apuntes.cuerpo), "console.log('la web')");
+    });
+
+    it("una index.html que es un enlace simbólico no es una web que se pueda servir", () => {
+        assert.equal(crearWeb({ carpeta: carpetaEnlazada }).hay(), false);
+        const res = respuestaFalsa();
+        assert.equal(atender(crearWeb({ carpeta: carpetaEnlazada }), { rutaOriginal: `${PREFIJO}/`, res }), false);
+        assert.equal(res.apuntes.codigo, null);
+    });
+
+    it("la consulta no es parte de la ruta: una cuenta o un correo con `?` es la web (auditoría 1 y 8)", () => {
+        for (const ruta of [
+            "/cuenta/ana%40ejemplo.com",
+            "/cuenta/ana%40ejemplo.com?c=recibidos",
+            "/cuenta/ana%40ejemplo.com/c/enviados",
+            "/cuenta/ana%40ejemplo.com/etiqueta/v1.2",
+            "/correo/c_3hq8z0v2k1ma",
+            "/correo/c_3hq8z0v2k1ma?c=recibidos&cta=ana%40ejemplo.com",
+            "/correo/c_3hq8z0v2k1ma?c=Notas%2Fv1.2"
+        ]) {
+            const res = respuestaFalsa();
+            assert.equal(atender(web(), { rutaOriginal: `${PREFIJO}${ruta}`, res }), true, ruta);
+            assert.equal(res.apuntes.codigo, 200, ruta);
+            assert.match(String(res.apuntes.cuerpo), /<base href="\/correo\/">/, ruta);
+        }
+    });
+
+    it("un estático con consulta (`?v=1`) se sirve como estático, no como el index", () => {
+        const res = respuestaFalsa();
+        atender(web(), { rutaOriginal: `${PREFIJO}/assets/index-abc12345.js?v=1`, res });
+        assert.equal(res.apuntes.codigo, 200);
+        assert.equal(res.apuntes.cabeceras["Content-Type"], "text/javascript; charset=utf-8");
+        assert.equal(String(res.apuntes.cuerpo), "console.log('la web')");
+    });
+
+    it("qué es un archivo y qué es una página se decide por la ruta, sin consulta", () => {
+        assert.equal(rutaSinConsulta("/correo/correo/c_1?c=recibidos"), "/correo/correo/c_1");
+        assert.equal(rutaSinConsulta("/correo/correo/c_1"), "/correo/correo/c_1");
+        assert.equal(rutaSinConsulta(undefined), "");
+        // Lo que pide un archivo de la web…
+        for (const ruta of ["/assets/index-abc.js", "/assets/x", "/favicon.ico", "/correo-email.css", "/robots.txt"]) {
+            assert.equal(pideArchivo(ruta), true, ruta);
+        }
+        // …y lo que es una página, aunque acabe en punto: una dirección o una etiqueta.
+        for (const ruta of ["/cuenta/ana@ejemplo.com", "/cuenta/ana@ejemplo.com/recibidos", "/cuenta/x/etiqueta/v1.2", "/", "/buscar"]) {
+            assert.equal(pideArchivo(ruta), false, ruta);
         }
     });
 
