@@ -322,7 +322,7 @@ class LectorEntrada {
 /* ---------------------------------------------------------------------------------------------------------------- */
 
 /**
- * Levanta el juguete y devuelve `{ puerto, estado, nuevo, ponerFlags, cerrar }`.
+ * Levanta el juguete y devuelve `{ puerto, estado, nuevo, ponerFlags, borrar, soltarSesiones, silenciar, cerrar }`.
  *
  * - `cuentas`: `[{ usuario, contrasena, xoauth2?, carpetas: { INBOX: { uidValidez, mensajes: [{ fuente, flags }] } } }]`.
  *   Si falta INBOX se crea vacío. `fuente` es Buffer o cadena.
@@ -331,19 +331,26 @@ class LectorEntrada {
  * - `nuevo({ cuenta, carpeta, fuente, flags })` añade un mensaje (crea la carpeta si no está) y avisa a los que
  *   están en IDLE con `* n EXISTS`; devuelve el UID.
  * - `ponerFlags({ cuenta, carpeta, uid, flags })` cambia los flags de un mensaje; `false` si no está.
+ * - `borrar({ cuenta, carpeta, uid })` lo quita como otro cliente (`* n EXPUNGE`/`VANISHED` a los que están en IDLE).
+ * - `soltarSesiones()` corta todas las conexiones (la red se cae); `silenciar(true)` deja de contestar sin cerrar (la red muda).
+ * - `estado.conexiones` cuenta las conexiones aceptadas.
  */
 export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidades = null, log = () => { } } = {}) {
     const anunciadas = Array.isArray(capacidades) ? capacidades.map(c => String(c).toUpperCase()) : [...CAPACIDADES_POR_DEFECTO];
     const estado = {
         cuentas: [],
         sesiones: new Set(),
-        comandos: []
+        comandos: [],
+        /** Cuántas conexiones ha aceptado desde que se levantó (para ver si alguien reconecta a martillazos). */
+        conexiones: 0,
+        /** Si es `true`, el juguete no contesta nada: una red que se ha quedado muda sin cerrar la conexión. */
+        mudo: false
     };
     for (const definicion of cuentas) estado.cuentas.push(crearCuenta(definicion));
 
     /** Escribe una respuesta (sin CRLF, que lo pone aquí). */
     const responder = (sesion, texto) => {
-        if (sesion.cerrada) return;
+        if (sesion.cerrada || estado.mudo) return;
         try {
             sesion.socket.write(`${texto}${CRLF}`);
         } catch {
@@ -354,7 +361,7 @@ export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidade
     const mal = (sesion, etiqueta, texto, codigo = "BAD") => responder(sesion, `${etiqueta} ${codigo} ${texto}`);
     /** Escribe trozos mezclando texto y bytes: un literal no puede pasar por `toString`. */
     const escribirTrozos = (sesion, trozos) => {
-        if (sesion.cerrada) return;
+        if (sesion.cerrada || estado.mudo) return;
         const partes = trozos.map(trozo => (Buffer.isBuffer(trozo) ? trozo : Buffer.from(trozo, "utf8")));
         try {
             sesion.socket.write(Buffer.concat(partes));
@@ -1007,6 +1014,7 @@ export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidade
             cerrada: false
         };
         estado.sesiones.add(sesion);
+        estado.conexiones += 1;
         new LectorEntrada(socket, {
             alLinea: texto => procesarLinea(sesion, texto),
             alLiteral: (datos, linea) => procesarLiteral(sesion, datos, linea)
@@ -1058,6 +1066,37 @@ export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidade
                 responder(sesion, `* ${indice + 1} FETCH (UID ${mensaje.uid} FLAGS (${mensaje.flags.join(" ")}))`);
             }
             return true;
+        },
+        /** Quita un mensaje como lo haría otro cliente (`EXPUNGE`): avisa a los que están en IDLE. `false` si no está. */
+        borrar({ cuenta, carpeta, uid }) {
+            const destino = carpetaDe(estado.cuentas.find(c => c.usuario.toLowerCase() === String(cuenta ?? "").toLowerCase()), carpeta);
+            if (!destino) return false;
+            const indice = destino.mensajes.findIndex(mensaje => mensaje.uid === Number(uid));
+            if (indice < 0) return false;
+            destino.expurgados.push({ uid: destino.mensajes[indice].uid, modseq: (destino.modseq += 1) });
+            destino.mensajes.splice(indice, 1);
+            avisarExpunge(destino, Number(uid), indice + 1);
+            return true;
+        },
+        /** Corta de golpe todas las conexiones abiertas (el servidor sigue ahí): lo que hace una red que se cae. Devuelve cuántas. */
+        soltarSesiones() {
+            let cuantas = 0;
+            for (const sesion of [...estado.sesiones]) {
+                sesion.cerrada = true;
+                sesion.idle = false;
+                try {
+                    sesion.socket.destroy();
+                } catch {
+                    // ya estaba
+                }
+                estado.sesiones.delete(sesion);
+                cuantas += 1;
+            }
+            return cuantas;
+        },
+        /** Que el juguete deje de contestar (o vuelva a hacerlo) sin cerrar nada. */
+        silenciar(mudo = true) {
+            estado.mudo = Boolean(mudo);
         },
         async cerrar() {
             if (cerrado) return;
