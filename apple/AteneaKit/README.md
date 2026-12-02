@@ -78,7 +78,9 @@ try await sincronizador.bajar(coleccion: "mensajes") { cursor in
   1970 (los modelos de las apps esperan texto), así que la copia usa su propio codificador y decodificador, y el decodificador
   entiende además el número que escribían las copias de antes.
 - **Un cambio que el servidor rechaza siempre se aparta** tras `CopiaLocal.intentosMaximos` intentos, con el último error
-  apuntado: se puede mirar en `pendientesDescartados()` en vez de reintentarse en cada pasada para siempre.
+  apuntado: se puede mirar en `pendientesDescartados()` en vez de reintentarse en cada pasada para siempre. **Un corte de red o un
+  error que el contrato manda reintentar (5xx, 408, 429) no gasta intentos**: corta la pasada y apunta qué pasó, pero el cambio
+  sigue esperando lo que haga falta (antes, cinco pasadas sin red apartaban lo que se hizo sin conexión y no llegaba nunca).
 - **Los errores son del contrato**, no de cada app: `codigo`, `mensaje` y el estado HTTP, con dos atajos (`esDeSesion`,
   `esDePermiso`) para que la app sepa si mandar a emparejar o a pedir permisos.
 - **Las escrituras llevan `Idempotency-Key`**, no las lecturas (§5): en un `GET` solo ensucia y estorba a las cachés. Si quien
@@ -119,7 +121,7 @@ swift test                       # macOS (incluye los juguetes); las de la puert
 xcodebuild -scheme AteneaKit -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-81 pruebas (Swift Testing) en once grupos. Las de siempre van contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con
+83 pruebas (Swift Testing) en once grupos. Las de siempre van contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con
 sockets POSIX en `127.0.0.1`, en el propio repo (`Fuentes/AteneaKitJuguete/ServidorJuguete.swift`) y una puerta de mentira encima
 (`PuertaJuguete.swift`) que contesta como la puerta de verdad. No hace falta Node, ni internet, ni ninguna cuenta.
 

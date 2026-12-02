@@ -224,6 +224,43 @@ private final class CajaDeIds: @unchecked Sendable {
         #expect(visitados.ids == ["p1"])
         #expect(try await copia.cuantosPendientes() == 2)
     }
+
+    @Test("Muchas pasadas sin red no apartan el cambio: sigue esperando y sale cuando vuelve")
+    func sinRedNoSeGastanIntentos() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        try await copia.encolar(CambioPendiente(id: "p1", coleccion: "mensajes", accion: "mover", datos: Data("{}".utf8)))
+
+        // Sin conexión con la puerta, y luego la puerta viva pero la app caída (502) o con prisa (429): nada de eso es un rechazo.
+        let pasajeros: [any Error] = Array(repeating: ErrorTransporte.sinConexion("sin red"), count: CopiaLocal.intentosMaximos + 3)
+            + [ErrorAtenea(codigo: "app_caida", mensaje: "no contesta", estado: 502),
+               ErrorAtenea(codigo: "demasiadas", mensaje: "espera", estado: 429)]
+        for error in pasajeros {
+            try await sincronizador.subir { _ in throw error }
+        }
+        #expect(try await copia.cuantosPendientes() == 1)
+        #expect(try await copia.cuantosDescartados() == 0)
+        let esperando = try #require(try await copia.pendientes().first)
+        #expect(esperando.intentos == 0)
+        #expect(esperando.ultimoError?.contains("429") == true, "se apunta qué pasó, aunque no gaste intento")
+
+        let resumen = try await sincronizador.subir { _ in }
+        #expect(resumen.enviados == 1)
+        #expect(try await copia.cuantosPendientes() == 0)
+    }
+
+    @Test("Un rechazo del servidor sí gasta intentos, y una respuesta que no se entiende también")
+    func losRechazosSiCuentan() async throws {
+        let copia = try CopiaLocal(temporal: "sincro")
+        let sincronizador = Sincronizador(copia: copia)
+        try await copia.encolar(CambioPendiente(id: "p1", coleccion: "mensajes", accion: "mover", datos: Data("{}".utf8)))
+        try await sincronizador.subir { _ in throw ErrorTransporte.respuestaIlegible("no es JSON") }
+        for _ in 2 ... CopiaLocal.intentosMaximos {
+            try await sincronizador.subir { _ in throw ErrorAtenea(codigo: "no_esta", mensaje: "ese ID no existe", estado: 404) }
+        }
+        #expect(try await copia.cuantosPendientes() == 0)
+        #expect(try await copia.cuantosDescartados() == 1)
+    }
 }
 
 /// Cuenta cuántas veces se ha intentado.

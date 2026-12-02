@@ -87,7 +87,8 @@ public struct Sincronizador: Sendable {
     }
 
     /// Manda lo que se escribió sin conexión, en orden. Lo que el servidor rechaza se queda en la cola, con su intento apuntado; al
-    /// llegar a `CopiaLocal.intentosMaximos` se aparta y deja de reintentarse (se puede ver en `pendientesDescartados()`).
+    /// llegar a `CopiaLocal.intentosMaximos` se aparta y deja de reintentarse (se puede ver en `pendientesDescartados()`). Un corte de
+    /// red o un 5xx no gastan intentos: el cambio espera lo que haga falta.
     @discardableResult
     public func subir(
         enviar: @Sendable (CambioPendiente) async throws -> Void
@@ -100,13 +101,23 @@ public struct Sincronizador: Sendable {
                 resumen.enviados += 1
             } catch {
                 resumen.fallidos += 1
+                // Un fallo pasajero (sin red, un 5xx, un 429) corta la pasada, porque lo de detrás tampoco va a salir, y **no gasta
+                // intentos**: no dice nada del cambio. Solo un rechazo del servidor (o una respuesta que no se entiende) cuenta.
+                if Self.esPasajero(error) {
+                    try await copia.apuntarFalloPasajero(cambio.id, error: Self.textoDe(error))
+                    break
+                }
                 try await copia.apuntarIntentoFallido(cambio.id, error: Self.textoDe(error))
-                // Un fallo de red corta la pasada (lo de detrás tampoco va a salir); un rechazo del servidor no.
-                if error is ErrorTransporte { break }
-                if let error = error as? ErrorAtenea, error.convieneReintentar { break }
             }
         }
         return resumen
+    }
+
+    /// Si el fallo es de los que se arreglan solos esperando: sin conexión con la puerta, o un error que el contrato manda reintentar.
+    static func esPasajero(_ error: any Error) -> Bool {
+        if case .sinConexion = error as? ErrorTransporte { return true }
+        if let error = error as? ErrorAtenea { return error.convieneReintentar }
+        return false
     }
 
     /// Lo que se apunta del fallo, para poder mirarlo después.

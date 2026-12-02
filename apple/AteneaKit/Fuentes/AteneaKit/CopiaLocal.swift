@@ -470,6 +470,12 @@ public actor CopiaLocal {
         return 0
     }
 
+    /// Apunta lo que pasó **sin gastar un intento**: para los fallos pasajeros (sin conexión, un 503, un 429), que no dicen nada
+    /// del cambio. Si contaran, quien se queda sin red y abre la app (o pulsa «Mandar ahora») cinco veces perdería lo que hizo.
+    public func apuntarFalloPasajero(_ id: String, error: String) throws {
+        try base.ejecutar("UPDATE pendientes SET ultimo_error = ? WHERE id = ?", [.texto(error), .texto(id)])
+    }
+
     /// Quita un cambio de la cola, hecho o descartado.
     public func quitarPendiente(_ id: String) throws {
         try base.ejecutar("DELETE FROM pendientes WHERE id = ?", [.texto(id)])
