@@ -33,7 +33,8 @@
 //   ATENEA_GOOGLE_CLIENTE · ATENEA_GOOGLE_SECRETO · ATENEA_MICROSOFT_CLIENTE · ATENEA_MICROSOFT_SECRETO · ATENEA_MICROSOFT_INQUILINO
 //                             el cliente OAuth de la instalación (el secreto, una ruta a su archivo)
 //   ATENEA_CORREO_WEB         <repo>/web/dist                    lo construido de la web (la sirve este mismo servidor en
-//                                                               `/correo/`, contrato §3; sin ella, solo la API)
+//                                                               `/correo/`, contrato §3; sin ella, solo la API). Vacía a
+//                                                               propósito = esta instalación no sirve la web
 //   ATENEA_CORREO_SILENCIO    «1» = sin registro (pruebas)
 //
 // Sin dependencias. Ver `docs/API.md` y `docs/INSTALACION.md`.
@@ -92,8 +93,12 @@ export function configuracion(entorno = env) {
         soloLectura: si(entorno.ATENEA_CORREO_SOLO_LECTURA),
         // La retención de los envíos: unos segundos para poder deshacerlos (0 o vacío, sin retención).
         retencionMs: Math.max(0, Number(entorno.ATENEA_CORREO_RETENCION ?? 5)) * 1000,
-        // La web construida, junto al servidor en el repo (`web/dist`) y en la imagen (`/app/web/dist`).
-        web: (entorno.ATENEA_CORREO_WEB || "").trim() || join(dirname(fileURLToPath(import.meta.url)), "..", "web", "dist"),
+        // La web construida, junto al servidor en el repo (`web/dist`), en la imagen (`/app/web/dist`) y en el paquete de NixOS
+        // (donde el envoltorio la deja puesta). **Vacía** no es lo mismo que sin poner: el módulo de NixOS la pone vacía cuando
+        // `services.atenea-correo.web = null` para que esta instalación no sirva la web, solo la API.
+        web: entorno.ATENEA_CORREO_WEB === undefined
+            ? join(dirname(fileURLToPath(import.meta.url)), "..", "web", "dist")
+            : String(entorno.ATENEA_CORREO_WEB).trim(),
         cuotaGmail: { unidadesPorVentana: Number.isFinite(cuota) && cuota > 0 ? cuota : 1500 },
         ventanaDias: Number(entorno.ATENEA_CORREO_VENTANA_DIAS ?? 180),
         maxInicial: Number(entorno.ATENEA_CORREO_MAX_INICIAL ?? 3000),
