@@ -1,0 +1,152 @@
+# Especificación de XcodeGen para la app de Archivos de Atenea (iPhone) y su extensión de compartir.
+#
+# No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit (por defecto, el
+# repo `atenea` de al lado) y genera el proyecto. El proyecto generado no va en git: se rehace en cada compilación.
+
+name: AteneaArchivos
+
+options:
+  minimumXcodeGenVersion: "2.38"
+  bundleIdPrefix: org.atenea
+  createIntermediateGroups: true
+  developmentLanguage: es
+  deploymentTarget:
+    iOS: "26.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_EMIT_LOC_STRINGS: YES
+    DEAD_CODE_STRIPPING: YES
+    CLANG_ENABLE_MODULES: YES
+
+packages:
+  AteneaKit:
+    path: __ATENEAKIT__
+
+targets:
+  AteneaArchivos:
+    type: application
+    platform: iOS
+    sources:
+      - path: Fuentes/Comun
+      - path: Fuentes/iOS
+    dependencies:
+      - package: AteneaKit
+        product: AteneaKit
+      - target: Compartir
+        embed: true
+        codeSign: false
+    info:
+      path: Generado/Info-iOS.plist
+      properties:
+        CFBundleDisplayName: Archivos
+        CFBundleName: Archivos
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: La cámara se usa para leer el QR de emparejar y para hacer fotos que subes a tus archivos.
+        NSPhotoLibraryUsageDescription: Para subir a tus archivos las fotos y los vídeos que elijas.
+        ITSAppUsesNonExemptEncryption: false
+        # Abrir los documentos que se han bajado, y que Archivos del sistema vea la carpeta de la app (no la copia, que va aparte).
+        LSSupportsOpeningDocumentsInPlace: false
+        # Para las pruebas contra la puerta de verdad en 127.0.0.1 (HTTP solo dentro de este Mac).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.archivos
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Entitlements/AteneaArchivos.entitlements
+
+  # «Guardar en Archivos» desde la hoja de compartir de cualquier app: deja lo compartido en el buzón del grupo y la app lo sube.
+  Compartir:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Fuentes/Compartir
+      - path: Fuentes/Comun/Buzon
+    info:
+      path: Generado/Info-Compartir.plist
+      properties:
+        CFBundleDisplayName: Archivos
+        CFBundleName: Compartir
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: ControladorCompartir
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsMovieWithMaxCount: 20
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.archivos.compartir
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Entitlements/Compartir.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  # La app de verdad, tocada como la tocaría una persona, en el simulador. Va contra los servidores de verdad
+  # (`guion/pruebas-reales.sh`); sin ellos se salta.
+  AteneaArchivosUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Pruebas/UI
+    dependencies:
+      - target: AteneaArchivos
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.archivos.ui
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AteneaArchivos
+        SWIFT_STRICT_CONCURRENCY: complete
+
+  # Las pruebas van dentro de la app (`@testable import`): se prueba el binario que se entrega, y el servidor de juguete se monta
+  # sobre el `ServidorJuguete` de AteneaKit.
+  AteneaArchivosPruebas:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Pruebas/ComunPruebas
+      - path: Pruebas/Soporte
+    dependencies:
+      - target: AteneaArchivos
+      - package: AteneaKit
+        product: AteneaKit
+      - package: AteneaKit
+        product: AteneaKitJuguete
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.archivos.pruebas
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AteneaArchivos.app/AteneaArchivos"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  AteneaArchivos:
+    build:
+      targets:
+        AteneaArchivos: all
+        AteneaArchivosPruebas: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AteneaArchivosPruebas
+        - AteneaArchivosUITests

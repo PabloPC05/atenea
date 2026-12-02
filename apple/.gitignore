@@ -1,0 +1,9 @@
+build/
+DerivedData/
+AteneaArchivos.xcodeproj/
+proyecto-generado.yml
+Generado/
+.DS_Store
+*.xcuserdataset
+xcuserdata/
+build-firmado/
