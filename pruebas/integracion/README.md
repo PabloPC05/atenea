@@ -31,8 +31,9 @@ para pruebas; por defecto un envío exige TLS).
 
 Como las passkeys no se pueden registrar sobre una dirección IP (`docs/DOMINIO.md`), el navegador entra por
 `https://atenea.ejemplo.com:<puerto>` a través de un proxy de juguete que termina TLS y pasa a la puerta en HTTP
-plano, que es lo que hace el proxy de casa (§3). El certificado es un autofirmado de usar y tirar que va en
-`certificado-juguete.mjs`; no es secreto de nadie.
+plano, que es lo que hace el proxy de casa (§3). El certificado es un autofirmado de usar y tirar que **genera la propia prueba en cada ejecución**
+(`certificado-juguete.mjs`, con `node:crypto`, sin `openssl`): no hay ninguna clave privada en el repo.
+Su prueba, sola y sin piezas: `node --test pruebas/integracion/certificado-juguete.pruebas.mjs`.
 
 ## Una orden
 
@@ -127,7 +128,7 @@ punto y los commits probados. Lo que falla es **un hallazgo de la pieza**, no de
 | `--conservar=1` | No borra el árbol de trabajo al acabar. |
 | `--sin-construir=1` | No construye nada: da por hecho que las piezas ya están construidas. |
 | `--playwright=<carpeta>`, `--bibliotecas=<rutas>` | Dónde está Playwright y las bibliotecas de su Chromium. |
-| `--certificado=<ruta>` y `--clave=<ruta>` | Otro certificado para el proxy de juguete. |
+| `--certificado=<ruta>` y `--clave=<ruta>` | Otro certificado (y su clave) para el proxy de juguete, en vez del que se genera. |
 | `--json=<ruta>` | Deja el resumen y los resultados en un JSON. |
 | `--ayuda` | Esto. |
 

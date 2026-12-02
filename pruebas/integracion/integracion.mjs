@@ -30,7 +30,7 @@ import {
   pedir,
   pedirCrudo,
 } from './medio.mjs';
-import { CERTIFICADO, CLAVE } from './certificado-juguete.mjs';
+import { generarCertificado } from './certificado-juguete.mjs';
 import { ampliacion } from './ampliacion.mjs';
 import {
   ORIGEN,
@@ -242,7 +242,12 @@ async function preparar() {
   });
   const smtp = await correoJuguetes.levantarSmtp({ usuarios: { 'ana@ejemplo.com': 'contrasena-de-juguete' } });
   const apns = await levantarApnsJuguete();
-  proxy = await levantarProxyHttps({ puerto: PUERTOS.proxy, destino: PUERTOS.puerta, certificado: CERTIFICADO, clave: CLAVE });
+  // El certificado del proxy: el que se dé con `--certificado` y `--clave`, o uno de usar y tirar que se genera ahora.
+  const { certificado, clave } =
+    opciones.certificado && opciones.clave
+      ? { certificado: readFileSync(resolve(opciones.certificado)), clave: readFileSync(resolve(opciones.clave)) }
+      : generarCertificado();
+  proxy = await levantarProxyHttps({ puerto: PUERTOS.proxy, destino: PUERTOS.puerta, certificado, clave });
   juguetes = { imap, smtp, apns };
   log(`· juguetes: IMAP ${imap.puerto}, SMTP ${smtp.puerto}, APNs ${apns.puerto}, proxy HTTPS ${proxy.puerto}`);
 
