@@ -1,17 +1,31 @@
 // Escribir: redactar, responder, responder a todos y reenviar, eligiendo desde qué cuenta. Los borradores se guardan solos **con
 // su versión** (si el mismo borrador se editó en otro sitio, se avisa en vez de pisarlo), y al enviar se ve la retención del
 // servidor con su cuenta atrás y su «deshacer» (§5 y `docs/API.md`).
+//
+// Los adjuntos, una vez: se suben en el guardado en que cambian y los guardados siguientes no los vuelven a mandar (un adjunto de
+// 10 MiB en base64 son 13 MiB por cada pausa al escribir), con un tope en el cliente para no chocar con el del servidor de
+// sopetón (auditoría del PR #3, punto 4). Al enviar sí van, siempre: es lo que se manda.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { FalloApi, api, claveIdempotencia } from "../api/cliente";
 import type { ResultadoEnvio } from "../api/tipos";
 import { Enlace } from "../componentes/Enlace";
 import { alFallo, avisar, useAlmacen } from "../estado/almacen";
-import { segundosHasta } from "../modelo/fechas";
+import { segundosHasta, tamanoLegible } from "../modelo/fechas";
 import { comoDirecciones } from "../modelo/remitente";
 import { navegar } from "../modelo/rutas";
 
-type AdjuntoParaEnviar = { nombre: string; tipo: string; base64: string; tamano: number };
+/** El tope de un adjunto suelto: 10 MiB, que en base64 (el +33 %) caben de sobra en los 20 MB de cuerpo de la API (§5). */
+export const MAXIMO_ADJUNTO = 10 * 1024 * 1024;
+
+/** El tope del total de un mensaje: 12 MiB, que en base64 se quedan en 16 MiB, por debajo de los 20 MB de la API y de los 25 de la puerta. */
+export const MAXIMO_ADJUNTOS = 12 * 1024 * 1024;
+
+/**
+ * Un adjunto ya leído. `clave` es suya y de nadie más (nombre y número): con ella se sabe si los del servidor son los mismos sin
+ * comparar los base64, que son enormes.
+ */
+type AdjuntoParaEnviar = { nombre: string; tipo: string; base64: string; tamano: number; clave: string };
 
 /** Los campos del mensaje que se está escribiendo. */
 type Datos = {
@@ -34,7 +48,7 @@ const direccionesEscritas = (texto: string): string[] =>
         .filter(Boolean);
 
 /** Leer un archivo como base64 (para adjuntarlo). */
-function comoBase64(archivo: File): Promise<AdjuntoParaEnviar> {
+function comoBase64(archivo: File): Promise<Omit<AdjuntoParaEnviar, "clave">> {
     return new Promise((resolver, rechazar) => {
         const lector = new FileReader();
         lector.onerror = () => rechazar(new Error(`no pude leer ${archivo.name}`));
@@ -69,6 +83,12 @@ export function Redactar({
 
     const claveEnvio = useRef<string | null>(null);
     const loGuardado = useRef<string>("");
+    /**
+     * Los adjuntos que ya están en el borrador del servidor (su clave). Mientras sean los mismos, no viajan otra vez: son lo caro
+     * de mandar, y el guardado va 1,2 s después de cada pausa (auditoría del PR #3, punto 4).
+     */
+    const adjuntosEnviados = useRef<string>("");
+    const siguienteAdjunto = useRef(0);
     const adjuntosEntrada = useRef<HTMLInputElement | null>(null);
 
     // La cuenta de la que se manda: la primera (o la que toque, si se está editando un borrador o contestando).
@@ -141,7 +161,7 @@ export function Redactar({
         // eslint-disable-next-line
     }, [modo, id]);
 
-    /** Lo que se manda a `guardar_borrador`: sin lo que no hace falta. */
+    /** Los campos del mensaje, sin los adjuntos: los adjuntos van aparte porque no se mandan en cada guardado. */
     const carga = useMemo(
         () => ({
             cuenta: datos.de || cuentas[0]?.correo,
@@ -150,11 +170,19 @@ export function Redactar({
             cc: direccionesEscritas(datos.cc),
             cco: direccionesEscritas(datos.cco),
             asunto: datos.asunto,
-            texto: datos.texto,
-            adjuntos: datos.adjuntos.map((a) => ({ nombre: a.nombre, tipo: a.tipo, base64: a.base64 }))
+            texto: datos.texto
         }),
         [datos, cuentas]
     );
+
+    /** Los adjuntos como los quiere la API. */
+    const adjuntosParaLaApi = useMemo(
+        () => datos.adjuntos.map((a) => ({ nombre: a.nombre, tipo: a.tipo, base64: a.base64 })),
+        [datos.adjuntos]
+    );
+
+    /** Qué adjuntos hay, sin mirar sus bytes: con esto se sabe si son los mismos que ya tiene el servidor. */
+    const claveAdjuntos = datos.adjuntos.map((a) => a.clave).join(",");
 
     const hayAlgo = datos.asunto.trim().length > 0 || datos.texto.trim().length > 0 || datos.para.trim().length > 0;
 
@@ -163,7 +191,8 @@ export function Redactar({
         if (modo === "borrador" && cargando) return;
         if (cargando || conflicto || resultado || enviando) return;
         if (!hayAlgo) return;
-        const huella = JSON.stringify(carga);
+        // La huella lleva qué adjuntos hay: así se guarda también cuando lo único que cambia es adjuntar o quitar algo.
+        const huella = `${JSON.stringify(carga)}|${claveAdjuntos}`;
         if (huella === loGuardado.current) return;
         const plazo = setTimeout(() => {
             void (async () => {
@@ -172,11 +201,14 @@ export function Redactar({
                     const r = await api.guardarBorrador({
                         ...(borradorId ? { id: borradorId } : {}),
                         ...(borradorId && version !== undefined ? { version } : {}),
-                        ...carga
+                        ...carga,
+                        // Solo cuando cambian: un adjunto que ya está en el servidor no se vuelve a mandar en cada pausa.
+                        ...(claveAdjuntos !== adjuntosEnviados.current ? { adjuntos: adjuntosParaLaApi } : {})
                     });
                     setBorradorId(r.id);
                     setVersion(r.version);
                     loGuardado.current = huella;
+                    adjuntosEnviados.current = claveAdjuntos;
                     setGuardando("guardado");
                 } catch (e) {
                     if (e instanceof FalloApi && e.estado === 409) {
@@ -206,7 +238,7 @@ export function Redactar({
         }, 1200);
         return () => clearTimeout(plazo);
         // eslint-disable-next-line
-    }, [carga, hayAlgo, conflicto, resultado, enviando, cargando, borradorId, version]);
+    }, [carga, claveAdjuntos, adjuntosParaLaApi, hayAlgo, conflicto, resultado, enviando, cargando, borradorId, version]);
 
     // La cuenta atrás de la retención.
     useEffect(() => {
@@ -257,6 +289,8 @@ export function Redactar({
             const r = await api.enviar(
                 {
                     ...carga,
+                    // Al enviar van siempre: es el mensaje que sale.
+                    adjuntos: adjuntosParaLaApi,
                     ...(respuestaA.enRespuestaA ? { en_respuesta_a: respuestaA.enRespuestaA } : {}),
                     ...(respuestaA.referencias?.length ? { referencias: respuestaA.referencias } : {}),
                     ...(respuestaA.hilo ? { hilo: respuestaA.hilo } : {})
@@ -416,14 +450,36 @@ export function Redactar({
                         hidden
                         aria-label="Adjuntar archivos"
                         onChange={async (e) => {
-                            const archivos = Array.from(e.currentTarget.files ?? []);
+                            const elegidos = Array.from(e.currentTarget.files ?? []);
                             e.currentTarget.value = "";
+                            // El tope, antes de leer nada: un archivo enorme no se carga en memoria para decir que no.
+                            const caben = elegidos.filter((archivo) => archivo.size <= MAXIMO_ADJUNTO);
+                            const grande = elegidos.find((archivo) => archivo.size > MAXIMO_ADJUNTO);
+                            if (grande) {
+                                avisar(
+                                    `«${grande.name}» pesa ${tamanoLegible(grande.size)}: el tope de un adjunto es ${tamanoLegible(MAXIMO_ADJUNTO)}`,
+                                    { error: true }
+                                );
+                            }
+                            if (caben.length === 0) return;
+                            let leidos;
                             try {
-                                const nuevos = await Promise.all(archivos.map(comoBase64));
-                                setDatos((antes) => ({ ...antes, adjuntos: [...antes.adjuntos, ...nuevos] }));
+                                leidos = await Promise.all(caben.map(comoBase64));
                             } catch (fallo) {
                                 alFallo(fallo, "no pude adjuntar el archivo");
+                                return;
                             }
+                            const nuevos = leidos.map((adjunto) => ({ ...adjunto, clave: `${siguienteAdjunto.current++}-${adjunto.nombre}` }));
+                            // Y el del total del mensaje: en base64 crece un tercio, y el cuerpo de la petición tiene su tope.
+                            const total = [...datos.adjuntos, ...nuevos].reduce((suma, adjunto) => suma + adjunto.tamano, 0);
+                            if (total > MAXIMO_ADJUNTOS) {
+                                avisar(
+                                    `Los adjuntos pasan de ${tamanoLegible(MAXIMO_ADJUNTOS)} (${tamanoLegible(total)}): quita alguno o mándalo de otra forma`,
+                                    { error: true }
+                                );
+                                return;
+                            }
+                            setDatos((antes) => ({ ...antes, adjuntos: [...antes.adjuntos, ...nuevos] }));
                         }}
                     />
                     <button type="button" class="boton--secundario" disabled={!!resultado} onClick={() => adjuntosEntrada.current?.click()}>
@@ -434,6 +490,7 @@ export function Redactar({
                             {datos.adjuntos.map((adjunto, indice) => (
                                 <li key={`${adjunto.nombre}-${indice}`}>
                                     <span>{adjunto.nombre}</span>
+                                    <span class="tarjeta__meta">{tamanoLegible(adjunto.tamano)}</span>
                                     <button
                                         type="button"
                                         aria-label={`Quitar ${adjunto.nombre}`}
