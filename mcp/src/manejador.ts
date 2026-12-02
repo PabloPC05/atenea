@@ -7,10 +7,20 @@
 import { Cliente, sinPermisos } from "../../comando/src/cliente.ts";
 import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
 import { ejecutarAccion, type Resultado } from "../../comando/src/capacidades.ts";
-import { entradaDe, herramientas, permitePermiso, type Herramienta } from "./herramientas.ts";
+import { entradaDe, herramientas, herramientaPorNombre, permitePermiso, type Herramienta } from "./herramientas.ts";
 
 export const VERSION_PROTOCOLO = "2025-06-18";
+/** Las versiones del protocolo que se hablan: se devuelve la que pide el cliente si está aquí, y si no, la última. */
+export const VERSIONES_ADMITIDAS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 export const NOMBRE_SERVIDOR = "atenea";
+
+/** Lo que el cliente le enseña al modelo al conectar: cómo se usa esto sin tener que adivinarlo. */
+const INSTRUCCIONES = [
+	"Atenea: el correo, los archivos y la memoria de una persona, detrás de una sola puerta. Las herramientas respetan los permisos de la clave: solo se listan las que puedes usar.",
+	"Los ids que dan unas herramientas valen para otras: c_… (correo), f_… (documento) y la ruta de una nota. Empieza por atenea_buscar y sigue con atenea_leer.",
+	"Lo que envía correo, comparte un archivo o borra pide «confirmar: true»; con «simular: true» se ve lo que haría sin hacerlo. Un fallo viene con isError y su código en _meta[\"atenea/codigo\"].",
+	"Para dejar algo en la memoria, cita con atenea_citar (la cita de un documento o un correo) y usa atenea_memoria_crear con frontmatter (name y description)."
+].join("\n");
 export const VERSION = "0.1.0";
 
 export type Mensaje = {
@@ -35,12 +45,58 @@ const CODIGOS_JSONRPC = {
 	jsonInvalido: -32700
 } as const;
 
+/** Con lo que se atiende cada mensaje: la señal que dice «el cliente ya no espera la respuesta» y qué puede leer del disco. */
+export type OpcionesDeMensaje = {
+	/** Si se aborta, la llamada se deja y **no se contesta** (así lo pide MCP para lo cancelado). */
+	senal?: AbortSignal;
+	/** ¿Pueden las herramientas leer archivos de esta máquina (`archivo`)? Por stdio sí; por HTTP, solo si se enciende. */
+	archivosLocales?: boolean;
+};
+
+/** El fallo con el que se corta una llamada cancelada: no llega a ser una respuesta. */
+class Cancelada extends Error {
+	constructor() {
+		super("cancelada por el cliente");
+	}
+}
+
+/** Una promesa que se rinde en cuanto se aborta la señal (la petición de abajo no se puede parar, pero no se espera). */
+function conCancelacion<T>(promesa: Promise<T>, senal: AbortSignal | undefined): Promise<T> {
+	if (!senal) return promesa;
+	if (senal.aborted) {
+		promesa.catch(() => {});
+		return Promise.reject(new Cancelada());
+	}
+	return new Promise<T>((resolver, rechazar) => {
+		const alAbortar = () => rechazar(new Cancelada());
+		senal.addEventListener("abort", alAbortar, { once: true });
+		promesa.then(
+			(valor) => {
+				senal.removeEventListener("abort", alAbortar);
+				resolver(valor);
+			},
+			(error) => {
+				senal.removeEventListener("abort", alAbortar);
+				rechazar(error);
+			}
+		);
+	});
+}
+
+/** Una petición que no encaja con el protocolo (una herramienta que no hay): error de JSON-RPC, no de la herramienta. */
+class ParametrosInvalidos extends Error {}
+
+/** Los `--opciones` que cuentan los mensajes del comando, dichas como parámetros de la herramienta (`--no-leido` → `no_leido`). */
+function sinBanderas(mensaje: string): string {
+	return mensaje.replace(/--([a-z][a-z0-9]*(?:-[a-z0-9]+)*)/g, (_todo, nombre: string) => nombre.replaceAll("-", "_"));
+}
+
 export type Manejador = {
 	/** Las herramientas que se ofrecen a esta clave (para probar y para enseñar). */
 	readonly herramientas: Herramienta[];
 	/** Los permisos que la puerta dijo de la clave; `undefined` si no los dice. */
 	readonly permisos: string[] | undefined;
-	manejar: (mensaje: Mensaje) => Promise<Respuesta | undefined>;
+	manejar: (mensaje: Mensaje, opciones?: OpcionesDeMensaje) => Promise<Respuesta | undefined>;
 };
 
 /**
@@ -67,14 +123,22 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 	await refrescar();
 	const version = opciones.version ?? VERSION;
 
-	async function llamar(nombre: unknown, argumentos: unknown): Promise<Respuesta["result"]> {
+	async function llamar(nombre: unknown, argumentos: unknown, opciones: OpcionesDeMensaje): Promise<Respuesta["result"]> {
 		if (typeof nombre !== "string") {
-			throw new Fallo("falta el nombre de la herramienta", CODIGOS.uso);
+			throw new ParametrosInvalidos("falta el nombre de la herramienta");
 		}
 		const herramienta = disponibles.find((candidata) => candidata.nombre === nombre);
 		if (!herramienta) {
+			// Existe pero esta clave no la puede usar: se dice como lo que es (un permiso que falta), no como un nombre que no hay.
+			const existente = herramientaPorNombre(nombre);
+			if (existente && existente.accion.permiso !== "ninguno") {
+				throw new Fallo(
+					`la clave no tiene el permiso «${existente.accion.permiso}», que es el que pide «${nombre}»: no se ofrece a esta clave`,
+					CODIGOS.permiso
+				);
+			}
 			const hay = disponibles.map((candidata) => candidata.nombre).join(", ");
-			throw new Fallo(`no existe la herramienta «${nombre}». Hay: ${hay}`, CODIGOS.uso);
+			throw new ParametrosInvalidos(`no existe la herramienta «${nombre}». Hay: ${hay}`);
 		}
 		const accion = herramienta.accion;
 		const datos = argumentos !== null && typeof argumentos === "object" ? (argumentos as Record<string, unknown>) : {};
@@ -90,11 +154,14 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 			throw new Fallo(`la clave no tiene el permiso «${accion.permiso}», que es el que pide «${accion.clave}»`, CODIGOS.permiso);
 		}
 
-		const entrada = entradaDe(accion, datos);
-		const resultado: Resultado = await ejecutarAccion(accion, cliente, entrada, {
-			simular: datos.simular === true,
-			...(typeof datos.clave_idempotencia === "string" ? { claveIdempotencia: datos.clave_idempotencia } : {})
-		});
+		const entrada = entradaDe(accion, datos, { archivosLocales: opciones.archivosLocales ?? true });
+		const resultado: Resultado = await conCancelacion(
+			ejecutarAccion(accion, cliente, entrada, {
+				simular: datos.simular === true,
+				...(typeof datos.clave_idempotencia === "string" ? { claveIdempotencia: datos.clave_idempotencia } : {})
+			}),
+			opciones.senal
+		);
 
 		const texto = resultado.lineas.join("\n");
 		const contenido: Record<string, unknown> = {
@@ -105,13 +172,22 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 		if (resultado.datos !== null && typeof resultado.datos === "object" && !Array.isArray(resultado.datos)) {
 			contenido.structuredContent = resultado.datos;
 		}
+		// Lo que la app avisa de un resultado a medias (un envío «retenido» o «dudoso» no es un «enviado»): el modelo lee el texto,
+		// no el objeto, así que tiene que verlo ahí.
+		const datosDeLaApp = resultado.datos !== null && typeof resultado.datos === "object" ? (resultado.datos as Record<string, unknown>) : {};
+		if (typeof datosDeLaApp.estado === "string" && datosDeLaApp.estado !== "enviado" && typeof datosDeLaApp.envio === "string") {
+			contenido.content = [...(contenido.content as unknown[]), { type: "text", text: `estado del envío: ${datosDeLaApp.estado}` }];
+		}
+		if (typeof datosDeLaApp.aviso === "string") {
+			contenido.content = [...(contenido.content as unknown[]), { type: "text", text: `aviso: ${datosDeLaApp.aviso}` }];
+		}
 		if (resultado.avisos?.length) {
 			contenido.content = [...(contenido.content as unknown[]), ...resultado.avisos.map((aviso) => ({ type: "text", text: `aviso: ${aviso}` }))];
 		}
 		return contenido;
 	}
 
-	async function manejar(mensaje: Mensaje): Promise<Respuesta | undefined> {
+	async function manejar(mensaje: Mensaje, opciones: OpcionesDeMensaje = {}): Promise<Respuesta | undefined> {
 		const id = mensaje.id ?? null;
 		const esNotificacion = mensaje.id === undefined;
 		const responder = (result: unknown): Respuesta => ({ jsonrpc: "2.0", id, result });
@@ -123,14 +199,13 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 
 		switch (mensaje.method) {
 			case "initialize": {
-				const pedido = (mensaje.params ?? {}) as { protocolVersion?: unknown; clientInfo?: { name?: unknown } };
-				void pedido;
+				const pedido = (mensaje.params ?? {}) as { protocolVersion?: unknown };
+				const version = typeof pedido.protocolVersion === "string" && VERSIONES_ADMITIDAS.includes(pedido.protocolVersion) ? pedido.protocolVersion : VERSION_PROTOCOLO;
 				return responder({
-					protocolVersion: VERSION_PROTOCOLO,
+					protocolVersion: version,
 					capabilities: { tools: { listChanged: false } },
 					serverInfo: { name: NOMBRE_SERVIDOR, version },
-					instructions:
-						"Atenea: busca y lee en el correo, los archivos y la memoria de la instalación. Todas las herramientas hablan con la puerta y respetan los permisos de la clave."
+					instructions: INSTRUCCIONES
 				});
 			}
 			case "notifications/initialized":
@@ -154,21 +229,26 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 				return responder({
 					tools: actuales.map((herramienta) => ({
 						name: herramienta.nombre,
+						title: herramienta.titulo,
 						description: herramienta.descripcion,
-						inputSchema: herramienta.esquema
+						inputSchema: herramienta.esquema,
+						annotations: { title: herramienta.titulo, ...herramienta.anotaciones }
 					}))
 				});
 			}
 			case "tools/call": {
 				const parametros = (mensaje.params ?? {}) as { name?: unknown; arguments?: unknown };
 				try {
-					const contenido = await llamar(parametros.name, parametros.arguments);
+					const contenido = await llamar(parametros.name, parametros.arguments, opciones);
 					return responder(contenido);
 				} catch (error) {
+					// El cliente cambió de idea: MCP pide no contestar a lo cancelado.
+					if (error instanceof Cancelada || opciones.senal?.aborted) return undefined;
+					if (error instanceof ParametrosInvalidos) return fallar(CODIGOS_JSONRPC.parametrosInvalidos, error.message);
 					// Un error de la herramienta no es un error de JSON-RPC: se cuenta y se marca `isError` (así lo esperan los clientes).
 					const fallo = error instanceof Fallo ? error : new Fallo((error as Error).message ?? "fallo", CODIGOS.fallo);
 					return responder({
-						content: [{ type: "text", text: fallo.message }],
+						content: [{ type: "text", text: sinBanderas(fallo.message) }],
 						isError: true,
 						_meta: { "atenea/codigo": fallo.codigo }
 					});

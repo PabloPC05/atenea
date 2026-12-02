@@ -19,6 +19,8 @@ export type OpcionesHttp = {
 	token?: string;
 	/** Tamaño máximo de una petición (MCP no lleva binarios; 1 MiB sobra). */
 	maximo?: number;
+	/** ¿Pueden las herramientas leer archivos de esta máquina? Por HTTP, apagado salvo que se pida: el cliente puede no ser de aquí. */
+	archivosLocales?: boolean;
 };
 
 export type ServidorHttp = {
@@ -36,14 +38,19 @@ function leerCuerpo(peticion: IncomingMessage, maximo: number): Promise<string> 
 		let tamano = 0;
 		peticion.on("data", (trozo: Buffer) => {
 			tamano += trozo.byteLength;
-			if (tamano > maximo) {
+			if (tamano > 8 * maximo) {
+				// Quien manda esto no tiene remedio: se le corta. Hasta aquí se le deja acabar de enviar, para poder contestarle 413
+				// (cerrar a media subida le da al cliente un «conexión reiniciada» en vez de un motivo).
 				rechazar(Object.assign(new Error("demasiado grande"), { codigo: "DEMASIADO_GRANDE" }));
 				peticion.destroy();
 				return;
 			}
-			trozos.push(trozo);
+			if (tamano <= maximo) trozos.push(trozo);
 		});
-		peticion.on("end", () => resolver(Buffer.concat(trozos).toString("utf8")));
+		peticion.on("end", () => {
+			if (tamano > maximo) rechazar(Object.assign(new Error("demasiado grande"), { codigo: "DEMASIADO_GRANDE" }));
+			else resolver(Buffer.concat(trozos).toString("utf8"));
+		});
 		peticion.on("error", rechazar);
 	});
 }
@@ -145,10 +152,17 @@ export function levantarHttp(manejador: Manejador, opciones: OpcionesHttp = {}):
 		const cabeceras: Record<string, string> = typeof sesion === "string" && sesion !== "" ? { "Mcp-Session-Id": sesion } : {};
 
 		// Un rechazo sin recoger termina el proceso entero (y con él a los demás clientes): se contesta 500 y se sigue.
+		// Si el cliente corta la conexión (es lo que hace el del SDK al cancelar), la llamada se deja y no se contesta.
+		const controlador = new AbortController();
+		respuesta.on("close", () => {
+			if (!respuesta.writableEnded) controlador.abort();
+		});
 		let contestacion: Respuesta | undefined;
 		try {
-			contestacion = await manejador.manejar(mensaje);
+			contestacion = await manejador.manejar(mensaje, { senal: controlador.signal, archivosLocales: opciones.archivosLocales ?? false });
+			if (controlador.signal.aborted) return;
 		} catch (error) {
+			if (controlador.signal.aborted) return;
 			responderJson(respuesta, 500, respuestaInterna((error as Error).message ?? "fallo del servidor", mensaje.id ?? null), cabeceras);
 			return;
 		}

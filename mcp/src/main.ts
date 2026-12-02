@@ -25,7 +25,8 @@ export async function arrancar(argv: string[] = process.argv.slice(2)): Promise<
 	const manejador = await crearManejador(cliente);
 
 	if (transporte === "stdio") {
-		await servirStdio(manejador);
+		// Por stdio el cliente es un proceso de esta máquina que lanzó el propio dueño: puede leer sus archivos.
+		await servirStdio(manejador, { archivosLocales: process.env.ATENEA_MCP_ARCHIVOS_LOCALES !== "0" });
 		return;
 	}
 
@@ -36,6 +37,7 @@ export async function arrancar(argv: string[] = process.argv.slice(2)): Promise<
 	const servidor = await levantarHttp(manejador, {
 		host: process.env.ATENEA_MCP_HOST ?? "127.0.0.1",
 		puerto,
+		archivosLocales: process.env.ATENEA_MCP_ARCHIVOS_LOCALES === "1",
 		...(process.env.ATENEA_MCP_TOKEN ? { token: process.env.ATENEA_MCP_TOKEN } : {})
 	});
 	const comoSeEntra = servidor.tokenGenerado
