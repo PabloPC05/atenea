@@ -79,6 +79,16 @@ export type Opciones = {
 	tamanoMaximo?: number;
 	/** Rutas que contestan un JSON enorme, con un campo de N bytes (para probar el tope de respuesta del comando). */
 	inflado?: Record<string, number>;
+	/** No guarda lo que se sube por trozos (solo su tamaño y su sha256): para subir cientos de MiB sin llenar la memoria de la prueba. */
+	sinGuardar?: boolean;
+	/**
+	 * Fallos inyectados en las subidas por trozos, para probar que se aguanta un corte. `trozo` es el número (de 1) de la
+	 * petición `PUT …/trozos` que falla, `como` qué le pasa: `cortar` guarda el trozo y corta la conexión sin contestar (se
+	 * pierde la respuesta), `503` contesta 503 sin guardarlo, `cortar-sin-guardar` corta sin guardarlo. Con `veces` se repite.
+	 */
+	fallaTrozo?: { trozo: number; como: "cortar" | "cortar-sin-guardar" | "503"; veces?: number };
+	/** Corta la conexión de `GET /archivos/descargar` tras tantos bytes (una descarga que se corta a medias). */
+	cortarDescarga?: number;
 	/** `/dispositivos/quien` sin `sujeto`, como una puerta anterior a la v0.6 (el comando lo compone con `tipo` e `id`). */
 	sinSujeto?: boolean;
 };
@@ -90,10 +100,48 @@ export type PuertaDeJuguete = {
 	agentes: Agente[];
 	/** Los bytes de lo subido (`POST /subir` o por trozos), por el `f_…` que se le dio. */
 	subidos: Map<string, Buffer>;
+	/** Lo subido por trozos con `sinGuardar`: su tamaño y su sha256. */
+	huellas: Map<string, { tamano: number; sha256: string }>;
+	/** Las opciones con las que se levantó, que se pueden cambiar en caliente (por ejemplo, dejar de inyectar un fallo). */
+	ajustes: Opciones;
+	/** Se olvida de todas las subidas a medias, como una app que las ha caducado. */
+	olvidarSubidas: () => void;
+	/** Las subidas por trozos que siguen abiertas (a medias): lo que no se ha cerrado ni cancelado. */
+	subidasAbiertas: () => string[];
 	cerrar: () => Promise<void>;
 };
 
 const DIA = "2026-11-26T09:30:00Z";
+
+/**
+ * Bytes de juguete **reproducibles** de cualquier tamaño: un bloque de 1 MiB que se repite, numerado. Sirven para bajar cientos de MiB
+ * sin tenerlos en memoria (la puerta de juguete los saca según toca) y para saber su sha256 sin guardarlos.
+ */
+const BLOQUE = (() => {
+	const bloque = Buffer.alloc(1024 * 1024);
+	let h = createHash("sha256").update("atenea-juguete").digest();
+	for (let i = 0; i < bloque.length; i += 32) {
+		bloque.set(h, i);
+		h = createHash("sha256").update(h).digest();
+	}
+	return bloque;
+})();
+
+/** Cada bloque lleva su número al principio: un trozo cambiado de sitio, o repetido, no pasa por bueno. */
+export function* bytesDeJuguete(tamano: number): Generator<Buffer> {
+	let numero = 0;
+	for (let resto = tamano; resto > 0; resto -= BLOQUE.byteLength) {
+		const bloque = Buffer.from(BLOQUE);
+		bloque.writeBigUInt64BE(BigInt(numero++), 0);
+		yield resto >= BLOQUE.byteLength ? bloque : bloque.subarray(0, resto);
+	}
+}
+
+export function huellaDeJuguete(tamano: number): string {
+	const hash = createHash("sha256");
+	for (const trozo of bytesDeJuguete(tamano)) hash.update(trozo);
+	return hash.digest("hex");
+}
 
 export function agentesDeJuguete(): Agente[] {
 	return [
@@ -104,7 +152,7 @@ export function agentesDeJuguete(): Agente[] {
 	];
 }
 
-function datosDeJuguete(): Datos {
+export function datosDeJuguete(): Datos {
 	return {
 		correo: [
 			{
@@ -286,8 +334,14 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 	const idempotencias = new Map<string, { estado: number; cuerpo: unknown }>();
 	let contador = 0;
 	const subidos = new Map<string, Buffer>();
+	const huellas = new Map<string, { tamano: number; sha256: string }>();
+	let trozosVistos = 0;
+	let fallosHechos = 0;
 	/** Las subidas por trozos a medias: lo recibido hasta ahora. */
-	const subidas = new Map<string, { carpeta: string; nombre: string; bytes: number; recibido: Buffer[]; recibidos: number }>();
+	const subidas = new Map<
+		string,
+		{ carpeta: string; nombre: string; bytes: number; recibido: Buffer[]; recibidos: number; hash: ReturnType<typeof createHash>; ultimo: Buffer }
+	>();
 
 	function responderJson(respuesta: ServerResponse, estado: number, cuerpo: unknown): void {
 		const texto = JSON.stringify(cuerpo);
@@ -339,6 +393,18 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		});
 	}
 
+	/** Una página de resultados con su cursor opaco (una cadena, §5): `<prefijo>:<posición>`. `undefined` si el cursor no vale. */
+	function paginar<T>(todos: T[], despues: string | undefined, limite: number, prefijo: string): { pagina: T[]; siguiente?: string } | undefined {
+		let desde = 0;
+		if (despues !== undefined && despues !== "") {
+			const abierto = new RegExp(`^${prefijo}:(\\d+)$`).exec(despues);
+			if (!abierto) return undefined;
+			desde = Number(abierto[1]);
+		}
+		const pagina = todos.slice(desde, desde + limite);
+		return { pagina, ...(desde + limite < todos.length ? { siguiente: `${prefijo}:${desde + limite}` } : {}) };
+	}
+
 	/** Busca en una parte lo que coincide, con la forma del contrato (§7). */
 	function buscarEn(parte: string, consulta: string, limite: number) {
 		const filas: ReturnType<typeof filaDeBusqueda>[] = [];
@@ -385,7 +451,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				);
 			}
 		}
-		return { total: filas.length, resultados: filas.slice(0, limite) };
+		return { total: filas.length, resultados: filas };
 	}
 
 	/** Las notas que citan un `f_…` o un `c_…` (lo que devuelve la memoria en `/usos/<id>`). */
@@ -542,9 +608,15 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				.filter((parte) => !caidas.includes(parte))
 				.map((parte) => buscarEn(parte, consulta.q ?? "", limite));
 			const resultados = porParte.flatMap((trozo) => trozo.resultados);
+			const dada = paginar(resultados, consulta.despues, limite, "j");
+			if (!dada) {
+				responderError(respuesta, 400, "cursor_invalido", "Ese cursor no es de esta búsqueda.");
+				return;
+			}
 			responderJson(respuesta, 200, {
 				total: porParte.reduce((suma, trozo) => suma + trozo.total, 0),
-				resultados: resultados.slice(0, limite),
+				resultados: dada.pagina,
+				...(dada.siguiente ? { siguiente: dada.siguiente } : {}),
 				...(caidas.length ? { caidas } : {})
 			});
 			return;
@@ -554,7 +626,12 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		if (app === "correo") {
 			if (resto === "/buscar" && metodo === "GET") {
 				const encontrado = buscarEn("correo", consulta.q ?? "", limite);
-				contestar(200, { total: encontrado.total, resultados: encontrado.resultados, siguiente: null });
+				const dada = paginar(encontrado.resultados, consulta.despues, limite, "p");
+				if (!dada) {
+					responderError(respuesta, 400, "cursor_invalido", "Ese cursor no es de esta búsqueda.");
+					return;
+				}
+				contestar(200, { total: encontrado.total, resultados: dada.pagina, siguiente: dada.siguiente ?? null });
 				return;
 			}
 			if (resto === "/correos" && metodo === "GET") {
@@ -678,7 +755,12 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		if (app === "archivos") {
 			if (resto === "/buscar" && metodo === "GET") {
 				const encontrado = buscarEn("archivos", consulta.q ?? "", limite);
-				contestar(200, { total: encontrado.total, resultados: encontrado.resultados, siguiente: null });
+				const dada = paginar(encontrado.resultados, consulta.despues, limite, "p");
+				if (!dada) {
+					responderError(respuesta, 400, "cursor_invalido", "Ese cursor no es de esta búsqueda.");
+					return;
+				}
+				contestar(200, { total: encontrado.total, resultados: dada.pagina, siguiente: dada.siguiente ?? null });
 				return;
 			}
 			if (resto === "/archivos" && metodo === "GET") {
@@ -760,6 +842,54 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				contestar(200, documento(datos, doc));
 				return;
 			}
+			if (resto === "/descargar" && metodo === "GET") {
+				const id = consulta.id ?? "";
+				const doc = datos.archivos.find((candidato) => candidato.id === id);
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${id}.`);
+					return;
+				}
+				// Los bytes subidos, el texto del documento o, si es de los grandes de juguete, bytes reproducibles sacados según toca.
+				const guardado = subidos.get(id) ?? (doc.texto !== undefined ? Buffer.from(doc.texto, "utf8") : undefined);
+				const tamano = guardado ? guardado.byteLength : doc.tamano;
+				respuesta.writeHead(200, {
+					"Content-Type": "application/octet-stream",
+					"Content-Length": String(tamano),
+					"Content-Disposition": `attachment; filename="${doc.nombre.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(doc.nombre)}`
+				});
+				if (guardado) {
+					respuesta.end(guardado);
+					return;
+				}
+				const generador = bytesDeJuguete(tamano);
+				const siguiente = (): void => {
+					for (;;) {
+						const trozo = generador.next();
+						if (trozo.done) {
+							respuesta.end();
+							return;
+						}
+						if (!respuesta.write(trozo.value)) {
+							respuesta.once("drain", siguiente);
+							return;
+						}
+					}
+				};
+				if (opciones.cortarDescarga !== undefined) {
+					// Corta la conexión tras N bytes, para ver que una bajada cortada no deja restos.
+					const limiteDeBytes = opciones.cortarDescarga;
+					let enviados = 0;
+					const original = respuesta.write.bind(respuesta);
+					respuesta.write = ((trozo: Buffer) => {
+						enviados += trozo.byteLength;
+						const ok = original(trozo);
+						if (enviados >= limiteDeBytes) peticion.socket.destroy();
+						return ok;
+					}) as typeof respuesta.write;
+				}
+				siguiente();
+				return;
+			}
 			if (resto === "/subir" && metodo === "POST") {
 				const carpeta = consulta.carpeta ?? "";
 				const nombre = consulta.nombre ?? "archivo";
@@ -779,9 +909,11 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 			if (resto === "/subidas" && metodo === "POST") {
 				const carpeta = texto("carpeta") ?? "";
 				const nombre = texto("nombre") ?? "";
-				const bytes = cuerpo && typeof (cuerpo as Record<string, unknown>).bytes === "number" ? ((cuerpo as Record<string, unknown>).bytes as number) : -1;
-				if (!nombre || bytes < 0) {
-					responderError(respuesta, 422, "peticion_invalida", "Hacen falta carpeta, nombre y bytes.");
+				// `bytes` es opcional, como en Archivos: sin él (la entrada estándar no sabe cuánto va a haber) no se comprueba el total.
+				const dicho = cuerpo ? (cuerpo as Record<string, unknown>).bytes : undefined;
+				const bytes = typeof dicho === "number" ? dicho : Number.POSITIVE_INFINITY;
+				if (!nombre || bytes < 0 || (dicho !== undefined && typeof dicho !== "number")) {
+					responderError(respuesta, 422, "peticion_invalida", "Hacen falta carpeta y nombre (y bytes, si se sabe).");
 					return;
 				}
 				if (carpeta && !datos.carpetas.includes(carpeta)) {
@@ -790,7 +922,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				}
 				contador += 1;
 				const id = `s_sub${String(contador).padStart(5, "0")}`;
-				subidas.set(id, { carpeta, nombre, bytes, recibido: [], recibidos: 0 });
+				subidas.set(id, { carpeta, nombre, bytes, recibido: [], recibidos: 0, hash: createHash("sha256"), ultimo: Buffer.alloc(0) });
 				contestar(201, { id, carpeta, nombre, bytes, recibidos: 0, caduca: "2026-12-03T00:00:00Z" });
 				return;
 			}
@@ -803,35 +935,65 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 					return;
 				}
 				if (porTrozos[2] === "/trozos" && metodo === "PUT") {
+					trozosVistos += 1;
+					const falla = opciones.fallaTrozo;
+					const toca = falla !== undefined && trozosVistos >= falla.trozo && fallosHechos < (falla.veces ?? 1);
+					if (toca && falla.como === "503") {
+						fallosHechos += 1;
+						responderError(respuesta, 503, "no_disponible", "inyectado: no disponible");
+						return;
+					}
+					if (toca && falla.como === "cortar-sin-guardar") {
+						fallosHechos += 1;
+						peticion.socket.destroy();
+						return;
+					}
 					const desde = Number(consulta.desde);
 					if (!Number.isInteger(desde) || desde < 0 || desde > subida.recibidos) {
-						responderError(respuesta, 409, "conflicto", `El trozo tiene que empezar donde va la subida (${subida.recibidos}).`);
+						responderError(respuesta, 409, "conflicto", `Esta subida va por ${subida.recibidos} bytes: el trozo tiene que empezar ahí («desde=${subida.recibidos}»).`);
 						return;
 					}
+					// Como Archivos: se puede reenviar un trozo que ya estaba si los bytes coinciden (aquí, el último recibido).
+					let nuevo = crudo;
 					if (desde < subida.recibidos) {
-						responderError(respuesta, 409, "conflicto", "Ese trozo ya estaba.");
-						return;
+						const solapado = Math.min(subida.recibidos - desde, crudo.byteLength);
+						const inicioUltimo = subida.recibidos - subida.ultimo.byteLength;
+						if (desde < inicioUltimo || !subida.ultimo.subarray(desde - inicioUltimo, desde - inicioUltimo + solapado).equals(crudo.subarray(0, solapado))) {
+							responderError(respuesta, 409, "conflicto", `Esos primeros ${solapado} bytes ya estaban recibidos y no son los mismos: no se puede seguir así.`);
+							return;
+						}
+						nuevo = crudo.subarray(solapado);
 					}
-					if (subida.recibidos + crudo.byteLength > subida.bytes) {
+					if (subida.recibidos + nuevo.byteLength > subida.bytes) {
 						responderError(respuesta, 409, "conflicto", "El trozo pasa de los bytes anunciados.");
 						return;
 					}
-					subida.recibido.push(crudo);
-					subida.recibidos += crudo.byteLength;
-					contestar(200, { id: idSubida, bytes: subida.bytes, recibidos: subida.recibidos });
+					if (nuevo.byteLength > 0) {
+						if (!opciones.sinGuardar) subida.recibido.push(nuevo);
+						subida.hash.update(nuevo);
+						subida.ultimo = Buffer.from(nuevo);
+						subida.recibidos += nuevo.byteLength;
+					}
+					if (toca && falla.como === "cortar") {
+						fallosHechos += 1;
+						peticion.socket.destroy();
+						return;
+					}
+					contestar(200, { id: idSubida, bytes: Number.isFinite(subida.bytes) ? subida.bytes : null, recibidos: subida.recibidos });
 					return;
 				}
 				if (porTrozos[2] === "/cerrar" && metodo === "POST") {
-					if (subida.recibidos !== subida.bytes) {
+					if (Number.isFinite(subida.bytes) && subida.recibidos !== subida.bytes) {
 						responderError(respuesta, 409, "conflicto", `Faltan bytes: van ${subida.recibidos} de ${subida.bytes}.`);
 						return;
 					}
 					contador += 1;
 					const id = `f_sub${String(contador).padStart(5, "0")}`;
-					subidos.set(id, Buffer.concat(subida.recibido));
-					datos.archivos.push({ id, carpeta: subida.carpeta, nombre: subida.nombre, fecha: DIA, tamano: subida.bytes });
+					if (opciones.sinGuardar) huellas.set(id, { tamano: subida.recibidos, sha256: subida.hash.digest("hex") });
+					else subidos.set(id, Buffer.concat(subida.recibido));
+					datos.archivos.push({ id, carpeta: subida.carpeta, nombre: subida.nombre, fecha: DIA, tamano: subida.recibidos });
 					subidas.delete(idSubida);
-					contestar(201, { id, ruta: [subida.carpeta, subida.nombre].filter(Boolean).join("/"), tamano: subida.bytes });
+					contestar(201, { id, ruta: [subida.carpeta, subida.nombre].filter(Boolean).join("/"), tamano: subida.recibidos });
 					return;
 				}
 				if (!porTrozos[2] && metodo === "DELETE") {
@@ -906,7 +1068,12 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		if (app === "memoria") {
 			if (resto === "/buscar" && metodo === "GET") {
 				const encontrado = buscarEn("memoria", consulta.q ?? "", limite);
-				contestar(200, { total: encontrado.total, resultados: encontrado.resultados, siguiente: null });
+				const dada = paginar(encontrado.resultados, consulta.despues, limite, "p");
+				if (!dada) {
+					responderError(respuesta, 400, "cursor_invalido", "Ese cursor no es de esta búsqueda.");
+					return;
+				}
+				contestar(200, { total: encontrado.total, resultados: dada.pagina, siguiente: dada.siguiente ?? null });
 				return;
 			}
 			if (resto === "/notas" && metodo === "GET") {
@@ -1081,6 +1248,10 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				datos,
 				agentes,
 				subidos,
+				huellas,
+				ajustes: opciones,
+				olvidarSubidas: () => subidas.clear(),
+				subidasAbiertas: () => [...subidas.keys()],
 				cerrar: () =>
 					new Promise((cerrado) => {
 						servidor.close(() => cerrado());

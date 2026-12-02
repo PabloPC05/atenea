@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { carpetaTemporal, correr, correrConEntradaAbierta, guardarClave, type Corrida } from "./auxiliar.ts";
+import { carpetaTemporal, correr, guardarClave, type Corrida } from "./auxiliar.ts";
 import { levantarPuerta, type PuertaDeJuguete } from "./puerta-juguete.ts";
 
 let puerta: PuertaDeJuguete;
@@ -556,47 +556,6 @@ describe("seguridad: subir por la entrada estándar", () => {
 		const subida = puerta.peticiones.find((peticion) => peticion.ruta === "/api/v1/archivos/subir");
 		assert.equal(subida?.cuerpoCrudo?.toString("hex"), binario.toString("hex"), "tiene que llegar byte a byte");
 		assert.ok(puerta.datos.archivos.some((documento) => documento.nombre === "firma.png"));
-	});
-});
-
-describe("seguridad: el tope de la subida, sin leer lo que no cabe", () => {
-	it("40 MiB por la entrada estándar se cortan sin esperar a que se cierre la entrada", async () => {
-		const corrida = await correrConEntradaAbierta(["archivos", "subir", "-", "--a", "Notas", "--nombre", "grande.bin"], {
-			ATENEA_URL: puerta.url,
-			ATENEA_CLAVE: CLAVE_GESTIONAR,
-			HOME: temporal.raiz,
-			XDG_CONFIG_HOME: temporal.config
-		});
-		assert.equal(corrida.colgado, false, "se queda leyendo hasta el final en vez de cortar al pasar del tope");
-		assert.equal(corrida.codigo, 2);
-		assert.match(corrida.error, /pasa de 32 MiB/);
-		assert.deepEqual(escrituras(), [], "no puede haber mandado nada");
-	});
-
-	it("un archivo de 40 MiB se rechaza por su tamaño, antes de leerlo", async () => {
-		const { truncate, chmod, writeFile } = await import("node:fs/promises");
-		const ruta = `${temporal.raiz}/grande.bin`;
-		await writeFile(ruta, "");
-		await truncate(ruta, 40 * 1024 * 1024);
-		// Sin permiso de lectura: si lo intentara leer, el error sería otro (EACCES) y no el del tope.
-		await chmod(ruta, 0o000);
-
-		const cerrado = await atenea(["archivos", "subir", ruta, "--a", "Notas"]);
-		assert.equal(cerrado.codigo, 2, `tiene que ser error de uso, no un fallo de lectura: ${cerrado.error}`);
-		assert.match(cerrado.error, /pasa de 32 MiB/);
-		assert.deepEqual(escrituras(), [], "no puede haber mandado nada");
-	});
-
-	it("un archivo de 40 MiB que sí se puede leer tampoco se manda", async () => {
-		const { truncate, writeFile } = await import("node:fs/promises");
-		const ruta = `${temporal.raiz}/legible.bin`;
-		await writeFile(ruta, "");
-		await truncate(ruta, 40 * 1024 * 1024);
-
-		const corrida = await atenea(["archivos", "subir", ruta, "--a", "Notas"]);
-		assert.equal(corrida.codigo, 2);
-		assert.match(corrida.error, /legible\.bin pasa de 32 MiB/);
-		assert.deepEqual(escrituras(), []);
 	});
 });
 

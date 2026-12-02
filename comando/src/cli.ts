@@ -82,9 +82,10 @@ const AYUDA = `atenea: el comando de Atenea para agentes y personas (versión ${
 
   Habla solo con la puerta, por HTTPS, con la clave de tu agente (contrato §4.3).
 
-  atenea buscar <texto…> [--en ${PARTES.join(",")}] [--limite N] [--json]
+  atenea buscar <texto…> [--en ${PARTES.join(",")}] [--limite N] [--despues <cursor>] [--json]
       Busca en toda la suite a la vez (una petición a /api/v1/buscar) o en las partes que digas (una a cada
       /api/v1/<parte>/buscar, en paralelo; si una parte falla, el aviso va a stderr y siguen las demás).
+      Si hay más páginas, el cursor sale por stderr («hay más: repite con --despues …») y en «siguiente» con --json.
   atenea leer <f_… | c_… | nota>
       Lee un documento, un correo o una nota. La primera línea es la ficha; debajo, el texto.
   atenea usos <f_… | c_…>
