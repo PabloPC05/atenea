@@ -5,11 +5,13 @@
 #
 #   ./generar-secretos.sh
 #
-# Lo que crea:
-#   clave-compartida   la clave con la que la puerta firma lo que manda a las apps (contrato §4.4)
+# Lo que crea (una clave por app, contrato §4.4: la puerta firma con la de cada app y ninguna sirve para otra):
+#   clave-correo      la clave entre la puerta y `atenea-correo`      (Docker: /run/secrets/clave_correo)
+#   clave-archivos    la clave entre la puerta y `atenea-archivos`    (Docker: /run/secrets/clave_archivos)
+#   clave-memoria     la clave entre la puerta y `atenea-memoria`     (Docker: /run/secrets/clave_memoria)
 #
 # Lo que NO crea (son tuyas, cada instalación las suyas):
-#   apns-clave.p8      la clave de APNs, si quieres avisos al iPhone (contrato §8)
+#   apns-clave.p8     la clave de APNs, si quieres avisos al iPhone (contrato §8)
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -20,21 +22,28 @@ umask 077
 mkdir -p "$carpeta"
 chmod 700 "$carpeta"
 
-archivo="$carpeta/clave-compartida"
-if [ -s "$archivo" ]; then
-	echo "ya estaba: $archivo (no lo toco)"
-else
-	if command -v openssl >/dev/null 2>&1; then
-		openssl rand -hex 32 >"$archivo"
-	elif command -v node >/dev/null 2>&1; then
-		node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex") + "\n")' >"$archivo"
+# Una clave de 32 bytes al azar, en hexadecimal, sin pisar la que ya esté.
+crear_clave() {
+	local nombre="$1" archivo="$carpeta/$1"
+	if [ -s "$archivo" ]; then
+		echo "ya estaba: $archivo (no lo toco)"
 	else
-		echo "hace falta openssl o node para generar la clave" >&2
-		exit 1
+		if command -v openssl >/dev/null 2>&1; then
+			openssl rand -hex 32 >"$archivo"
+		elif command -v node >/dev/null 2>&1; then
+			node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex") + "\n")' >"$archivo"
+		else
+			echo "hace falta openssl o node para generar la clave $nombre" >&2
+			exit 1
+		fi
+		echo "hecho: $archivo (32 bytes al azar, en hexadecimal)"
 	fi
-	echo "hecho: $archivo (32 bytes al azar, en hexadecimal)"
-fi
-chmod 600 "$archivo"
+	chmod 600 "$archivo"
+}
+
+crear_clave clave-correo
+crear_clave clave-archivos
+crear_clave clave-memoria
 
 if [ -f "$carpeta/apns-clave.p8" ]; then
 	chmod 600 "$carpeta/apns-clave.p8"

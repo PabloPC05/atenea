@@ -9,8 +9,8 @@
 #
 #   ./pruebas/compose-config.sh
 #
-# No construye ninguna imagen ni levanta nada: solo resuelve el compose. No necesita red. La clave compartida no se toca: se
-# usa una de mentira en una carpeta temporal (esta prueba no escribe en secretos/).
+# No construye ninguna imagen ni levanta nada: solo resuelve el compose. No necesita red. Las claves no se tocan: se usan
+# tres de mentira en una carpeta temporal (esta prueba no escribe en secretos/).
 #
 # `env -u LD_LIBRARY_PATH`: en algunas máquinas (NixOS con un `LD_LIBRARY_PATH` heredado) node no arranca con él.
 
@@ -21,13 +21,13 @@ temporal=$(mktemp -d)
 limpiar() { rm -rf "$temporal"; }
 trap limpiar EXIT
 
-umask 077
-printf 'clave-de-prueba\n' >"$temporal/clave-compartida"
+# Las tres claves, con el guion de verdad (también se prueba que las crea distintas y en 0600).
+env -u LD_LIBRARY_PATH ATENEA_SECRETOS="$temporal" bash generar-secretos.sh >/dev/null
 dominio=$(sed -n 's/^ATENEA_DOMINIO=//p' .env.ejemplo | head -1)
 
 fallar() { echo "  ✖ $*" >&2; exit 1; }
 
-# 1. El compose resuelto (con una carpeta de secretos que sí tiene la clave).
+# 1. El compose resuelto (con una carpeta de secretos que sí tiene las tres claves).
 if ! ATENEA_SECRETOS="$temporal" docker compose --env-file .env.ejemplo config --format json >"$temporal/compose.json"; then
 	fallar "docker compose config no da el docker-compose.yml por bueno"
 fi

@@ -3,5 +3,7 @@
 .env
 .env.*
 !.env.ejemplo
-secretos/clave-compartida
+secretos/clave-correo
+secretos/clave-archivos
+secretos/clave-memoria
 secretos/apns-clave.p8

@@ -2,10 +2,16 @@
 #
 # Cada imagen se construye desde su repo: este (la puerta) y los de cada app, que se clonan al lado del repo de la puerta
 # (ver README.md). Las rutas de los Dockerfile son las que publica cada repo:
-#   puerta           ../puerta/Dockerfile              (este repo)
-#   correo, archivos ../../atenea-<pieza>/servidor/Dockerfile
-#   memoria          ../../atenea-memoria/Dockerfile
+#   puerta             ../puerta/Dockerfile          (este repo)
+#   correo             ../../atenea-correo/Dockerfile          (en la raíz del repo)
+#   archivos           ../../atenea-archivos/servidor/Dockerfile
+#   memoria            ../../atenea-memoria/Dockerfile
 # Si alguno los pusiera en otro sitio, se cambia en su `build.dockerfile`, y `pruebas/compose-config.sh` lo comprueba.
+#
+# Cada app lee sus propias variables (las de su servidor, no unas genéricas que nadie mira) y su propia clave compartida
+# con la puerta: `clave_correo`, `clave_archivos` y `clave_memoria`, cada una en su archivo secreto. La puerta las lee del
+# `puerta.json` que se monta (`puerta.json.ejemplo`, o el que digas con `ATENEA_CONFIG_PUERTA`), donde cada app tiene su
+# `claveArchivo` y sus `rutasPublicas`.
 #
 # La puerta es lo único con puerto publicado, y solo en 127.0.0.1: delante va el proxy que pone el TLS (Caddy y compañía).
 # Las apps no tienen puerto publicado: solo las alcanza la puerta por la red interna, y además exigen la firma del §4.4.
@@ -19,7 +25,7 @@ name: atenea
 x-comun: &comun
   restart: unless-stopped
   # Sin privilegios de más: ninguna capacidad, ni ganarlos, y el sistema de archivos de la imagen de solo lectura. Lo que
-  # haya que escribir va a su volumen de datos (/var/lib/atenea-<pieza>) o a /tmp, que es un tmpfs.
+  # haya que escribir va a su volumen de datos o a /tmp, que es un tmpfs.
   read_only: true
   cap_drop: [ALL]
   security_opt:
@@ -46,24 +52,25 @@ services:
       context: ${ATENEA_REPO_PUERTA:-..}
       dockerfile: puerta/Dockerfile
     environment:
+      # Las variables que lee `puerta/src/config.ts`: el archivo de configuración, la carpeta de datos, el origen público y
+      # el «confío en el proxy de delante». Las apps y sus claves van en `puerta.json`, no en variables.
+      ATENEA_CONFIG: /etc/atenea/puerta.json
       ATENEA_PUERTO: "8790"
       # Dentro del contenedor escucha en todas sus interfaces (solo las ve Docker); fuera solo se publica en 127.0.0.1.
       ATENEA_ESCUCHA: "0.0.0.0"
       ATENEA_DATOS: /var/lib/atenea-puerta
-      ATENEA_DOMINIO: ${ATENEA_DOMINIO:?pon el dominio en .env}
-      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO}
-      # La puerta reparte por prefijo: estas son sus apps, por su nombre en la red interna (contrato §3).
-      ATENEA_CORREO_URL: http://correo:8791
-      ATENEA_ARCHIVOS_URL: http://archivos:8792
-      ATENEA_MEMORIA_URL: http://memoria:8781
-      # Secretos en archivos, nunca en variables que salgan en los registros (contrato §9).
-      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+      ATENEA_ORIGEN: https://${ATENEA_DOMINIO:?pon el dominio en .env}
       # El TLS lo pone el proxy de delante: la puerta escucha HTTP en la red de Docker y confía en las cabeceras del proxy.
-      ATENEA_CONFIA_EN_PROXY: "1"
+      ATENEA_CONFIAR_PROXY: "1"
     secrets:
-      - clave_compartida
+      # La puerta firma con la clave de cada app lo que le manda: necesita las tres, cada una en su archivo.
+      - clave_correo
+      - clave_archivos
+      - clave_memoria
     volumes:
       - datos-puerta:/var/lib/atenea-puerta
+      # La configuración (las tres apps, su `claveArchivo` y sus rutas públicas). De ejemplo si no se dice otra.
+      - ${ATENEA_CONFIG_PUERTA:-./puerta.json.ejemplo}:/etc/atenea/puerta.json:ro
     ports:
       # Dónde se publica **en el servidor** (`ATENEA_PUBLICAR_EN`, por defecto solo la propia máquina) y el puerto de
       # fuera (`ATENEA_PUERTO`). Dentro del contenedor siempre es el 8790: eso es `ATENEA_ESCUCHA`, que va fijo en 0.0.0.0
@@ -86,15 +93,17 @@ services:
     image: atenea-correo:${ATENEA_VERSION:-local}
     build:
       context: ${ATENEA_REPO_CORREO:-../../atenea-correo}
-      dockerfile: servidor/Dockerfile
+      # El Dockerfile del correo está en la raíz de su repo, no en `servidor/`.
+      dockerfile: Dockerfile
     environment:
-      ATENEA_PUERTO: "8791"
-      ATENEA_ESCUCHA: "0.0.0.0"
-      ATENEA_DATOS: /var/lib/atenea-correo
-      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO:?pon el dominio en .env}
-      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+      # Las variables de `atenea-correo/servidor/servidor.mjs`.
+      ATENEA_CORREO_PUERTO: "8791"
+      ATENEA_CORREO_HOST: "0.0.0.0"
+      ATENEA_CORREO_DATOS: /var/lib/atenea-correo
+      ATENEA_CLAVE_PUERTA: /run/secrets/clave_correo
+      ATENEA_URL: https://${ATENEA_DOMINIO:?pon el dominio en .env}
     secrets:
-      - clave_compartida
+      - clave_correo
     volumes:
       - datos-correo:/var/lib/atenea-correo
     networks:
@@ -112,13 +121,17 @@ services:
       context: ${ATENEA_REPO_ARCHIVOS:-../../atenea-archivos}
       dockerfile: servidor/Dockerfile
     environment:
-      ATENEA_PUERTO: "8792"
-      ATENEA_ESCUCHA: "0.0.0.0"
-      ATENEA_DATOS: /var/lib/atenea-archivos
-      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO:?pon el dominio en .env}
-      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+      # Las variables de `atenea-archivos/servidor/src/config.mjs`: la raíz de los archivos y el índice van separados, y
+      # el tope de trozo se queda en los 16 MB que caben en el tope de 25 MB del cuerpo de la puerta.
+      ATENEA_ARCHIVOS_PUERTO: "8792"
+      ATENEA_ARCHIVOS_ESCUCHA: "0.0.0.0"
+      ATENEA_ARCHIVOS_RAIZ: /var/lib/atenea-archivos/archivos
+      ATENEA_ARCHIVOS_INDICE: /var/lib/atenea-archivos/indice/index.sqlite
+      ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO: /run/secrets/clave_archivos
+      ATENEA_ARCHIVOS_URL_PUBLICA: https://${ATENEA_DOMINIO:?pon el dominio en .env}
+      ATENEA_ARCHIVOS_MAX_TROZO_MB: "16"
     secrets:
-      - clave_compartida
+      - clave_archivos
     volumes:
       - datos-archivos:/var/lib/atenea-archivos
     networks:
@@ -134,25 +147,30 @@ services:
       context: ${ATENEA_REPO_MEMORIA:-../../atenea-memoria}
       dockerfile: Dockerfile
     environment:
-      ATENEA_PUERTO: "8781"
-      ATENEA_ESCUCHA: "0.0.0.0"
-      ATENEA_DATOS: /var/lib/atenea-memoria
-      ATENEA_URL_PUBLICA: https://${ATENEA_DOMINIO:?pon el dominio en .env}
-      ATENEA_CLAVE_COMPARTIDA_ARCHIVO: /run/secrets/clave_compartida
+      # La memoria no se configura por variables: su `config.toml` (el que se monta) lleva `data_dir`, `[listen]` y
+      # `[atenea]`, y sin la tabla `[atenea]` no arranca la escucha de Atenea.
+      HOME: /var/lib/cli-memoria
     secrets:
-      - clave_compartida
+      - clave_memoria
     volumes:
-      - datos-memoria:/var/lib/atenea-memoria
+      - datos-memoria:/var/lib/cli-memoria
+      - ${ATENEA_CONFIG_MEMORIA:-./memoria.toml.ejemplo}:/etc/cli-memoria/config.toml:ro
     networks:
       interna: {}
     healthcheck:
+      # La escucha de Atenea (la que ve la puerta) es la que contesta `/salud`; el puerto del MCP no se publica.
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8781/salud').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       <<: *salud
 
 secrets:
-  # La clave con la que la puerta firma lo que manda a las apps (contrato §4.4). La genera `generar-secretos.sh`.
-  clave_compartida:
-    file: ${ATENEA_SECRETOS:-./secretos}/clave-compartida
+  # Una clave por app: la puerta firma con la de cada una y ninguna sirve para otra (contrato §4.4). Las crea
+  # `generar-secretos.sh`.
+  clave_correo:
+    file: ${ATENEA_SECRETOS:-./secretos}/clave-correo
+  clave_archivos:
+    file: ${ATENEA_SECRETOS:-./secretos}/clave-archivos
+  clave_memoria:
+    file: ${ATENEA_SECRETOS:-./secretos}/clave-memoria
 
 volumes:
   datos-puerta:

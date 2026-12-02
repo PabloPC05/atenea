@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
-// El compose de verdad, estropeado a propósito: cada mutación es uno de los fallos que la auditoría encontró en la prueba
-// anterior (que los daba todos por buenos). Si `comprobar()` no ve alguna, la prueba del compose no vale para nada.
+// El compose de verdad, estropeado a propósito: cada mutación es uno de los fallos que la auditoría encontró (variables que
+// ningún servidor lee, una sola clave para todo, sin `puerta.json`, sin la tabla `[atenea]` de la memoria, el Dockerfile del
+// correo en el sitio viejo…). Si `comprobar()` no ve alguna, la prueba del compose no vale para nada.
 //
 // Se usa desde `pruebas/compose-config.sh`, con el compose ya resuelto y la comprobación de verdad en verde.
 
@@ -11,6 +12,10 @@ import { comprobar } from "./comprobar-compose.mjs";
 
 /** Un clon profundo del compose resuelto, para estropear una copia sin tocar la buena. */
 const copia = (datos) => JSON.parse(JSON.stringify(datos));
+
+/** El montaje de la configuración de una pieza, si lo tiene. */
+const montaje = (datos, pieza, destino) =>
+	(datos.services[pieza].volumes ?? []).find((volumen) => (volumen.target ?? volumen) === destino);
 
 /** Cada mutación: qué se estropea y por qué `comprobar` tiene que verlo. */
 const MUTACIONES = [
@@ -50,10 +55,10 @@ const MUTACIONES = [
 		}
 	},
 	{
-		nombre: "con la clave compartida en el entorno",
-		que: "el correo con ATENEA_CLAVE_COMPARTIDA en claro",
+		nombre: "con una clave en el entorno",
+		que: "el correo con ATENEA_CLAVE_CORREO en claro",
 		mutar: (datos) => {
-			datos.services.correo.environment.ATENEA_CLAVE_COMPARTIDA = "la-clave-en-crudo";
+			datos.services.correo.environment.ATENEA_CLAVE_CORREO = "la-clave-en-crudo";
 		}
 	},
 	{
@@ -64,23 +69,107 @@ const MUTACIONES = [
 		}
 	},
 	{
-		nombre: "con el secreto apuntando a otro sitio",
-		que: "secrets.clave_compartida.file → /tmp/otro/clave-compartida",
+		nombre: "con el secreto de una app apuntando a otro sitio",
+		que: "secrets.clave_correo.file → /tmp/otro/clave-correo",
 		mutar: (datos) => {
-			datos.secrets.clave_compartida.file = "/tmp/otro/clave-compartida";
+			datos.secrets.clave_correo.file = "/tmp/otro/clave-correo";
 		}
 	},
 	{
-		nombre: "sin el archivo de la clave",
+		nombre: "sin los archivos de las claves",
 		que: "la carpeta de secretos apunta a donde no hay nada",
 		mutar: () => {},
 		opciones: { secretos: "/no/existe/atenea" }
 	},
 	{
+		nombre: "con la clave única de la instalación vieja",
+		que: "una sola clave_compartida para las cuatro piezas",
+		mutar: (datos) => {
+			datos.secrets = { clave_compartida: { file: datos.secrets.clave_correo.file } };
+			for (const pieza of ["puerta", "correo", "archivos", "memoria"]) datos.services[pieza].secrets = [{ source: "clave_compartida" }];
+		}
+	},
+	{
+		nombre: "con la puerta sin las claves de las apps",
+		que: "la puerta solo con clave_correo",
+		mutar: (datos) => {
+			datos.services.puerta.secrets = [{ source: "clave_correo" }];
+		}
+	},
+	{
 		nombre: "con el puerto de una app distinto del que usa la puerta",
 		que: "el correo en el 9999",
 		mutar: (datos) => {
-			datos.services.correo.environment.ATENEA_PUERTO = "9999";
+			datos.services.correo.environment.ATENEA_CORREO_PUERTO = "9999";
+		}
+	},
+	{
+		nombre: "con las variables genéricas que nadie lee",
+		que: "el correo con ATENEA_PUERTO/ATENEA_DATOS en vez de las suyas",
+		mutar: (datos) => {
+			datos.services.correo.environment.ATENEA_PUERTO = "8791";
+			datos.services.correo.environment.ATENEA_DATOS = "/var/lib/atenea-correo";
+		}
+	},
+	{
+		nombre: "con el proxy viejo en la puerta",
+		que: "ATENEA_CONFIA_EN_PROXY en vez de ATENEA_CONFIAR_PROXY",
+		mutar: (datos) => {
+			delete datos.services.puerta.environment.ATENEA_CONFIAR_PROXY;
+			datos.services.puerta.environment.ATENEA_CONFIA_EN_PROXY = "1";
+		}
+	},
+	{
+		nombre: "con las URLs de las apps en la puerta",
+		que: "ATENEA_CORREO_URL en el entorno (la puerta las lee del puerta.json)",
+		mutar: (datos) => {
+			datos.services.puerta.environment.ATENEA_CORREO_URL = "http://correo:8791";
+		}
+	},
+	{
+		nombre: "sin el puerta.json montado",
+		que: "la puerta sin /etc/atenea/puerta.json",
+		mutar: (datos) => {
+			datos.services.puerta.volumes = datos.services.puerta.volumes.filter(
+				(volumen) => (volumen.target ?? volumen) !== "/etc/atenea/puerta.json"
+			);
+		}
+	},
+	{
+		nombre: "con el puerta.json montado en otro sitio",
+		que: "la puerta con su configuración en /etc/atenea/otra.json",
+		mutar: (datos) => {
+			montaje(datos, "puerta", "/etc/atenea/puerta.json").target = "/etc/atenea/otra.json";
+		}
+	},
+	{
+		nombre: "con el puerta.json escribible",
+		que: "el puerta.json montado sin read_only",
+		mutar: (datos) => {
+			montaje(datos, "puerta", "/etc/atenea/puerta.json").read_only = false;
+		}
+	},
+	{
+		nombre: "con la memoria sin su config.toml",
+		que: "la memoria sin /etc/cli-memoria/config.toml (sin [atenea] no arranca su escucha)",
+		mutar: (datos) => {
+			datos.services.memoria.volumes = datos.services.memoria.volumes.filter(
+				(volumen) => (volumen.target ?? volumen) !== "/etc/cli-memoria/config.toml"
+			);
+		}
+	},
+	{
+		nombre: "con el config.toml de la memoria en otro sitio",
+		que: "la memoria con su configuración en /etc/cli-memoria/otro.toml",
+		mutar: (datos) => {
+			montaje(datos, "memoria", "/etc/cli-memoria/config.toml").target = "/etc/cli-memoria/otro.toml";
+		}
+	},
+	{
+		nombre: "con el tope de trozo de los archivos por encima de la puerta",
+		que: "ATENEA_ARCHIVOS_MAX_TROZO_MB=64 (la puerta corta en 25 MB)",
+		mutar: (datos) => {
+			datos.services.archivos.environment.ATENEA_ARCHIVOS_MAX_TROZO_MB = "64";
 		}
 	},
 	{
@@ -102,6 +191,13 @@ const MUTACIONES = [
 		que: "la puerta con un Dockerfile en la raíz",
 		mutar: (datos) => {
 			datos.services.puerta.build.dockerfile = "Dockerfile";
+		}
+	},
+	{
+		nombre: "con el Dockerfile del correo donde no está",
+		que: "el correo con servidor/Dockerfile (su Dockerfile está en la raíz)",
+		mutar: (datos) => {
+			datos.services.correo.build.dockerfile = "servidor/Dockerfile";
 		}
 	},
 	{
@@ -134,26 +230,32 @@ const MUTACIONES = [
 	},
 	{
 		nombre: "con la .p8 en el compose base",
-		que: "la puerta con ATENEA_APNS_CLAVE_ARCHIVO",
+		que: "la puerta con ATENEA_APNS_CLAVE",
 		mutar: (datos) => {
-			datos.services.puerta.environment.ATENEA_APNS_CLAVE_ARCHIVO = "/run/secretos/apns-clave.p8";
+			datos.services.puerta.environment.ATENEA_APNS_CLAVE = "/run/secretos/apns-clave.p8";
 		}
 	},
 	{
-		nombre: "sin el dominio en la puerta",
-		que: "ATENEA_DOMINIO vacío",
+		nombre: "sin el origen en la puerta",
+		que: "ATENEA_ORIGEN vacío",
 		mutar: (datos) => {
-			delete datos.services.puerta.environment.ATENEA_DOMINIO;
+			delete datos.services.puerta.environment.ATENEA_ORIGEN;
 		}
 	},
 	{
 		nombre: "con el escucha en 127.0.0.1 dentro del contenedor",
 		que: "archivos escuchando solo en su loopback (la puerta no lo alcanzaría)",
 		mutar: (datos) => {
-			datos.services.archivos.environment.ATENEA_ESCUCHA = "127.0.0.1";
+			datos.services.archivos.environment.ATENEA_ARCHIVOS_ESCUCHA = "127.0.0.1";
 		}
 	},
-	// Los cinco vecinos de lo de arriba que la comprobación no miraba (los vio la comprobación del PR, no la auditoría).
+	{
+		nombre: "con el correo escuchando en su loopback",
+		que: "ATENEA_CORREO_HOST=127.0.0.1",
+		mutar: (datos) => {
+			datos.services.correo.environment.ATENEA_CORREO_HOST = "127.0.0.1";
+		}
+	},
 	{
 		nombre: "con una capacidad de más",
 		que: "archivos con cap_add: [SYS_ADMIN] (cap_drop: [ALL] no sirve de nada así)",
@@ -214,6 +316,6 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 		process.exit(1);
 	}
 	console.log(
-		`la comprobación del compose rechaza las ${mutaciones} mutaciones (privilegios, capacidades, espacios de nombres, montajes, root, salidas, clave en claro, Dockerfiles, puertos, healthchecks)`
+		`la comprobación del compose rechaza las ${mutaciones} mutaciones (privilegios, capacidades, espacios de nombres, montajes, root, salidas, claves en claro, claves por app, variables inventadas, puerta.json, config.toml, Dockerfiles, puertos, healthchecks)`
 	);
 }

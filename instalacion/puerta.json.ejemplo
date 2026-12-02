@@ -1,0 +1,24 @@
+{
+  "apps": [
+    {
+      "nombre": "correo",
+      "url": "http://correo:8791",
+      "claveArchivo": "/run/secrets/clave_correo",
+      "rutasPublicas": ["/api/v1/correo/oauth/volver"]
+    },
+    {
+      "nombre": "archivos",
+      "url": "http://archivos:8792",
+      "claveArchivo": "/run/secrets/clave_archivos",
+      "rutasPublicas": [
+        { "ruta": "/api/v1/archivos/compartido/*", "metodos": ["GET", "HEAD", "PUT"] }
+      ]
+    },
+    {
+      "nombre": "memoria",
+      "url": "http://memoria:8781",
+      "claveArchivo": "/run/secrets/clave_memoria",
+      "rutasPublicas": []
+    }
+  ]
+}
