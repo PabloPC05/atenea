@@ -58,6 +58,9 @@ function estadoDe(e) {
     return 400;
 }
 
+/** ¿Quien pide es un navegador que espera una página (`Accept: text/html`)? Una llamada de API pide JSON o cualquier cosa. */
+const pideHtml = req => /(^|,)\s*text\/html\s*(;|,|$)/i.test(String(req?.headers?.accept ?? ""));
+
 /** El código corto de un fallo (el que traiga, o uno por el número). */
 const codigoDe = e => (baseOcupada(e) ? "ocupada" : (e?.codigoTexto ?? (e?.codigo === 3 ? "no_se_puede" : e?.codigo === 2 ? "peticion_mal" : "error")));
 
@@ -512,11 +515,29 @@ export function crearApi({
             // La vuelta del consentimiento es pública: si el servidor no gestiona cuentas, se dice (no se finge que vale).
             if (metodo === "GET" && resto === "/oauth/volver") {
                 if (!cuentas) return json(res, 501, errorJson("sin_cuentas", "este servidor no gestiona cuentas por la API"));
-                const r = await cuentas.volver({
+                const datos = {
                     code: url.searchParams.get("code"), state: url.searchParams.get("state"),
                     proveedor: url.searchParams.get("proveedor"), error: url.searchParams.get("error")
-                });
-                return json(res, 200, r);
+                };
+                // Quien vuelve es el navegador del dueño (pide HTML): no se le enseña un JSON, se le manda a la web de Correo con
+                // un `?oauth=ok` o `?oauth=error&motivo=<código>` (contrato §3, v0.7: la vuelta vive en el origen de la web). Una ruta
+                // relativa, sin dominio y sin ningún dato de la cuenta, del proveedor ni del testigo. Quien pide JSON (un script,
+                // una prueba) sigue recibiéndolo como siempre.
+                if (pideHtml(req)) {
+                    let destino;
+                    try {
+                        await cuentas.volver(datos);
+                        destino = `${web?.prefijo ?? "/correo"}/cuentas?oauth=ok`;
+                    } catch (e) {
+                        const motivo = /^[a-z_]{1,40}$/.test(String(codigoDe(e))) ? codigoDe(e) : "error";
+                        log("la vuelta del consentimiento no salió bien", { motivo, error: String(e?.message ?? e) });
+                        destino = `${web?.prefijo ?? "/correo"}/cuentas?oauth=error&motivo=${motivo}`;
+                    }
+                    res.writeHead(303, { Location: destino, "Cache-Control": "no-store" });
+                    res.end();
+                    return undefined;
+                }
+                return json(res, 200, await cuentas.volver(datos));
             }
 
             // --- el flujo de eventos (§8) ------------------------------------------------------------------------

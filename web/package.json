@@ -12,7 +12,8 @@
     "pruebas": "vitest run",
     "pruebas:e2e": "playwright test",
     "capturas": "node pruebas/capturas.mjs",
-    "comprobar": "npm run pruebas && npm run build && npm run pruebas:e2e"
+    "comprobar": "npm run pruebas && npm run build && npm run pruebas:e2e",
+    "pruebas:origenes": "playwright test -c playwright.origenes.config.ts"
   },
   "dependencies": {
     "dompurify": "^3.2.7",

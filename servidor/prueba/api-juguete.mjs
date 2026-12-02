@@ -17,7 +17,7 @@ const esperar = ms => new Promise(r => setTimeout(r, ms));
  * Levanta la API de juguete. `pedir(metodo, ruta, opciones)` firma la petición y devuelve `{ estado, json, texto }`:
  *
  *   `cuerpo` (objeto), `sujeto`, `permisos` (lista), `clave` (la de la firma), `hora`, `firma` (para pasar una mala a propósito),
- *   `cabeceras` (de más) y `idempotencia` (la `Idempotency-Key`). `respuestaDeEnvio` es la del motor, para los reintentos que
+ *   `cabeceras` (de más), `idempotencia` (la `Idempotency-Key`) y `seguir: false` (no seguir una redirección: `ubicacion` es su `Location`). `respuestaDeEnvio` es la del motor, para los reintentos que
  *   devuelven el envío que ya existía.
  */
 export async function levantarApiDeJuguete({
@@ -45,7 +45,7 @@ export async function levantarApiDeJuguete({
 
     async function pedir(metodo, ruta, {
         cuerpo = null, sujeto = "agente:pruebas", permisos = ["leer"], clave = CLAVE_PUERTA, hora = null,
-        firma = null, cabeceras = {}, idempotencia: claveIdem = null
+        firma = null, cabeceras = {}, idempotencia: claveIdem = null, seguir = true
     } = {}) {
         const crudo = cuerpo === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(cuerpo));
         const lista = Array.isArray(permisos) ? permisos.join(",") : String(permisos);
@@ -60,7 +60,7 @@ export async function levantarApiDeJuguete({
         if (crudo.length) cabecerasConFirma["Content-Type"] = "application/json";
         if (claveIdem) cabecerasConFirma["Idempotency-Key"] = claveIdem;
         const r = await fetch(`http://127.0.0.1:${puerto}${ruta}`, {
-            method: metodo, headers: cabecerasConFirma, ...(crudo.length ? { body: crudo } : {})
+            method: metodo, headers: cabecerasConFirma, redirect: seguir ? "follow" : "manual", ...(crudo.length ? { body: crudo } : {})
         });
         const texto = await r.text();
         let json = null;
@@ -69,7 +69,7 @@ export async function levantarApiDeJuguete({
         } catch {
             /* no era JSON (un flujo de eventos, por ejemplo) */
         }
-        return { estado: r.status, json, texto };
+        return { estado: r.status, json, texto, ubicacion: r.headers.get("location") };
     }
 
     return { api, puerto, pedir, cerrar: () => api.cerrar() };

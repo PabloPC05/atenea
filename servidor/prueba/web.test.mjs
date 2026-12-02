@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { CABECERAS_SEGURIDAD, PREFIJO, conBase, crearWeb, pideArchivo, rutaAdmitida, rutaSinConsulta } from "../web.mjs";
+import { CABECERAS_SEGURIDAD, PREFIJO, conBase, crearWeb, pideArchivo, portadaValida, rutaAdmitida, rutaSinConsulta } from "../web.mjs";
 
 /** Un `res` de mentira que apunta lo que se le manda. */
 function respuestaFalsa() {
@@ -315,5 +315,55 @@ describe("la web y la API en el mismo servidor", () => {
         assert.equal(r.status, 401);
         const cuerpo = await r.json();
         assert.equal(cuerpo.error.codigo, "sin_firma");
+    });
+});
+
+describe("la portada de la puerta (contrato v0.7, X-Atenea-Portada)", () => {
+    let carpeta;
+    const html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Correo</title></head><body></body></html>";
+
+    before(() => {
+        carpeta = mkdtempSync(join(tmpdir(), "atenea-web-portada-"));
+        writeFileSync(join(carpeta, "index.html"), html);
+    });
+    after(() => rmSync(carpeta, { recursive: true, force: true }));
+
+    const pedir = (portada, ruta = `${PREFIJO}/`) => {
+        const res = respuestaFalsa();
+        const cabeceras = { "x-atenea-ruta-original": ruta, ...(portada === undefined ? {} : { "x-atenea-portada": portada }) };
+        crearWeb({ carpeta }).atender({ method: "GET", headers: cabeceras }, res, { rutaOriginal: ruta });
+        return String(res.apuntes.cuerpo);
+    };
+    const meta = cuerpo => /<meta name="atenea-portada" content="([^"]*)">/.exec(cuerpo)?.[1] ?? "/";
+
+    it("sin la cabecera, o con `/`, el index es el de siempre, sin ningún <meta> de más", () => {
+        for (const portada of [undefined, "/"]) {
+            assert.equal(pedir(portada), conBase(html));
+            assert.doesNotMatch(pedir(portada), /atenea-portada/);
+        }
+    });
+
+    it("la ruta que manda la puerta llega al index, en la raíz y en un enlace directo", () => {
+        assert.equal(meta(pedir("/atenea/")), "/atenea/");
+        assert.equal(meta(pedir("/atenea/", `${PREFIJO}/cuentas`)), "/atenea/");
+        assert.equal(meta(pedir("/panel/entrar")), "/panel/entrar");
+    });
+
+    it("solo vale una ruta de este origen: lo demás se queda en `/`", () => {
+        const malas = [
+            "//otro.example", "/\\otro.example", "https://otro.example/", "javascript:alert(1)", "otra/ruta", "", "/a/../b", "/./a",
+            "/a b", "/a\"><script>1</script>", "/a?x=1", "/a#x", "/%2f%2fotro.example", "/a\u0000b", "/" + "a".repeat(300)
+        ];
+        for (const mala of malas) {
+            assert.equal(portadaValida(mala), "/", JSON.stringify(mala));
+            assert.equal(meta(pedir(mala)), "/", JSON.stringify(mala));
+        }
+    });
+
+    it("conBase pone la base y la portada, y la portada nunca se escribe sin validar", () => {
+        const sirve = conBase(html, PREFIJO, "/atenea/");
+        assert.match(sirve, /<head><base href="\/correo\/"><meta name="atenea-portada" content="\/atenea\/">/);
+        assert.doesNotMatch(conBase(html, PREFIJO, "//malo.example"), /atenea-portada|malo/);
+        assert.doesNotMatch(conBase(html), /atenea-portada/);
     });
 });

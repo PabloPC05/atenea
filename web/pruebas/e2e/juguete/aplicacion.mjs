@@ -118,7 +118,7 @@ const AHORA = Date.parse("2026-11-26T09:15:00.000Z");
 /**
  * Levanta el servidor de la app con sus datos de juguete. Devuelve `{ puerto, cerrar, almacen }`.
  */
-export async function levantarAplicacion({ carpeta = null } = {}) {
+export async function levantarAplicacion({ carpeta = null, clave = CLAVE_PUERTA, clientes = {}, publica = "http://127.0.0.1:8799", urls = {} } = {}) {
     const datos = carpeta ?? mkdtempSync(join(tmpdir(), "atenea-web-e2e-"));
     mkdirSync(datos, { recursive: true, mode: 0o700 });
     const almacen = abrirAlmacen({ ruta: join(datos, "correo.db"), log: silencio });
@@ -259,8 +259,9 @@ export async function levantarAplicacion({ carpeta = null } = {}) {
         almacen,
         conectores,
         secretos: join(datos, "secretos"),
-        clientes: {},
-        publica: "http://127.0.0.1:8799",
+        clientes,
+        publica,
+        urls,
         log: silencio
     });
 
@@ -287,7 +288,7 @@ export async function levantarAplicacion({ carpeta = null } = {}) {
         llamar: (accion, argumentos, contexto) => motor.llamar(accion, argumentos, contexto),
         cuentas,
         eventos,
-        clave: () => CLAVE_PUERTA,
+        clave: () => clave,
         web: crearWeb({ carpeta: dist, log: silencio }),
         idempotencia: almacen.idempotencia,
         guardarIdempotencia: almacen.guardarIdempotencia,
@@ -318,6 +319,7 @@ export async function levantarAplicacion({ carpeta = null } = {}) {
         datos,
         almacen,
         motor,
+        cuentas,
         puerto: port,
         smtp,
         cerrar() {

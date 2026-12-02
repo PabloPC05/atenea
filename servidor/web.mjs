@@ -11,7 +11,9 @@
 //   2. para cualquier otra ruta de la web, `index.html` (los enlaces directos a una bandeja o a un correo se pueden recargar). La
 //      ruta se mira **sin su consulta**: una dirección acaba en `.com` y una etiqueta en `.2`, y eso son páginas, no archivos;
 //   3. le pone a `index.html` un `<base href="/correo/">` para que los estáticos (`./assets/…`, que van con `base: './'`) se
-//      resuelvan bien también desde una ruta honda como `/correo/correo/c_3hq8z0v2k1ma`;
+//      resuelvan bien también desde una ruta honda como `/correo/correo/c_3hq8z0v2k1ma`, y la ruta de la página de la puerta
+//      (`X-Atenea-Portada`, v0.7, `/` si no viene) en un `<meta name="atenea-portada">`, validada: es a donde la web manda a quien
+//      no tiene sesión;
 //   4. manda las cabeceras que pide la suite con la web (CSP, `nosniff` y `Referrer-Policy`).
 //
 // No sabe ni escribe el dominio de la instalación: todo lo que devuelve son rutas del mismo origen (§3 y el documento de las webs).
@@ -97,9 +99,31 @@ export function pideArchivo(ruta) {
     return pedido.startsWith("/assets/") || TIPOS[extname(pedido).toLowerCase()] !== undefined;
 }
 
-/** El `index.html` con su `<base>` delante, para que los estáticos se resuelvan desde cualquier ruta. */
-export function conBase(html, prefijo = PREFIJO) {
-    const base = `<base href="${prefijo}/">`;
+/**
+ * La ruta de la página de la puerta que manda `X-Atenea-Portada` (contrato §3, v0.7), o `/` si no manda ninguna o no vale.
+ *
+ * Es a donde la web manda a quien no tiene sesión, así que **solo es una ruta de este origen**: empieza por una sola `/` (nada de
+ * `//otro.com`, que el navegador toma por otro origen, ni de `/\otro.com`, que algunos toman igual), sin esquema, sin `..` ni
+ * `.`, sin barras invertidas, sin caracteres de control, espacios ni `<>"'` y sin `%` (una ruta de la puerta no los necesita).
+ * Con la consulta o el fragmento tampoco vale: es una ruta, no una dirección.
+ */
+export function portadaValida(valor) {
+    const texto = String(Array.isArray(valor) ? valor[0] : valor ?? "");
+    if (texto.length === 0 || texto.length > 200) return "/";
+    if (!/^\/[A-Za-z0-9._~\-/]*$/.test(texto)) return "/";
+    if (texto.startsWith("//")) return "/";
+    if (texto.split("/").some(segmento => segmento === ".." || segmento === ".")) return "/";
+    return texto;
+}
+
+/**
+ * El `index.html` con su `<base>` delante, para que los estáticos se resuelvan desde cualquier ruta, y la portada de la puerta
+ * en un `<meta name="atenea-portada">` si no es `/` (la web la lee de ahí: el servidor no escribe más que una ruta ya validada).
+ */
+export function conBase(html, prefijo = PREFIJO, portada = "/") {
+    const aSalvo = portadaValida(portada);
+    // Con la portada en `/` (un solo origen, lo de siempre) el index queda exactamente como antes: la web usa `/` si no hay `<meta>`.
+    const base = `<base href="${prefijo}/">${aSalvo === "/" ? "" : `<meta name="atenea-portada" content="${aSalvo}">`}`;
     const cabeza = /<head(\s[^>]*)?>/i.exec(html);
     if (!cabeza) return `${base}${html}`;
     const corte = cabeza.index + cabeza[0].length;
@@ -181,7 +205,7 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
     /**
      * El `index.html` con su `<base>`. Se lee en cada petición (son unos pocos KiB y así un despliegue nuevo se ve sin reiniciar).
      */
-    const servirIndice = (res, metodo) => {
+    const servirIndice = (res, metodo, portada = "/") => {
         const real = archivoDeLaWeb(indice);
         if (!real) {
             log("no pude leer el index.html de la web (no está, o no es un archivo de la carpeta)", { carpeta: raiz });
@@ -197,7 +221,7 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
         return responder(
             res, 200,
             { "Content-Type": TIPOS[".html"], "Cache-Control": "no-store" },
-            metodo === "HEAD" ? undefined : conBase(html, prefijo),
+            metodo === "HEAD" ? undefined : conBase(html, prefijo, portada),
             metodo
         );
     };
@@ -239,7 +263,8 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
             return error(res, 404, "esa ruta no se sirve", metodo);
         }
 
-        if (pedido === "/" || pedido === "") return servirIndice(res, metodo);
+        const portada = portadaValida(req?.headers?.["x-atenea-portada"]);
+        if (pedido === "/" || pedido === "") return servirIndice(res, metodo, portada);
 
         // …ni por el sistema de archivos, que es por donde se sale un enlace simbólico.
         const real = archivoDeLaWeb(fichero);
@@ -247,7 +272,7 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
             // Los enlaces directos: una ruta que no es un archivo de la web es la web (y ella decide qué pintar). Solo es un 404
             // lo que pide un estático que no está: `assets/…` o algo con la extensión de lo que aquí se sirve.
             if (pideArchivo(pedido)) return error(res, 404, `no hay ese archivo: ${pedido}`, metodo);
-            return servirIndice(res, metodo);
+            return servirIndice(res, metodo, portada);
         }
 
         const tipo = TIPOS[extname(real).toLowerCase()] ?? "application/octet-stream";
