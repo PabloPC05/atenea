@@ -30,7 +30,10 @@ export type TrozoAceptado = { id: string; recibidos: number; bytes: number | nul
 
 export type Resultado = { id: string; ruta: string; tamano: number };
 
-/** El trozo que se manda de una vez: por debajo del tope del servidor (64 MB por defecto, `ATENEA_ARCHIVOS_MAX_TROZO_MB`). */
+/**
+ * El trozo que se manda de una vez: los 8 MiB del contrato (§5), por debajo del tope del servidor (16 MB por defecto,
+ * `ATENEA_ARCHIVOS_MAX_TROZO_MB`) y del de cuerpo de la puerta (25 MiB), que es quien lee el cuerpo entero para firmarlo.
+ */
 export const TROZO_POR_DEFECTO = 8 * 1024 * 1024;
 
 /** La subida se ha cancelado (por quien la pedía, no por un fallo). */
