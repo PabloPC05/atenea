@@ -27,25 +27,44 @@ public struct VistaEmparejar: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Atenea corre en tu propio servidor. Para ver tus archivos en este iPhone, abre la web de tu instalación y pide «añadir dispositivo»: te dará un código de 8 caracteres y un QR.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    VStack(spacing: 14) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 40))
+                            .foregroundStyle(.white)
+                            .frame(width: 76, height: 76)
+                            .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .accessibilityHidden(true)
+                        Text("Tus archivos, en este iPhone")
+                            .font(.title2.weight(.bold))
+                            .multilineTextAlignment(.center)
+                        Text("Atenea corre en tu propio servidor. Abre su web, pide «añadir dispositivo» y escribe aquí la dirección y el código que te dé (o escanea su QR).")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
                 }
+                .listRowBackground(Color.clear)
 
-                Section("La instalación") {
+                Section {
                     TextField("https://ejemplo.com", text: $servidor)
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel("Dirección de la instalación")
+                } header: {
+                    Text("Dirección de la instalación")
                 }
 
-                Section("El código") {
+                Section {
                     TextField("ABCD-2345", text: $codigo)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                         .font(.title3.monospaced())
+                        .submitLabel(.go)
+                        .onSubmit { if !codigo.isEmpty { Task { await emparejar() } } }
                         .accessibilityLabel("Código de emparejamiento")
                     #if os(iOS)
                     Button {
@@ -54,37 +73,43 @@ public struct VistaEmparejar: View {
                         Label("Escanear el QR", systemImage: "qrcode.viewfinder")
                     }
                     #endif
-                    Text("El código vale una sola vez y caduca a los cinco minutos.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Código")
+                } footer: {
+                    if let aviso = estado.aviso, aviso.esError {
+                        Label(aviso.texto, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                    } else {
+                        Text("Vale una sola vez y caduca a los cinco minutos.")
+                    }
                 }
 
-                Section("Este iPhone") {
+                Section("Nombre de este iPhone") {
                     TextField("Nombre", text: $nombre)
                         .accessibilityLabel("Nombre de este aparato")
                 }
 
-                Section {
-                    Button {
-                        Task { await emparejar() }
-                    } label: {
-                        HStack {
-                            Label("Emparejar", systemImage: "link.badge.plus")
-                            if estado.cargando { ProgressView().controlSize(.small) }
-                        }
+            }
+            // El único botón destacado de la pantalla, abajo y siempre a la vista (sube con el teclado; lo de debajo se difumina).
+            .safeAreaBar(edge: .bottom) {
+                Button {
+                    Task { await emparejar() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if estado.cargando { ProgressView().tint(.white) }
+                        Text("Emparejar")
                     }
-                    .disabled(estado.cargando || codigo.isEmpty)
+                    .frame(maxWidth: .infinity, minHeight: 30)
                 }
-
-                if let aviso = estado.aviso {
-                    Section {
-                        Text(aviso.texto)
-                            .font(.callout)
-                            .foregroundStyle(aviso.esError ? Color.red : Color.secondary)
-                    }
-                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .disabled(estado.cargando || codigo.isEmpty)
+                .accessibilityLabel("Emparejar")
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
             }
             .navigationTitle("Emparejar")
+            .navigationBarTitleDisplayMode(.inline)
             #if os(iOS)
             .sheet(isPresented: $escaneando) {
                 LectorQR { texto in

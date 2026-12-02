@@ -23,6 +23,8 @@ enlace que caduca, copias la cita para la memoria y te llevas lo que quieras **s
 ./guion/pruebas.sh              # las pruebas contra el juguete (las reales y la de interfaz se saltan)
 ./guion/pruebas-firmadas.sh     # lo mismo firmado ad-hoc (el Llavero y el grupo de apps de verdad)
 pruebas-reales/arrancar.sh --limpio && ./guion/pruebas-reales.sh && pruebas-reales/parar.sh   # contra la puerta y Archivos de verdad
+pruebas-reales/arrancar.sh --limpio && node pruebas-reales/muestras.mjs && ./guion/capturas.sh /ruta && pruebas-reales/parar.sh
+                                # capturas de todas las pantallas en claro, oscuro y letra muy grande (ver «El diseño»)
 ```
 
 `DERIVADO=…` cambia la carpeta de `DerivedData` (por defecto, `apple/DerivedData`, fuera de git).
@@ -37,7 +39,7 @@ pruebas-reales/arrancar.sh --limpio && ./guion/pruebas-reales.sh && pruebas-real
 | `Fuentes/Comun/Modelo/CopiaArchivos.swift` | la copia del aparato: cada carpeta vista, lo marcado sin conexión (con sus bytes), recientes, favoritos y por dónde va cada subida |
 | `Fuentes/Comun/Modelo/EstadoApp.swift` | todo lo que la app sabe y hace: navegar, abrir, operar, la cola sin conexión, las subidas, los enlaces, los eventos |
 | `Fuentes/Comun/Buzon/BuzonCompartido.swift` | el buzón entre la extensión y la app (lo compilan los dos destinos) |
-| `Fuentes/Comun/Vistas/` | la carpeta en lista y en cuadrícula, las acciones (menú contextual, deslizar, VoiceOver, información), elegir carpeta, compartir con enlace, enlaces, papelera, recientes, favoritos, buscar, ajustes y emparejar |
+| `Fuentes/Comun/Vistas/` | la carpeta en lista y en cuadrícula (con orden, selección múltiple y «+»), la búsqueda en cápsula con sus filtros (`Buscador.swift`), las miniaturas (`Miniatura.swift`), las acciones (menú contextual, deslizar, VoiceOver y la hoja del «⋯»), elegir carpeta, compartir con enlace, compartidos, papelera, recientes, destacados, ajustes y emparejar |
 | `Fuentes/iOS/` | la app: pestañas, la vista previa (QuickLook), el lector de QR y la cámara |
 | `Fuentes/Compartir/` | la extensión «Guardar en Archivos» |
 | `Pruebas/` | las pruebas, el juguete (`Soporte/ArchivosJuguete.swift`) y las de verdad (`Soporte/ServidoresReales.swift`); `Pruebas/UI`, la de interfaz |
@@ -76,11 +78,48 @@ pruebas-reales/arrancar.sh --limpio && ./guion/pruebas-reales.sh && pruebas-real
   las ofrezca. Sin firma no hay grupo de apps: la extensión lo dice y no deja guardar.
 - **La vista previa es QuickLook** (lo que pide la HIG para los archivos que la app no abre por sí misma), dentro de una barra propia con
   «Hecho», el nombre y «Compartir el archivo». La de SwiftUI (`quickLookPreview`) no enseñaba su barra a VoiceOver ni a XCUITest.
-- **HIG y accesibilidad**: lo del menú contextual está también en la hoja de **Información** (que se abre desde el menú y deslizando
-  «Más»), la papelera va la última y en rojo, con confirmación; cada fila es un solo elemento para VoiceOver con su tipo, tamaño, fecha
-  y si está sin conexión o es favorito, y lleva acciones de VoiceOver (información, favorito, renombrar, mover, papelera). Fuentes y
-  colores del sistema (claro, oscuro y más contraste), la cuadrícula crece con la letra (`@ScaledMetric`) y los botones pequeños tienen
-  44×44 pt. El tipo de un archivo se dice con el símbolo, no solo con el color.
+- **HIG y accesibilidad**: lo del menú contextual está también en la hoja del **«⋯»** (que se abre con el botón de cada fila o tarjeta,
+  desde el menú y deslizando «Más»), la papelera va la última y en rojo, con confirmación; cada fila es un solo elemento para VoiceOver
+  con su tipo, fecha, tamaño y si está sin conexión o destacado, y lleva acciones de VoiceOver (más acciones, destacar, renombrar, mover,
+  papelera). Fuentes y colores del sistema (claro, oscuro y más contraste), todo crece con la letra (`@ScaledMetric`) y los botones
+  pequeños tienen 44×44 pt. El tipo de un archivo se dice con el símbolo, no solo con el color; un estado (destacado, sin conexión, un
+  enlace activo o revocado, un filtro puesto), con símbolo y palabra.
+
+## El diseño
+
+Organización de Google Drive con componentes, materiales, letra y color de Apple (la guía de diseño de Atenea y la HIG de iOS 26):
+
+- **Cuatro pestañas** abajo, como Drive: Recientes, Destacados, Compartidos (los enlaces de este aparato) y Archivos (la raíz se llama
+  «Mi unidad»; el nombre de la app no va de título). La barra se encoge al bajar (`tabBarMinimizeBehavior`).
+- **Búsqueda en cápsula arriba** en cada pestaña (`searchable` en el cajón de la barra), con resultados según se escribe, el ámbito
+  «Todo / En esta carpeta» dentro de una carpeta y **fichas de filtro** «Tipo» y «Modificado». Ya no hay pestaña de buscar.
+- **Avatar de la cuenta** arriba a la derecha (la inicial de la instalación, con un color fijo para cada dirección): abre Ajustes.
+- **Carpeta**: arriba el orden («Nombre ↑», «Modificado», «Tamaño»; las carpetas siempre primero) y el conmutador lista/cuadrícula;
+  **filas de una línea con «⋯»**; en cuadrícula, **fichas** para las carpetas y **tarjetas con miniatura** para los archivos; **«+»
+  flotante** (carpeta nueva, subir de Archivos, de Fotos o hacer una foto); vacío con su acción y filas grises mientras carga.
+- **«⋯» abre una hoja desde abajo** (media altura, con asa): la miniatura, tres acciones rápidas (compartir, destacar, sin conexión),
+  el resto de acciones, la información y la papelera la última.
+- **Selección múltiple** («Seleccionar» en el menú «Más» o en el menú contextual): las barras de arriba y de pestañas dejan sitio a
+  «Todo / Hecho» y a una barra de acciones (mover, destacar, sin conexión, papelera). Mantener pulsado sigue abriendo el menú contextual
+  (lo de Apple) en vez de seleccionar (lo de Drive): en el menú está «Seleccionar».
+- **Miniaturas de verdad** (QuickLook) de lo que ya está en el aparato (marcado sin conexión o abierto alguna vez); de lo demás, el
+  símbolo de su tipo en su color. La app no baja nada para pintarlas: lo pide el servidor (ver abajo).
+- **Compartir** en una hoja con un solo botón destacado abajo («Crear el enlace»), y luego «Copiar» y «Mandar…»; **emparejar** con su
+  presentación, los campos y «Emparejar» abajo, siempre a la vista (`safeAreaBar`), y también con Intro.
+- **Subidas y avisos** en tarjetas de cristal encima de la barra de pestañas.
+- «Favoritos» pasa a llamarse **Destacados** (lo de Drive); lo que se guarda en el aparato es lo mismo.
+
+Las capturas de antes y de después (claro, oscuro y letra muy grande) las saca `guion/capturas.sh` con `Pruebas/UI/CapturasUITests.swift`
+sobre una unidad de muestra inventada (`pruebas-reales/muestras.mjs`), en el simulador y contra la puerta y Archivos de verdad.
+
+### Lo que le pediría al servidor de Archivos
+
+1. **Miniaturas** (`GET /miniatura?id=&lado=`): sin ellas, la cuadrícula solo enseña la miniatura de lo que ya está en el aparato.
+2. **Destacados y recientes en el servidor**, para que sean los mismos en todos los aparatos y en la web (hoy son de cada aparato).
+3. **El espacio usado y el total**, para enseñarlo como Drive (en Ajustes o debajo de «Mi unidad»).
+4. **Compartido conmigo** no existe (una instalación es de una persona): «Compartidos» son los enlaces que se han creado. Si el servidor
+   diera los enlaces de **todos** los aparatos (`GET /enlaces` sin filtrar por aparato), la pestaña sería completa.
+5. **Quién y cuándo** (última apertura) por documento, para ordenar Recientes por uso real y no por lo abierto en este iPhone.
 - **Permisos** (API §3): sin `gestionar` no hay botón de añadir ni acciones que cambien nada; sin `enviar` no se comparte. Un 401 borra la
   clave y pide emparejar (§4.2.4).
 - **HTTP solo para `127.0.0.1`** (`NSAllowsLocalNetworking`, para el arnés); una instalación de verdad va por HTTPS.
@@ -112,7 +151,7 @@ No se ha cambiado `AteneaKit`; esto vive en la app y convendría subirlo:
 
 ## Pruebas
 
-70 pruebas (XCTest) en el simulador iPhone 17e:
+70 pruebas (XCTest) en el simulador iPhone 17e, más la de capturas (que solo corre con `guion/capturas.sh`):
 
 - **Contra el juguete** (59, `./guion/pruebas.sh`): modelos y rutas (6), el buzón de la extensión (4), el cliente por HTTP de verdad en
   127.0.0.1 (9: rutas, idempotencia, mover/copiar/papelera/recuperar por ID, una carpeta entera, descargar, compartir y revocar, los
@@ -140,5 +179,5 @@ No se ha cambiado `AteneaKit`; esto vive en la app y convendría subirlo:
 - **La cámara y el lector de QR**: el simulador no tiene cámara (la app no ofrece «Hacer una foto» si no la hay). Elegir de Fotos y de
   Archivos son los selectores del sistema y no se han automatizado; lo que hacen después (copiar y encolar) sí está probado.
 - **El Llavero y el grupo de apps de verdad**: `guion/pruebas-firmadas.sh` firma ad-hoc para eso, pero la tanda de este PR es sin firmar.
-- **El aspecto fino**: se comprueba que todo se pinta (claro, oscuro, letra de accesibilidad) y la interfaz funciona; no hay capturas de
-  referencia.
+- **El aspecto fino**: se comprueba que todo se pinta (claro, oscuro, letra de accesibilidad) y la interfaz funciona; las capturas se
+  miran a ojo (no hay comparación automática de imágenes).

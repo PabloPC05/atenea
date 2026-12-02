@@ -1151,6 +1151,8 @@ public final class EstadoApp {
 
     /// Sin red se usa lo guardado y se dice; un rechazo del servidor se enseña tal cual.
     private func caerEnLaCopia(_ error: any Error, hacer: () async -> Void) async {
+        // Una carga cancelada (la pantalla que la pidió se ha ido) no es un fallo: no se dice nada.
+        if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
         if Self.esSinConexion(error) {
             sinConexion = true
             await hacer()

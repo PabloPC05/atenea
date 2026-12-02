@@ -31,7 +31,7 @@ final class ModelosPruebas: XCTestCase {
 
     func testUnEnlaceRecienCreadoTraeSuURLyElListadoNo() throws {
         let creado = try leer(Enlace.self, #"""
-        {"id":"e_9y3zfjcj","tipo":"descarga","documento":"f_taw2fbtm","ruta":"Documentos/sonda.txt","carpeta":null,"nombre":null,"creado":"2026-12-02T19:14:48Z","caduca":"2026-12-02T20:14:48Z","usos":1,"usos_hechos":0,"revocado":null,"usado":null,"ip":null,"bytes":null,"caducado":false,"vivo":true,"url":"https://atenea.ejemplo.com/api/v1/archivos/compartido/abc","token":"abc"}
+        {"id":"e_9y3zfjcj","tipo":"descarga","documento":"f_taw2fbtm","ruta":"Documentos/sonda.txt","carpeta":null,"nombre":null,"creado":"2026-12-02T19:14:48Z","caduca":"2099-12-02T20:14:48Z","usos":1,"usos_hechos":0,"revocado":null,"usado":null,"ip":null,"bytes":null,"caducado":false,"vivo":true,"url":"https://atenea.ejemplo.com/api/v1/archivos/compartido/abc","token":"abc"}
         """#)
         XCTAssertEqual(creado.url, "https://atenea.ejemplo.com/api/v1/archivos/compartido/abc")
         XCTAssertEqual(creado.estadoLegible, "Activo")
@@ -68,7 +68,7 @@ final class ModelosPruebas: XCTestCase {
         XCTAssertFalse(RutaArchivos.nombreValido("a/b"))
         XCTAssertFalse(RutaArchivos.nombreValido(".."))
         XCTAssertFalse(RutaArchivos.nombreValido("   "))
-        XCTAssertEqual(RutaArchivos.titulo(""), "Archivos")
+        XCTAssertEqual(RutaArchivos.titulo(""), "Mi unidad")
     }
 
     func testMoverUnElementoCambiaSuRutaYNoSuID() {

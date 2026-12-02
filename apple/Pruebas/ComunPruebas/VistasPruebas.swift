@@ -38,7 +38,7 @@ final class VistasPruebas: XCTestCase {
         let etiqueta = FilaDeElemento(elemento: pdf, marcado: true, favorito: true).etiqueta
         XCTAssertTrue(etiqueta.hasPrefix("presupuesto.pdf, archivo PDF"))
         XCTAssertTrue(etiqueta.contains("disponible sin conexión"))
-        XCTAssertTrue(etiqueta.contains("favorito"))
+        XCTAssertTrue(etiqueta.contains("destacado"))
         XCTAssertTrue(FilaDeElemento(elemento: carpeta).etiqueta.contains("carpeta"))
     }
 

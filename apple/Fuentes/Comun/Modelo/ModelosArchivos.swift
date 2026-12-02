@@ -380,10 +380,10 @@ public enum RutaArchivos {
         return !limpio.isEmpty && limpio != "." && limpio != ".." && !limpio.contains("/") && !limpio.hasPrefix(".")
     }
 
-    /// El nombre que se ve de una carpeta: la raíz es «Archivos».
+    /// El nombre que se ve de una carpeta: la raíz es «Mi unidad» (como en un Drive; «Archivos» es el nombre de la app).
     public static func titulo(_ carpeta: String) -> String {
         let limpia = limpiar(carpeta)
-        return limpia.isEmpty ? "Archivos" : nombre(limpia)
+        return limpia.isEmpty ? "Mi unidad" : nombre(limpia)
     }
 }
 

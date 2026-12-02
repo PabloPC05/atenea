@@ -20,6 +20,26 @@ public struct VistaAjustes: View {
 
     public var body: some View {
         Form {
+            Section {
+                VStack(spacing: 10) {
+                    AvatarDeCuenta(texto: estado.credencial?.servidor.host() ?? "?", tamano: 72)
+                    VStack(spacing: 2) {
+                        Text(estado.credencial?.servidor.host() ?? "Sin emparejar")
+                            .font(.title2.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                        if let credencial = estado.credencial {
+                            Text(credencial.nombre)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+            }
+            .listRowBackground(Color.clear)
+
             Section("Instalación") {
                 if let credencial = estado.credencial {
                     LabeledContent("Servidor", value: credencial.servidor.absoluteString)
@@ -30,18 +50,13 @@ public struct VistaAjustes: View {
                     Text("Este iPhone no está emparejado todavía.")
                         .foregroundStyle(.secondary)
                 }
-                Button(estado.emparejado ? "Emparejar otra instalación" : "Emparejar este iPhone") {
-                    alEmparejar()
-                }
                 if estado.necesitaEmparejar {
-                    Text("La instalación ya no reconoce este iPhone: empareja otra vez con un código nuevo.")
+                    Label("La instalación ya no reconoce este iPhone: empareja otra vez con un código nuevo.", systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(.orange)
                 }
-                if estado.emparejado {
-                    Button("Desemparejar", role: .destructive) {
-                        estado.desemparejar()
-                    }
+                Button(estado.emparejado ? "Emparejar otra instalación" : "Emparejar este iPhone") {
+                    alEmparejar()
                 }
             }
 
@@ -116,10 +131,14 @@ public struct VistaAjustes: View {
                 Text("La copia en este iPhone")
             }
 
-            Section {
-                Text("Atenea es software libre (AGPL-3.0). Esta app solo habla con tu instalación.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if estado.emparejado {
+                Section {
+                    Button("Desemparejar este iPhone", role: .destructive) {
+                        estado.desemparejar()
+                    }
+                } footer: {
+                    Text("Atenea es software libre (AGPL-3.0). Esta app solo habla con tu instalación.")
+                }
             }
         }
         .navigationTitle("Ajustes")

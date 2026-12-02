@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0
-// Compartir con enlace (API §5.3): con caducidad, de un solo uso o de varios, y revocable. Y la lista de todos los enlaces.
+// Compartir con enlace (API §5.3): con caducidad, de un solo uso o de varios, y revocable. Y «Compartidos»: todos los enlaces.
 
 import AteneaKit
 import SwiftUI
@@ -23,7 +23,7 @@ public enum Caducidad: Int, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Crear un enlace para un documento y ver (y revocar) los que ya tiene.
+/// La hoja de compartir: crear un enlace para un documento y ver (y revocar) los que ya tiene.
 public struct VistaCompartirEnlace: View {
     @Bindable var estado: EstadoApp
     public var elemento: Elemento
@@ -45,24 +45,47 @@ public struct VistaCompartirEnlace: View {
         NavigationStack {
             Form {
                 Section {
-                    Label(elemento.titulo, systemImage: TipoVisual.simbolo(elemento))
-                        .font(.headline)
+                    HStack(spacing: 12) {
+                        IconoDeElemento(elemento: elemento, tamano: 34)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(elemento.titulo)
+                                .font(.headline)
+                                .lineLimit(2)
+                            Text("Cualquiera con el enlace podrá descargarlo, sin cuenta.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+
                 if let creado, let texto = creado.url, let url = URL(string: texto) {
                     Section {
                         Text(texto)
                             .font(.callout.monospaced())
                             .textSelection(.enabled)
                             .accessibilityLabel("Enlace creado")
-                        Button {
-                            Portapapeles.copiar(texto)
-                            estado.avisar("Enlace copiado.")
-                        } label: { Label("Copiar el enlace", systemImage: "doc.on.doc") }
-                        ShareLink(item: url, subject: Text(elemento.titulo)) {
-                            Label("Mandar el enlace…", systemImage: "square.and.arrow.up")
+                        HStack(spacing: 12) {
+                            Button {
+                                Portapapeles.copiar(texto)
+                                estado.avisar("Enlace copiado.")
+                            } label: {
+                                Label("Copiar", systemImage: "doc.on.doc").frame(maxWidth: .infinity)
+                            }
+                            .accessibilityLabel("Copiar el enlace")
+                            ShareLink(item: url, subject: Text(elemento.titulo)) {
+                                Label("Mandar…", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
+                            }
+                            .accessibilityLabel("Mandar el enlace…")
                         }
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.large)
                     } header: {
-                        Text("Enlace listo")
+                        Label("Enlace listo", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
                     } footer: {
                         Text("Este enlace solo se enseña ahora: el servidor no lo guarda. \(resumen(creado))")
                     }
@@ -71,23 +94,14 @@ public struct VistaCompartirEnlace: View {
                         Picker("Caduca en", selection: $caducidad) {
                             ForEach(Caducidad.allCases) { Text($0.titulo).tag($0) }
                         }
-                        Toggle("Un solo uso", isOn: $unSoloUso)
+                        Toggle("Un solo uso", isOn: $unSoloUso.animation())
                         if !unSoloUso {
                             Stepper("Se puede usar \(usos) veces", value: $usos, in: 2 ... 1000)
                         }
+                    } header: {
+                        Text("El enlace")
                     } footer: {
-                        Text("Quien tenga el enlace podrá descargar el archivo sin cuenta hasta que caduque, se gaste o lo revoques.")
-                    }
-                    Section {
-                        Button {
-                            Task { await crear() }
-                        } label: {
-                            HStack {
-                                Label("Crear el enlace", systemImage: "link.badge.plus")
-                                if creando { ProgressView().controlSize(.small) }
-                            }
-                        }
-                        .disabled(creando)
+                        Text("Vale hasta que caduque, se gaste o lo revoques.")
                     }
                 }
 
@@ -108,11 +122,35 @@ public struct VistaCompartirEnlace: View {
                     }
                 }
             }
+            .safeAreaBar(edge: .bottom) {
+                if creado == nil {
+                    Button {
+                        Task { await crear() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if creando { ProgressView().tint(.white) }
+                            Text(creando ? "Creando el enlace…" : "Crear el enlace")
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    .disabled(creando)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
+                }
+            }
             .navigationTitle("Compartir")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Hecho") { cerrar() }
+                if creado == nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancelar") { cerrar() }
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Hecho") { cerrar() }
+                    }
                 }
             }
             .task {
@@ -120,6 +158,7 @@ public struct VistaCompartirEnlace: View {
                 await estado.cargarEnlaces()
             }
         }
+        .presentationDragIndicator(.visible)
     }
 
     private func crear() async {
@@ -135,7 +174,8 @@ public struct VistaCompartirEnlace: View {
     }
 }
 
-/// Una fila de un enlace: a qué apunta, su estado y cuándo caduca.
+/// Una fila de un enlace: a qué apunta (con el icono de su tipo), cuándo caduca y cuántas veces se ha usado, y su estado (con
+/// símbolo y texto, no solo color).
 public struct FilaDeEnlace: View {
     public var enlace: Enlace
     public var mostrarRuta: Bool
@@ -145,40 +185,45 @@ public struct FilaDeEnlace: View {
         self.mostrarRuta = mostrarRuta
     }
 
+    private var activo: Bool { enlace.vivo && enlace.revocado == nil }
+
     public var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: enlace.tipo == "subida" ? "tray.and.arrow.down" : "link")
-                .foregroundStyle(enlace.vivo && enlace.revocado == nil ? Color.accentColor : Color.secondary)
-                .frame(width: 28)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 14) {
+            if mostrarRuta {
+                let ruta = enlace.ruta ?? enlace.id
+                IconoDeElemento(elemento: Elemento(tipo: enlace.tipo == "subida" ? "carpeta" : "archivo", titulo: RutaArchivos.nombre(ruta), ruta: ruta),
+                                tamano: 30)
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 if mostrarRuta {
                     Text(RutaArchivos.nombre(enlace.ruta ?? enlace.id))
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
                 }
-                Text(detalle)
-                    .font(.caption)
+                // El estado con su símbolo y su palabra (no solo el color), y luego los usos y la caducidad.
+                (Text(Image(systemName: activo ? "link" : "link.badge.minus")) + Text(" \(enlace.estadoLegible)"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(activo ? Color.green : Color.secondary)
+                    + Text(" · \(detalle)")
+                    .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            Text(enlace.estadoLegible)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background((enlace.vivo && enlace.revocado == nil ? Color.green : Color.gray).opacity(0.15), in: Capsule())
+            Spacer(minLength: 0)
         }
+        .padding(.vertical, 6)
         .accessibilityElement(children: .combine)
     }
 
     private var detalle: String {
         var partes: [String] = []
+        if enlace.tipo == "subida" { partes.append("Para subir") }
         partes.append(enlace.usos == 1 ? "Un solo uso" : "\(enlace.usosHechos) de \(enlace.usos) usos")
         if let caduca = enlace.caduca { partes.append("caduca \(FechaCorta.texto(caduca))") }
         return partes.joined(separator: " · ")
     }
 }
 
-/// Todos los enlaces que ha creado este aparato, para revocarlos.
+/// «Compartidos»: los enlaces que ha creado este aparato, para ver cómo van y revocarlos.
 public struct VistaEnlaces: View {
     @Bindable var estado: EstadoApp
 
@@ -189,34 +234,55 @@ public struct VistaEnlaces: View {
     public var body: some View {
         List {
             ForEach(estado.enlaces) { enlace in
-                FilaDeEnlace(enlace: enlace)
-                    .swipeActions {
-                        if enlace.revocado == nil {
-                            Button("Revocar", role: .destructive) { Task { await estado.revocar(enlace) } }
-                        }
-                    }
-                    .contextMenu {
-                        if enlace.revocado == nil {
+                HStack(spacing: 0) {
+                    FilaDeEnlace(enlace: enlace)
+                    if enlace.revocado == nil {
+                        Menu {
                             Button(role: .destructive) { Task { await estado.revocar(enlace) } } label: {
                                 Label("Revocar", systemImage: "link.badge.minus")
                             }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Más acciones del enlace")
+                    } else {
+                        Color.clear.frame(width: 44, height: 44)
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 6))
+                .swipeActions {
+                    if enlace.revocado == nil {
+                        Button("Revocar", role: .destructive) { Task { await estado.revocar(enlace) } }
+                    }
+                }
+                .contextMenu {
+                    if enlace.revocado == nil {
+                        Button(role: .destructive) { Task { await estado.revocar(enlace) } } label: {
+                            Label("Revocar", systemImage: "link.badge.minus")
                         }
                     }
-                    .accessibilityAction(named: "Revocar") { Task { await estado.revocar(enlace) } }
+                }
+                .accessibilityAction(named: "Revocar") { Task { await estado.revocar(enlace) } }
             }
         }
+        .listStyle(.plain)
         .overlay {
             if estado.enlaces.isEmpty {
                 VistaVacia(
-                    simbolo: "link",
-                    titulo: estado.puedeCompartir ? "Sin enlaces" : "Sin permiso para compartir",
+                    simbolo: "person.2",
+                    titulo: estado.puedeCompartir ? "Nada compartido" : "Sin permiso para compartir",
                     detalle: estado.puedeCompartir
-                        ? "Los enlaces que crees para compartir archivos salen aquí, con su caducidad y sus usos."
+                        ? "Toca «⋯» en un archivo y elige «Compartir»: los enlaces salen aquí, con su caducidad y sus usos."
                         : "Este iPhone puede ver tus archivos, pero no compartirlos: el dueño eligió sus permisos al emparejarlo."
                 )
             }
         }
-        .navigationTitle("Enlaces")
+        .navigationTitle("Compartidos")
+        .modifier(BuscadorDeArchivos(estado: estado, carpeta: "", siempreVisible: true))
         .refreshable { await estado.cargarEnlaces() }
         .task { await estado.cargarEnlaces() }
     }
