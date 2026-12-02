@@ -112,6 +112,33 @@ test("3.1: la misma Idempotency-Key por las dos formas de la ruta que documenta 
     }
 });
 
+test("3.1: la misma clave por las dos formas de `deshacer_envio`: se deshace una vez y las dos contestan lo mismo", { timeout: 60_000 }, async () => {
+    // La otra acción con dos formas de la ruta (`POST /acciones/deshacer_envio` con el id en el cuerpo y `POST /envios/<id>/deshacer`):
+    // la clave lleva la acción **y su objeto**, así que las dos son la misma clave. Si fueran dos, la segunda contestaría
+    // `409 no_se_puede_deshacer` (el primer deshacer ya lo hizo) en vez de la misma respuesta.
+    const s = await montar();
+    const api = await s.apiDe(s.motor);
+    try {
+        const r = await s.motorCon({}, { retencionMs: 60_000 }).llamar("enviar", { ...CUERPO, retener_segundos: 60 });
+        assert.equal(r.estado, "retenido", JSON.stringify(r));
+        const una = await api.pedir("POST", "/api/v1/correo/acciones/deshacer_envio", {
+            cuerpo: { id: r.envio }, permisos: ["gestionar"], idempotencia: "la-misma-del-deshacer"
+        });
+        assert.equal(una.estado, 200, una.texto);
+        assert.equal(una.json.estado, "deshecho", una.texto);
+        const otra = await api.pedir("POST", `/api/v1/correo/envios/${r.envio}/deshacer`, {
+            cuerpo: null, permisos: ["gestionar"], idempotencia: "la-misma-del-deshacer"
+        });
+        assert.equal(otra.estado, 200, `la segunda forma contestó ${otra.estado}: ${otra.texto}`);
+        assert.deepEqual(otra.json, una.json, "las dos formas tienen que contestar lo mismo");
+        assert.equal(s.almacen.envio(r.envio).estado, "deshecho");
+        assert.equal(s.smtp.recibidos.length, 0);
+    } finally {
+        await api.cerrar();
+        await s.cerrar();
+    }
+});
+
 test("3.2: la reserva de la clave que se quedó sin atar a su envío: el reintento no crea otro correo", { timeout: 60_000 }, async () => {
     // El estado que dejaba una caída (o un `SQLITE_BUSY` que se tragaba el `catch`) entre `guardarEnvio` y el atado de la clave: la
     // reserva `en_curso` **sin `envio`** y el envío ya en la cola. El reintento pasados los cinco minutos creaba otro correo.
