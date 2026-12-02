@@ -123,6 +123,7 @@ let
         grupo = s.serviceConfig.Group;
         carpeta = s.serviceConfig.StateDirectory;
         modoCarpeta = s.serviceConfig.StateDirectoryMode;
+        umask = s.serviceConfig.UMask;
         credenciales = s.serviceConfig.LoadCredential;
         protectSystem = s.serviceConfig.ProtectSystem;
         protectHome = s.serviceConfig.ProtectHome;

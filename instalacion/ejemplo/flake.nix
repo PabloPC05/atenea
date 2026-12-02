@@ -9,11 +9,28 @@
   # la raíz del mismo repo, así que hacen falta **dos** entradas: una URL da una sola raíz.
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    atenea.url = "github:PabloPC05/atenea?dir=instalacion";
-    atenea-puerta.url = "github:PabloPC05/atenea";
-    atenea-correo.url = "github:PabloPC05/atenea-correo";
-    atenea-archivos.url = "github:PabloPC05/atenea-archivos";
-    atenea-memoria.url = "github:PabloPC05/atenea-memoria";
+    # Todas siguen al `nixpkgs` de arriba (`follows`): una sola versión de Node y de las bibliotecas, en vez de una por pieza
+    # (los flakes de archivos y de memoria ni siquiera fijan la suya, así que sin esto cada `nix flake update` les cambia el suelo).
+    atenea = {
+      url = "github:PabloPC05/atenea?dir=instalacion";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    atenea-puerta = {
+      url = "github:PabloPC05/atenea";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    atenea-correo = {
+      url = "github:PabloPC05/atenea-correo";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    atenea-archivos = {
+      url = "github:PabloPC05/atenea-archivos";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    atenea-memoria = {
+      url = "github:PabloPC05/atenea-memoria";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -63,7 +80,8 @@
               # Las apps escuchan solo en la propia máquina y delante va este Caddy: no hay que abrir el puerto fuera.
               abrirPuerto = false;
 
-              puerta.paquete = atenea-puerta.packages.${sistema}.default;
+              # El paquete de la puerta se llama `puerta` (el flake de la puerta no tiene `default`); los demás, `default`.
+              puerta.paquete = atenea-puerta.packages.${sistema}.puerta;
               correo.paquete = atenea-correo.packages.${sistema}.default;
               archivos.paquete = atenea-archivos.packages.${sistema}.default;
               memoria.paquete = atenea-memoria.packages.${sistema}.default;

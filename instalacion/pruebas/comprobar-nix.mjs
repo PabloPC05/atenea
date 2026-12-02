@@ -141,6 +141,7 @@ function principal() {
 		mirar(datos.grupo === donde, `${donde}: grupo ${datos.grupo}`);
 		mirar(datos.carpeta === DATOS[pieza], `${donde}: carpeta de datos «${datos.carpeta}» y tiene que ser ${DATOS[pieza]}`);
 		mirar(datos.modoCarpeta === "0700", `${donde}: la carpeta queda en ${datos.modoCarpeta}`);
+		mirar(datos.umask === "0077", `${donde}: UMask ${datos.umask} y lo que crea tiene que ser solo suyo (0077)`);
 		mirar(
 			JSON.stringify(datos.credenciales) === JSON.stringify(credencialesEsperadas(pieza)),
 			`${donde}: credenciales ${JSON.stringify(datos.credenciales)}`
@@ -295,12 +296,10 @@ function principal() {
 	const conDesarrollo = evaluar("resumen", `apns = "${apns}"; apnsEntorno = "desarrollo"`);
 	mirar(conDesarrollo.configuracionPuerta?.avisos?.entorno === "desarrollo", "avisos.entorno no sigue a la opción");
 
-	// 5. Lo que el módulo tiene que rechazar: sin dominio, sin una de las claves, con la .p8 que no está y sin ninguna pieza.
+	// 5. Lo que el módulo tiene que rechazar: sin dominio, la .p8 sin equipo/keyId/tema y sin ninguna pieza. Que falte el archivo de
+	// una clave no se rechaza al evaluar (en una evaluación pura `pathExists` no ve nada fuera del almacén): lo comprueba la
+	// prueba de la máquina virtual (`pruebas/real/`), donde systemd se niega a arrancar la pieza.
 	evaluarQueFalla("sin dominio", "dominio = null", /services\.atenea\.dominio/);
-	evaluarQueFalla("sin la clave del correo", 'claveCorreo = "/no/existe/clave-correo"', /clave compartida|no existe/);
-	evaluarQueFalla("sin la clave de los archivos", 'claveArchivos = "/no/existe/clave-archivos"', /clave compartida|no existe/);
-	evaluarQueFalla("sin la clave de la memoria", 'claveMemoria = "/no/existe/clave-memoria"', /clave compartida|no existe/);
-	evaluarQueFalla("sin la .p8 que se pide", 'apns = "/no/existe/apns.p8"', /apns\.claveArchivo|no existe/);
 	evaluarQueFalla("con la .p8 pero sin equipo", `apns = "${apns}"; apnsEquipo = ""`, /equipo|avisos/);
 	evaluarQueFalla("con la .p8 pero sin keyId", `apns = "${apns}"; apnsKeyId = ""`, /keyId|avisos/);
 	evaluarQueFalla("con la .p8 pero sin tema", `apns = "${apns}"; apnsTema = ""`, /tema|avisos/);
@@ -331,4 +330,4 @@ console.log("  credenciales: una clave por app (clave-correo, clave-archivos, cl
 console.log("  variables de verdad: ATENEA_CORREO_*, ATENEA_ARCHIVOS_*, ATENEA_CONFIG/ATENEA_ORIGEN/ATENEA_CONFIAR_PROXY y [atenea] en el config.toml");
 console.log("  cortafuegos: cerrado (abrirPuerto = false); con abrirPuerto = true, 8790");
 console.log("  avisos: el bloque «avisos» del puerta.json (equipo, keyId, tema y entorno) cuando hay .p8");
-console.log("  y rechaza: sin dominio, sin alguna de las tres claves, con una .p8 que no está, con la .p8 sin equipo/keyId/tema y sin ninguna pieza");
+console.log("  y rechaza: sin dominio, con la .p8 sin equipo/keyId/tema y sin ninguna pieza");
