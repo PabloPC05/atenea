@@ -34,11 +34,14 @@ const SIN_FIRMA = "Falta la firma de la puerta: esta petición no viene de ella.
  * Que vengan las cuatro cabeceras, sin comprobar el HMAC (que necesita el sha256 del cuerpo). Es lo barato y se hace
  * **antes de leer el cuerpo**: así una subida sin firma se rechaza con 401 en el acto, en vez de escribir en disco todo
  * lo que alguien quiera mandar para recibir el 401 al final.
+ *
+ * `X-Atenea-Permisos` puede venir **vacía**: es lo que manda la puerta en una ruta pública —sujeto `anonimo` y sin
+ * permisos, contrato §3—, y una cabecera vacía no es una cabecera que falte. Vacía de verdad (sin la cabecera) no hay
+ * firma que valga.
  */
 export function exigirCabecerasDeLaPuerta(cabeceras) {
-  if (!cabeceras["x-atenea-sujeto"] || !cabeceras["x-atenea-permisos"] || !cabeceras["x-atenea-hora"] || !cabeceras["x-atenea-firma"]) {
-    throw sinFirma(SIN_FIRMA);
-  }
+  const faltan = ["x-atenea-sujeto", "x-atenea-permisos", "x-atenea-hora", "x-atenea-firma"].filter((nombre) => cabeceras[nombre] === undefined || cabeceras[nombre] === null);
+  if (faltan.length > 0) throw sinFirma(SIN_FIRMA);
 }
 
 /**
@@ -74,7 +77,10 @@ export function comprobarFirma({ clave, cabeceras, metodo, rutas, sha256Cuerpo, 
   const firma = cabeceras["x-atenea-firma"];
 
   exigirCabecerasDeLaPuerta(cabeceras);
-  if (!/^(sesion|dispositivo|agente):.+$/.test(sujeto)) throw sinFirma("El sujeto de la petición no tiene la forma del contrato.");
+  // `anonimo` es el sujeto con el que la puerta pasa una ruta pública (§3): sin sesión y **sin permisos**. Se acepta
+  // su firma como cualquier otra; lo que no se acepta es un `anonimo` con permisos, que sería una puerta que regala.
+  if (!/^(?:anonimo|(?:sesion|dispositivo|agente):.+)$/.test(sujeto)) throw sinFirma("El sujeto de la petición no tiene la forma del contrato.");
+  if (sujeto === "anonimo" && String(permisos ?? "").trim() !== "") throw sinFirma("Un sujeto anónimo llega sin permisos: la puerta no le da ninguno.");
   if (!/^\d+$/.test(String(hora))) throw sinFirma("La hora de la petición no es un número de milisegundos.");
   const desfase = Math.abs(ahora - Number(hora));
   if (desfase > desfaseMs) {

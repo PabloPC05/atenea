@@ -8,10 +8,11 @@
 // se aceptan las rutas con el prefijo de la app (`/api/v1/archivos/buscar`, tal como llegan si se llama directo) y sin
 // él (`/buscar`, tal como las deja la puerta al quitarlo), y la firma vale con cualquiera de las dos formas.
 //
-// Lo público (`/compartido/<token>`, y `/publico/<token>` como alias) se atiende antes de mirar la firma: el token es la
-// credencial. El contrato (§3, v0.3) dice que la puerta pasa las rutas públicas con `X-Atenea-Sujeto: anonimo` y sin
-// permisos; si llegan firmadas se aceptan igual (las cabeceras no se miran) y si la puerta las deja pasar sin firmar,
-// también. Está contado en docs/API.md.
+// **Todo va firmado por la puerta** (§3, §4.4), también la web y lo público: la única excepción es `/salud`. La puerta
+// firma las rutas públicas sin sesión, con `X-Atenea-Sujeto: anonimo` y sin permisos, y aquí se acepta esa firma como
+// cualquier otra; lo que decide quién ve un documento sigue siendo la puerta y el permiso «leer», no una cabecera que
+// no va firmada. Lo público (`/compartido/<token>`, y `/publico/<token>` como alias) sigue teniendo el token por
+// credencial: lo anónimo no tiene permisos, así que la API y la vista previa le contestan 403.
 
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
@@ -102,14 +103,25 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
   // La web de la app (los estáticos, el index.html de cualquier ruta, la vista previa y la página de un enlace).
   const web = crearWeb({ carpeta: config.web, config, indice, enlaces });
 
-  /** Sirve un enlace público: descarga, subida o un HEAD que no gasta el uso. */
-  async function atenderPublica({ req, res, metodo, token, url }) {
+  /**
+   * El enlace de un token, ya mirado: existe, no está revocado, no ha caducado y le quedan usos. Se mira **antes** de
+   * leer el cuerpo de una subida, para que un token que no vale no escriba ni un byte en disco.
+   */
+  function enlaceDe(token) {
     const fila = enlaces.porToken(token);
     if (!fila) throw noEsta("Este enlace no existe.");
     if (fila.revocado !== null) throw noEsta("Este enlace se ha revocado.");
     if (Date.parse(fila.caduca) <= Date.now()) throw noEsta("Este enlace ha caducado.");
     if (Number(fila.usos_hechos) >= Number(fila.usos)) throw noEsta("Este enlace ya se ha usado todas las veces que valía.");
+    return fila;
+  }
 
+  /**
+   * Sirve un enlace público: descarga, subida o un HEAD que no gasta el uso. `fila` es el enlace ya comprobado
+   * (`enlaceDe`) y `temporal` el cuerpo de una subida, que se guarda antes de mirar la firma porque la firma lleva su
+   * sha256. Quien llama se lleva el temporal (lo mueve a su sitio) y el `finally` de `atender` no encuentra nada.
+   */
+  async function atenderPublica({ req, res, metodo, token, fila, temporal, url }) {
     if (metodo === "HEAD") {
       // Un previsualizador que mire el enlace no se lo puede gastar: el HEAD dice lo que hay y no reclama el uso.
       const contestar = (extra) => {
@@ -163,23 +175,15 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
     }
 
     if ((metodo === "PUT" || metodo === "POST") && fila.tipo === "subida") {
-      const { temporal } = await aTemporal(req, {
-        carpeta: carpetaTemporal,
-        maximo: config.maxEnlace,
-        que: "El archivo de este enlace",
-      });
-      try {
-        const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
-        const nombre = url.searchParams.get("nombre") ?? fila.nombre;
-        const destino = operaciones.prepararDestino(fila.carpeta ?? "", nombre);
-        renameSync(temporal, destino.absoluta);
-        const fin = operaciones.terminarArchivo(destino);
-        enlaces.anotarBytes(reclamado.id, statSync(destino.absoluta).size);
-        responderJson(res, 201, { id: fin.id, ruta: fin.relativa, tamano: statSync(destino.absoluta).size });
-      } catch (error) {
-        rmSync(temporal, { force: true });
-        throw error;
-      }
+      if (temporal === null) throw new Fallo(400, "peticion_invalida", "La subida de este enlace va con el archivo en el cuerpo.");
+      // Si algo falla aquí (el destino, el `rename`), el temporal no se queda: lo borra el `finally` de `atender`.
+      const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
+      const nombre = url.searchParams.get("nombre") ?? fila.nombre;
+      const destino = operaciones.prepararDestino(fila.carpeta ?? "", nombre);
+      renameSync(temporal, destino.absoluta);
+      const fin = operaciones.terminarArchivo(destino);
+      enlaces.anotarBytes(reclamado.id, statSync(destino.absoluta).size);
+      responderJson(res, 201, { id: fin.id, ruta: fin.relativa, tamano: statSync(destino.absoluta).size });
       return;
     }
 
@@ -193,42 +197,46 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       const metodo = (req.method ?? "GET").toUpperCase();
       const { ruta, formas } = formasDeRuta(url.pathname, url.search);
 
-      // La web, antes de la API: los estáticos y el index.html llegan por `/<app>/…` (la cabecera de la puerta dice
-      // por dónde se entró) y no se firman; la vista previa y la página de un enlace, tampoco.
-      if (await web.atender(req, res, { metodo, ruta, url })) return;
-
-      // La salud no pide firma y no dice nada de nadie: es para el sistema que vigila el servicio.
+      // La salud no pide firma y no dice nada de nadie: es para el sistema que vigila el servicio. Ni el índice, ni la
+      // papelera, ni el último escaneo: eso es de la instalación y cambia solo (§3).
       if (ruta === "/salud" || ruta === "/salud/") {
-        responderJson(res, 200, { estado: "bien", app: "archivos", version, ...indice.estadisticas() });
+        responderJson(res, 200, { estado: "bien", app: "archivos", version });
         return;
       }
 
-      // Lo público: el token es la credencial, no hay firma de la puerta.
-      const publico = /^\/(?:compartido|publico)\/([^/]+)$/.exec(ruta);
-      if (publico) {
-        let token;
-        try {
-          token = decodeURIComponent(publico[1]);
-        } catch {
-          // `/publico/%zz` no es un token: un 404, no un 500 con su traza en el registro.
-          throw noEsta("Este enlace no existe.");
-        }
-        await atenderPublica({ req, res, metodo, token, url });
-        return;
-      }
-
-      // Lo barato primero: sin las cabeceras de la puerta, esto ya es un 401, y así no se lee el cuerpo entero (ni se
-      // escribe una subida en disco) para luego decir lo mismo. El HMAC se comprueba después, que necesita el sha256.
+      // Todo lo demás va firmado por la puerta, también la web y lo público (§3, §4.4). Lo barato primero: sin las
+      // cabeceras de la puerta, esto ya es un 401, y así no se lee el cuerpo entero (ni se escribe una subida en disco)
+      // para luego decir lo mismo. El HMAC se comprueba después, que necesita el sha256.
       exigirCabecerasDeLaPuerta(req.headers);
 
+      // Un enlace público: el token es la credencial. La página la decide el «Accept» y la sirve la web; una subida
+      // (PUT o POST) es del servidor, y su token se mira ya, antes de leer el cuerpo. Un token que no se puede ni
+      // decodificar (`%zz`) no es un 500: la página de «este enlace no vale», y un 404 si piden los bytes.
+      const publico = /^\/(?:compartido|publico)\/([^/]+)$/.exec(ruta);
+      let tokenPublico = null;
+      let filaPublica = null;
+      if (publico !== null) {
+        try {
+          tokenPublico = decodeURIComponent(publico[1]);
+        } catch {
+          tokenPublico = null;
+        }
+        if (tokenPublico !== null && (metodo === "PUT" || metodo === "POST")) filaPublica = enlaceDe(tokenPublico);
+      }
+
       const opciones = api.opcionesDe(metodo, ruta);
-      const esFlujo = opciones?.flujo === true;
+      const esSubidaPublica = filaPublica !== null && filaPublica.tipo === "subida";
+      const esFlujo = opciones?.flujo === true || esSubidaPublica;
       let cuerpo = Buffer.alloc(0);
       let sha256Cuerpo;
 
       if (esFlujo) {
-        const maximo = opciones.maximo?.() ?? config.maxSubida;
-        const resultado = await aTemporal(req, { carpeta: carpetaTemporal, maximo, que: "El archivo que se sube" });
+        const maximo = esSubidaPublica ? config.maxEnlace : opciones.maximo?.() ?? config.maxSubida;
+        const resultado = await aTemporal(req, {
+          carpeta: carpetaTemporal,
+          maximo,
+          que: esSubidaPublica ? "El archivo de este enlace" : "El archivo que se sube",
+        });
         temporal = resultado.temporal;
         sha256Cuerpo = resultado.sha256;
       } else {
@@ -251,10 +259,25 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
         throw sinFirma("Esta firma ya se usó: una petición firmada no se repite (cada una lleva su hora).");
       }
 
+      // La web: los estáticos, el index.html de cualquier ruta y la página de un enlace (con su hoja). Va firmada como
+      // todo lo demás —la puerta firma la petición de la web con la sesión del dueño, y la de una ruta pública con
+      // `anonimo`—, y ahora se atiende después de comprobar la firma y no antes.
+      if (await web.atender(req, res, { metodo, ruta, url })) return;
+
+      // Lo público que no es la página: la descarga y la subida de un enlace.
+      if (publico !== null) {
+        if (tokenPublico === null) throw noEsta("Este enlace no existe.");
+        await atenderPublica({ req, res, metodo, token: tokenPublico, fila: filaPublica ?? enlaceDe(tokenPublico), temporal, url });
+        return;
+      }
+
       // La vista previa de un documento (`/ver/<id>`): la pinta la web, pero va firmada y con el permiso «leer» como
       // cualquier lectura. Lo que decide quién ve un documento es la puerta, no una cabecera que no va firmada.
       const vista = /^\/ver\/([^/]+)$/.exec(ruta);
       if (vista !== null) {
+        if (metodo !== "GET" && metodo !== "HEAD") {
+          throw new Fallo(405, "metodo_no_vale", `Un documento se mira con GET: ${metodo} no vale para la vista previa.`);
+        }
         exigirPermiso(peticion.permisos, "leer");
         const id = vista[1];
         let documento;

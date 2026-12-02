@@ -5,12 +5,13 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ahoraIso, msAIso } from "../src/tiempo.mjs";
-import { cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto } from "./apoyo.mjs";
+import { cabecerasAnonimas, cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto } from "./apoyo.mjs";
 
 test("sin la firma de la puerta no se hace nada: 401 con el error del contrato", async () => {
   await conServidor(async ({ base, pedir }) => {
@@ -33,13 +34,119 @@ test("sin la firma de la puerta no se hace nada: 401 con el error del contrato",
 });
 
 test("/salud no pide firma y no dice nada de nadie", async () => {
-  await conServidor(async ({ base }) => {
+  // El sistema que vigila el servicio no tiene sesión ni firma: `/salud` contesta, y solo dice que está vivo. Antes
+  // contaba el índice (`total`, `enPapelera`, `sinHash`, `ultimoEscaneo`): cosas de la instalación que cambian solas y
+  // que su propia documentación decía que no salían de aquí (contrato §3).
+  await conServidor(async ({ base, pedir, config, indice }) => {
+    escribir(config.raiz, "Universidad/tasa.pdf", "%PDF-1.4\nuna tasa\n");
+    await indice.escanear();
+
     const respuesta = await fetch(`${base}/salud`);
     assert.equal(respuesta.status, 200);
     const datos = await respuesta.json();
+    assert.deepEqual(Object.keys(datos).sort(), ["app", "estado", "version"], "solo dice que está vivo");
     assert.equal(datos.estado, "bien");
     assert.equal(datos.app, "archivos");
     assert.ok(!JSON.stringify(datos).includes("archivos/"), "no cuenta rutas de nadie");
+
+    // Y no se inmuta cuando el índice cambia: mover algo a la papelera no se nota desde fuera.
+    const documento = await pedir({ ruta: "/id?ruta=Universidad/tasa.pdf" });
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: documento.datos.id } });
+    assert.deepEqual(await (await fetch(`${base}/salud`)).json(), datos, "ni el total ni la papelera salen por aquí");
+  });
+});
+
+test("la web también va firmada: sin firma, 401, y con la de lo anónimo, se sirve (§3)", async () => {
+  // El §3 dice que los servidores de las apps **solo aceptan peticiones firmadas por la puerta**, y que la única
+  // excepción es `/salud`. Las rutas de la web no estaban en esa lista: se servían sin firma y era
+  // `X-Atenea-Ruta-Original` (que no va firmada) la que decidía «esto es la web». La puerta firma también lo anónimo
+  // —sujeto `anonimo`, sin permisos—, así que la página de un enlace y su hoja llegan firmadas como todo lo demás.
+  const carpetaWeb = mkdtempSync(join(tmpdir(), "atenea-web-firma-"));
+  escribir(carpetaWeb, "index.html", '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Archivos</title></head><body><div id="raiz"></div></body></html>');
+  escribir(carpetaWeb, "estaticos/index-abc123.js", "console.log('web');");
+  escribir(carpetaWeb, "compartido.css", ":root { --acento: #2d5f4f; }");
+  try {
+    await conServidor(
+      async ({ base, pedir, config }) => {
+        const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=tasa.pdf", cuerpo: pdfConTexto("la tasa") });
+        const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id, usos: 3, caduca: 3600 } });
+        assert.equal(enlace.estado, 200);
+        const token = enlace.datos.token;
+
+        /** Lo que pide un navegador detrás de la puerta: la ruta de la web y la cabecera con la que se entró. */
+        const deLaWeb = [
+          ["/", "/archivos/"],
+          ["/index.html", "/archivos/index.html"],
+          ["/estaticos/index-abc123.js", "/archivos/estaticos/index-abc123.js"],
+          ["/compartido.css", "/archivos/compartido.css"],
+          ["/tasa.pdf", "/archivos/tasa.pdf"],
+          [`/compartido/${token}`, `/archivos/compartido/${token}`],
+          [`/compartido/${token}`, `/api/v1/archivos/compartido/${token}`],
+          ["/compartido/compartido.css", `/archivos/compartido/compartido.css`],
+        ];
+
+        // Sin firma, ni un byte de la web: 401 con el error del contrato.
+        for (const [ruta, original] of deLaWeb) {
+          const sinFirma = await fetch(`${base}${ruta}`, { headers: { accept: "text/html", "x-atenea-ruta-original": original } });
+          assert.equal(sinFirma.status, 401, `«${original}» sin firma no se sirve`);
+          assert.equal((await sinFirma.json()).error.codigo, "sin_firma");
+        }
+
+        // Con la firma de la sesión (lo que hace la puerta con la web), todo se sirve como siempre.
+        for (const [ruta, original] of deLaWeb) {
+          const conSesion = await pedir({ ruta, cabeceras: { accept: "text/html", "x-atenea-ruta-original": original } });
+          assert.equal(conSesion.estado, 200, `«${original}» con firma sí`);
+        }
+        assert.match((await pedir({ ruta: "/", cabeceras: { "x-atenea-ruta-original": "/archivos/" } })).texto, /<base href="\/archivos\/">/);
+        const estatico = await pedir({ ruta: "/estaticos/index-abc123.js", cabeceras: { accept: "text/javascript", "x-atenea-ruta-original": "/archivos/estaticos/index-abc123.js" } });
+        assert.equal(estatico.cabeceras.get("content-type"), "text/javascript; charset=utf-8", "el estático, con su tipo");
+
+        // Y con la firma de lo anónimo —sujeto `anonimo`, sin permisos, que es lo que manda la puerta en una ruta
+        // pública— el enlace se ve igual, que es lo que hace falta para abrirlo sin sesión.
+        const anonima = await pedir({ ruta: `/compartido/${token}`, sujeto: "anonimo", permisos: "", cabeceras: { accept: "text/html" } });
+        assert.equal(anonima.estado, 200, "la puerta firma lo público con `anonimo` y hay que aceptarlo");
+        assert.match(anonima.texto, /tasa\.pdf/);
+        const hojaAnonima = await pedir({ ruta: "/compartido/compartido.css", sujeto: "anonimo", permisos: "", cabeceras: { accept: "text/css" } });
+        assert.equal(hojaAnonima.estado, 200);
+        assert.equal(hojaAnonima.cabeceras.get("content-type"), "text/css; charset=utf-8");
+
+        // Pero lo anónimo no lee nada: sin permisos, la API y la vista previa son un 403.
+        for (const ruta of ["/archivos", `/ver/${enlace.datos.documento}`]) {
+          const sinPermiso = await pedir({ ruta, sujeto: "anonimo", permisos: "" });
+          assert.equal(sinPermiso.estado, 403, `«${ruta}» no se le enseña a lo anónimo`);
+          assert.equal(sinPermiso.datos.error.codigo, "sin_permiso");
+        }
+
+        // Y una firma de `anonimo` **con** permisos no se acepta: la puerta no le da ninguno a lo anónimo.
+        const regalada = await pedir({ ruta: `/compartido/${token}`, sujeto: "anonimo", permisos: "leer" });
+        assert.equal(regalada.estado, 401);
+        assert.equal(regalada.datos.error.codigo, "sin_firma");
+      },
+      { config: { web: carpetaWeb } },
+    );
+  } finally {
+    rmSync(carpetaWeb, { recursive: true, force: true });
+  }
+});
+
+test("la vista previa se mira con GET o HEAD: otro método es un 405", async () => {
+  // El bloque de `/ver/<id>` no miraba el método: `POST /ver/<id>` firmado y con «leer» devolvía los bytes del
+  // documento. Un documento se lee con GET (o se pregunta por él con HEAD), y lo demás se dice.
+  await conServidor(async ({ pedir }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=tasa.pdf", cuerpo: pdfConTexto("la tasa") });
+    const id = subida.datos.id;
+
+    for (const metodo of ["POST", "PUT", "DELETE", "PATCH"]) {
+      const respuesta = await pedir({ metodo, ruta: `/ver/${id}` });
+      assert.equal(respuesta.estado, 405, `${metodo} /ver/<id> no es una lectura`);
+      assert.equal(respuesta.datos.error.codigo, "metodo_no_vale");
+      assert.ok(!respuesta.texto.includes("%PDF-"), "y no se lleva el documento");
+    }
+
+    for (const metodo of ["GET", "HEAD"]) {
+      const respuesta = await pedir({ metodo, ruta: `/ver/${id}` });
+      assert.equal(respuesta.estado, 200, `${metodo} /ver/<id> sí`);
+    }
   });
 });
 
@@ -271,8 +378,8 @@ test("id, ruta, resolver y usos (§6)", async () => {
   });
 });
 
-test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma", async () => {
-  await conServidor(async ({ pedir, base, config }) => {
+test("los enlaces: se gastan una vez, caducan, se revocan y se sirven con la firma de lo anónimo", async () => {
+  await conServidor(async ({ pedir }) => {
     const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=compartido.txt", cuerpo: Buffer.from("solo para quien tenga el enlace") });
     const id = subida.datos.id;
 
@@ -282,39 +389,38 @@ test("los enlaces: se gastan una vez, caducan, se revocan y se sirven sin firma"
     assert.match(enlace.datos.url, /^https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/compartido\/[A-Za-z0-9_-]{43}$/);
     const rutaPublica = new URL(enlace.datos.url).pathname;
 
-    // Sin firma: el token es la credencial.
-    const descarga = await fetch(`${base}${rutaPublica}`);
-    assert.equal(descarga.status, 200);
-    assert.equal(await descarga.text(), "solo para quien tenga el enlace");
+    // Firmada como lo anónimo, que es lo que manda la puerta: el token es la credencial.
+    const descarga = await pedir({ ruta: rutaPublica, sujeto: "anonimo", permisos: "" });
+    assert.equal(descarga.estado, 200);
+    assert.equal(descarga.texto, "solo para quien tenga el enlace");
 
-    const segunda = await fetch(`${base}${rutaPublica}`);
-    assert.equal(segunda.status, 404, "un enlace de un solo uso no vale dos veces");
+    const segunda = await pedir({ ruta: rutaPublica, sujeto: "anonimo", permisos: "" });
+    assert.equal(segunda.estado, 404, "un enlace de un solo uso no vale dos veces");
 
     // Un HEAD no gasta el uso.
     const otro = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
     const rutaOtro = new URL(otro.datos.url).pathname;
-    const cabeza = await fetch(`${base}${rutaOtro}`, { method: "HEAD" });
-    assert.equal(cabeza.status, 200);
-    const despuesDelHead = await fetch(`${base}${rutaOtro}`);
-    assert.equal(despuesDelHead.status, 200, "el HEAD no se lo ha gastado");
+    const cabeza = await pedir({ metodo: "HEAD", ruta: rutaOtro, sujeto: "anonimo", permisos: "" });
+    assert.equal(cabeza.estado, 200);
+    const despuesDelHead = await pedir({ ruta: rutaOtro, sujeto: "anonimo", permisos: "" });
+    assert.equal(despuesDelHead.estado, 200, "el HEAD no se lo ha gastado");
 
     // Revocar: la siguiente ya no vale.
     const tercero = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id } });
     const revocado = await pedir({ metodo: "DELETE", ruta: `/compartir/${tercero.datos.id}` });
     assert.equal(revocado.estado, 200);
     assert.notEqual(revocado.datos.revocado, null);
-    const yaNo = await fetch(`${base}${new URL(tercero.datos.url).pathname}`);
-    assert.equal(yaNo.status, 404);
+    const yaNo = await pedir({ ruta: new URL(tercero.datos.url).pathname, sujeto: "anonimo", permisos: "" });
+    assert.equal(yaNo.estado, 404);
 
     // Uno corto (un minuto) sigue valiendo: el que caduca se prueba en su propio caso.
     const corto = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id, caduca: 60 } });
-    const todaviaVale = await fetch(`${base}${new URL(corto.datos.url).pathname}`);
-    assert.equal(todaviaVale.status, 200, "todavía le queda tiempo");
-    void config;
+    const todaviaVale = await pedir({ ruta: new URL(corto.datos.url).pathname, sujeto: "anonimo", permisos: "" });
+    assert.equal(todaviaVale.estado, 200, "todavía le queda tiempo");
 
     // El token no se puede inventar.
-    const inventado = await fetch(`${base}/api/v1/archivos/compartido/${"a".repeat(43)}`);
-    assert.equal(inventado.status, 404);
+    const inventado = await pedir({ ruta: `/api/v1/archivos/compartido/${"a".repeat(43)}`, sujeto: "anonimo", permisos: "" });
+    assert.equal(inventado.estado, 404);
   });
 });
 
@@ -324,30 +430,28 @@ test("un enlace que caduca de verdad deja de valer", async () => {
     const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id, caduca: 60 } });
     // Se hace pasar el tiempo: el enlace caducó hace un minuto.
     indice.bd.prepare("UPDATE enlaces SET caduca = ? WHERE id = ?").run(new Date(Date.now() - 60_000).toISOString(), enlace.datos.id);
-    const respuesta = await fetch(`${base}${new URL(enlace.datos.url).pathname}`);
-    assert.equal(respuesta.status, 404);
-    const cuerpo = await respuesta.json();
-    assert.match(cuerpo.error.mensaje, /caducado/);
+    const respuesta = await pedir({ ruta: new URL(enlace.datos.url).pathname, sujeto: "anonimo", permisos: "" });
+    assert.equal(respuesta.estado, 404);
+    assert.match(respuesta.datos.error.mensaje, /caducado/);
   });
 });
 
-test("un enlace de subida recibe el archivo sin firma, y se gasta", async () => {
-  await conServidor(async ({ pedir, base }) => {
+test("un enlace de subida recibe el archivo firmado como lo anónimo, y se gasta", async () => {
+  await conServidor(async ({ pedir }) => {
     await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Recibidos" } });
     const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { tipo: "subida", carpeta: "Recibidos", nombre: "desde-fuera.txt" } });
     assert.equal(enlace.estado, 200);
     const rutaPublica = new URL(enlace.datos.url).pathname;
 
-    const subida = await fetch(`${base}${rutaPublica}`, { method: "PUT", body: "lo que llega de fuera" });
-    assert.equal(subida.status, 201);
-    const datos = await subida.json();
-    assert.equal(datos.ruta, "Recibidos/desde-fuera.txt");
+    const subida = await pedir({ metodo: "PUT", ruta: rutaPublica, cuerpo: Buffer.from("lo que llega de fuera"), sujeto: "anonimo", permisos: "" });
+    assert.equal(subida.estado, 201);
+    assert.equal(subida.datos.ruta, "Recibidos/desde-fuera.txt");
 
     const leido = await pedir({ ruta: "/leer?ruta=Recibidos/desde-fuera.txt" });
     assert.equal(leido.datos.texto, "lo que llega de fuera");
 
-    const otraVez = await fetch(`${base}${rutaPublica}`, { method: "PUT", body: "otra cosa" });
-    assert.equal(otraVez.status, 404, "un enlace de subida de un solo uso");
+    const otraVez = await pedir({ metodo: "PUT", ruta: rutaPublica, cuerpo: Buffer.from("otra cosa"), sujeto: "anonimo", permisos: "" });
+    assert.equal(otraVez.estado, 404, "un enlace de subida de un solo uso");
   });
 });
 
@@ -552,14 +656,14 @@ test("un enlace simbólico a un archivo no saca el servidor de la carpeta raíz"
     assert.equal(buscado.estado, 200);
     assert.equal(buscado.datos.total, 0, "la búsqueda no puede leer lo que hay fuera de la raíz");
 
-    // Y la ruta pública, que no pide firma, tampoco: con un enlace creado a mano sobre esa ruta, da 404 sin el archivo.
+    // Y la ruta pública tampoco: con un enlace creado a mano sobre esa ruta, da 404 sin el archivo.
     const token = "t".repeat(43);
     indice.bd
       .prepare("INSERT INTO enlaces (id, token_sha256, tipo, archivo_id, ruta, carpeta, nombre, creado, caduca, usos, usos_hechos) VALUES (?, ?, 'descarga', ?, ?, NULL, ?, ?, ?, 1, 0)")
       .run("e_00000001", enlaces.hashToken(token), "f_00000001", "enlace.txt", "enlace.txt", ahoraIso(), msAIso(Date.now() + 3600 * 1000));
-    const publica = await fetch(`${base}/compartido/${token}`);
-    assert.equal(publica.status, 404);
-    assert.ok(!(await publica.text()).includes(SECRETO));
+    const publica = await pedir({ ruta: `/compartido/${token}`, sujeto: "anonimo", permisos: "" });
+    assert.equal(publica.estado, 404);
+    assert.ok(!publica.texto.includes(SECRETO));
   });
 });
 
@@ -611,9 +715,9 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y comp
 
     const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id, usos: 2, caduca: 3600 } });
     assert.equal(enlace.estado, 200);
-    const publico = await fetch(`${base}/compartido/${enlace.datos.token}`);
-    assert.equal(publico.status, 200, "y el enlace público, que es lo que más duele si no");
-    assert.equal(await publico.text(), contenido);
+    const publico = await pedir({ ruta: `/compartido/${enlace.datos.token}`, sujeto: "anonimo", permisos: "" });
+    assert.equal(publico.estado, 200, "y el enlace público, que es lo que más duele si no");
+    assert.equal(publico.texto, contenido);
 
     // La carpeta en NFD también se lista y se entra con su nombre en NFC.
     const carpeta = await pedir({ ruta: `/archivos?carpeta=${encodeURIComponent(`${enNfc}-carpeta`)}` });
@@ -673,17 +777,17 @@ test("el enlace público va por el ID del documento, no por su ruta", async () =
 
     // Se renombra: el enlace tiene que seguir valiendo.
     assert.equal((await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { id, nombre: "renombrado.txt" } })).estado, 200);
-    const porId = await fetch(`${base}${rutaPublica}`);
-    assert.equal(porId.status, 200, "el ID no ha cambiado: el enlace sigue siendo suyo");
-    assert.equal(await porId.text(), "el original");
+    const porId = await pedir({ ruta: rutaPublica, sujeto: "anonimo", permisos: "" });
+    assert.equal(porId.estado, 200, "el ID no ha cambiado: el enlace sigue siendo suyo");
+    assert.equal(porId.texto, "el original");
 
     // A la papelera, y otro archivo ocupa la ruta vieja: el enlace no puede servir al otro.
     assert.equal((await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id } })).estado, 200);
     const otro = await pedir({ metodo: "POST", ruta: "/subir?nombre=renombrado.txt", cuerpo: Buffer.from("otro archivo distinto") });
     assert.notEqual(otro.datos.id, id);
-    const muerto = await fetch(`${base}${rutaPublica}`);
-    assert.equal(muerto.status, 404, "está en la papelera: el enlace no vale, aunque su ruta esté ocupada");
-    assert.ok(!(await muerto.text()).includes("otro archivo"));
+    const muerto = await pedir({ ruta: rutaPublica, sujeto: "anonimo", permisos: "" });
+    assert.equal(muerto.estado, 404, "está en la papelera: el enlace no vale, aunque su ruta esté ocupada");
+    assert.ok(!muerto.texto.includes("otro archivo"));
   });
 });
 
@@ -789,22 +893,26 @@ test("la ruta pública se llama /compartido y /publico sigue valiendo; un token 
     const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id, usos: 2 } });
     const token = enlace.datos.token;
 
-    const porCompartido = await fetch(`${base}/compartido/${token}`);
-    assert.equal(porCompartido.status, 200);
-    const porPublico = await fetch(`${base}/publico/${token}`);
-    assert.equal(porPublico.status, 200, "el nombre viejo sigue valiendo");
+    const porCompartido = await pedir({ ruta: `/compartido/${token}`, sujeto: "anonimo", permisos: "" });
+    assert.equal(porCompartido.estado, 200);
+    const porPublico = await pedir({ ruta: `/publico/${token}`, sujeto: "anonimo", permisos: "" });
+    assert.equal(porPublico.estado, 200, "el nombre viejo sigue valiendo");
 
     // Y con la cabecera que manda un navegador, que es la que hace que la web pinte la página del enlace: un `%zz` es
     // la página de «este enlace no vale», nunca un 500.
     for (const ruta of ["/compartido/%zz", "/publico/%zz"]) {
-      const rota = await fetch(`${base}${ruta}`);
-      assert.equal(rota.status, 404, `${ruta} no es un token`);
-      const cuerpo = await rota.json();
-      assert.equal(cuerpo.error.codigo, "no_encontrado");
+      const rota = await pedir({ ruta, sujeto: "anonimo", permisos: "" });
+      assert.equal(rota.estado, 404, `${ruta} no es un token`);
+      assert.equal(rota.datos.error.codigo, "no_encontrado");
 
-      const navegador = await fetch(`${base}${ruta}`, { headers: { accept: "text/html,application/xhtml+xml" } });
-      assert.equal(navegador.status, 404, `${ruta} en el navegador tampoco es un 500`);
-      assert.match(await navegador.text(), /Este enlace no vale/);
+      const navegador = await pedir({
+        ruta,
+        sujeto: "anonimo",
+        permisos: "",
+        cabeceras: { accept: "text/html,application/xhtml+xml", "x-atenea-ruta-original": `/api/v1/archivos${ruta}` },
+      });
+      assert.equal(navegador.estado, 404, `${ruta} en el navegador tampoco es un 500`);
+      assert.match(navegador.texto, /Este enlace no vale/);
     }
 
     // La vista previa con un ID mal codificado, firmada: 404 y no un 500.
@@ -821,12 +929,12 @@ test("una descarga cortada por el cliente no deja una traza de 500 en el registr
   const original = console.error;
   console.error = (...argumentos) => errores.push(argumentos.join(" "));
   try {
-    await conServidor(async ({ pedir, base }) => {
+    await conServidor(async ({ pedir, base, config }) => {
       const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=corte.bin", cuerpo: Buffer.alloc(8 * 1024 * 1024, 0x61) });
       const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { id: subida.datos.id } });
       const rutaPublica = new URL(enlace.datos.url).pathname;
 
-      const respuesta = await fetch(`${base}${rutaPublica}`);
+      const respuesta = await fetch(`${base}${rutaPublica}`, { headers: cabecerasAnonimas({ clave: config.claveFirma, ruta: rutaPublica }) });
       const lector = respuesta.body.getReader();
       await lector.read(); // se lee un trozo y se corta, como un navegador que se cierra
       await lector.cancel();
@@ -836,7 +944,7 @@ test("una descarga cortada por el cliente no deja una traza de 500 en el registr
       assert.deepEqual(trazadas, [], "un corte del cliente no es un 500 del servidor");
 
       // El enlace no se ha gastado con el corte.
-      const entera = await fetch(`${base}${rutaPublica}`);
+      const entera = await fetch(`${base}${rutaPublica}`, { headers: cabecerasAnonimas({ clave: config.claveFirma, ruta: rutaPublica }) });
       assert.equal(entera.status, 200);
       await entera.arrayBuffer();
     });

@@ -40,6 +40,14 @@ export function firmar({ clave, metodo, ruta, sujeto, permisos, hora, cuerpo = "
   return createHmac("sha256", clave).update(mensaje).digest("hex");
 }
 
+/**
+ * Las cabeceras de una ruta pública: la firma que manda la puerta para lo anónimo (§3) —sujeto `anonimo` y sin
+ * permisos—, que es con la que llegan la página de un enlace, su hoja y los bytes si se los piden así.
+ */
+export function cabecerasAnonimas({ clave, metodo = "GET", ruta, hora = horaDePeticion(), cuerpo = "" }) {
+  return cabecerasDeLaPuerta({ clave, metodo, ruta, sujeto: "anonimo", permisos: "", hora, cuerpo });
+}
+
 /** Las cabeceras que pondría la puerta, con la firma de verdad. */
 export function cabecerasDeLaPuerta({ clave, metodo, ruta, sujeto = "agente:prueba", permisos = "leer,enviar,gestionar", hora = horaDePeticion(), cuerpo = "" }) {
   return {

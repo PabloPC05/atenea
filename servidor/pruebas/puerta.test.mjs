@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash, createHmac } from "node:crypto";
-import { ALCANCE, comprobarFirma, crearGuardaDeFirmas, exigirPermiso, firmar, permisosDe, sha256Hex } from "../src/puerta.mjs";
+import { ALCANCE, comprobarFirma, crearGuardaDeFirmas, exigirCabecerasDeLaPuerta, exigirPermiso, firmar, permisosDe, sha256Hex } from "../src/puerta.mjs";
 import { firmar as firmarDeApoyo } from "./apoyo.mjs";
 
 const CLAVE = "clave-de-prueba";
@@ -99,6 +99,36 @@ test("un sujeto o una hora con otra forma se rechazan con 401", () => {
   assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: horaRara, metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA }), /milisegundos/);
 
   assert.throws(() => comprobarFirma({ clave: null, cabeceras: cabeceras(buena), metodo: "GET", rutas: ["/archivos"], sha256Cuerpo: sha, ahora: HORA }), /clave de la puerta/);
+});
+
+test("la firma de lo anónimo vale: sujeto `anonimo` y los permisos vacíos (§3)", () => {
+  // La puerta firma también las rutas públicas, con sujeto `anonimo` y **sin permisos**: la cabecera de permisos llega
+  // vacía, y una cabecera vacía no es una cabecera que falte. Antes se trataba como si no viniera y la app contestaba
+  // 401 a lo único que la puerta manda sin sesión.
+  const sha = sha256Hex(Buffer.alloc(0));
+  const buena = firmar({ clave: CLAVE, metodo: "GET", ruta: "/compartido/tok", sujeto: "anonimo", permisos: "", hora: HORA, sha256Cuerpo: sha });
+  const anonimas = cabeceras(buena, { sujeto: "anonimo", permisos: "" });
+
+  assert.doesNotThrow(() => exigirCabecerasDeLaPuerta(anonimas), "los permisos vacíos vienen, no faltan");
+  const peticion = comprobarFirma({ clave: CLAVE, cabeceras: anonimas, metodo: "GET", rutas: ["/compartido/tok"], sha256Cuerpo: sha, ahora: HORA });
+  assert.equal(peticion.sujeto, "anonimo");
+  assert.deepEqual([...peticion.permisos], [], "y no dan nada: lo anónimo no lee documentos");
+  assert.throws(() => exigirPermiso(peticion.permisos, "leer"), (error) => error.estado === 403);
+
+  // La firma sigue siendo la de verdad: si no cuadra, 401.
+  const mala = firmar({ clave: "otra", metodo: "GET", ruta: "/compartido/tok", sujeto: "anonimo", permisos: "", hora: HORA, sha256Cuerpo: sha });
+  assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(mala, { sujeto: "anonimo", permisos: "" }), metodo: "GET", rutas: ["/compartido/tok"], sha256Cuerpo: sha, ahora: HORA }), /no cuadra/);
+
+  // Un `anonimo` con permisos es una puerta que regala: no se acepta aunque la firma cuadre.
+  const conPermisos = firmar({ clave: CLAVE, metodo: "GET", ruta: "/compartido/tok", sujeto: "anonimo", permisos: "leer", hora: HORA, sha256Cuerpo: sha });
+  assert.throws(
+    () => comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(conPermisos, { sujeto: "anonimo", permisos: "leer" }), metodo: "GET", rutas: ["/compartido/tok"], sha256Cuerpo: sha, ahora: HORA }),
+    /anónimo llega sin permisos/,
+  );
+
+  // Un sujeto que no es del contrato (ni anónimo) sigue siendo un 401.
+  const raro = firmar({ clave: CLAVE, metodo: "GET", ruta: "/compartido/tok", sujeto: "anonimos", permisos: "", hora: HORA, sha256Cuerpo: sha });
+  assert.throws(() => comprobarFirma({ clave: CLAVE, cabeceras: cabeceras(raro, { sujeto: "anonimos", permisos: "" }), metodo: "GET", rutas: ["/compartido/tok"], sha256Cuerpo: sha, ahora: HORA }), /forma del contrato/);
 });
 
 test("los permisos: gestionar incluye los otros dos, enviar incluye leer, y lo inventado no da nada", () => {

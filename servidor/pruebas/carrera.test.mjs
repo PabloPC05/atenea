@@ -13,7 +13,7 @@ import { rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { conServidor, escribir } from "./apoyo.mjs";
+import { cabecerasAnonimas, conServidor, escribir } from "./apoyo.mjs";
 
 const AQUI = dirname(fileURLToPath(import.meta.url));
 
@@ -92,16 +92,21 @@ test("la carrera entre comprobar y abrir no deja servir nada de fuera, tampoco p
       const lectura = await insistir(() => pedir({ ruta: "/leer?ruta=carrera.txt" }), cuantas);
       for (const { texto } of lectura.buenas) assert.match(texto, /dentro de la raiz/, "lo que se lee es el de dentro");
 
-      // La que importa: la ruta pública, sin firma. Cualquiera con el enlace.
+      // La que importa: la ruta pública, con la firma de lo anónimo. Cualquiera con el enlace.
       const publica = await insistir(async () => {
-        const respuesta = await fetch(`${base}/compartido/${token}`);
+        const ruta = `/compartido/${token}`;
+        const respuesta = await fetch(`${base}${ruta}`, { headers: cabecerasAnonimas({ clave: config.claveFirma, ruta }) });
         return { estado: respuesta.status, texto: await respuesta.text() };
       }, cuantas);
       for (const { texto } of publica.buenas) assert.equal(texto, DE_DENTRO, "el enlace sirve el de dentro");
 
       // El HEAD no gasta el uso, pero tampoco puede decir «aquí hay documento» (ni su tamaño) cuando hay un enlace.
       const cabeceras = await insistir(async () => {
-        const respuesta = await fetch(`${base}/compartido/${token}`, { method: "HEAD" });
+        const ruta = `/compartido/${token}`;
+        const respuesta = await fetch(`${base}${ruta}`, {
+          method: "HEAD",
+          headers: cabecerasAnonimas({ clave: config.claveFirma, metodo: "HEAD", ruta }),
+        });
         return { estado: respuesta.status, texto: "", tamano: respuesta.headers.get("content-length") };
       }, 60);
       for (const { tamano } of cabeceras.buenas) {
@@ -142,12 +147,13 @@ test("un archivo que se va entre comprobar y usar es un 404 del contrato, no un 
     const descargado = await pedir({ ruta: `/descargar?id=${fila.id}` });
     assert.equal(descargado.estado, 404);
 
-    const publico = await fetch(`${base}/compartido/${enlace.datos.token}`);
-    assert.equal(publico.status, 404);
-    assert.equal((await publico.json()).error.codigo, "no_encontrado", "la ruta pública dice lo mismo, sin traza");
+    const rutaPublica = `/compartido/${enlace.datos.token}`;
+    const publico = await pedir({ ruta: rutaPublica, sujeto: "anonimo", permisos: "" });
+    assert.equal(publico.estado, 404);
+    assert.equal(publico.datos.error.codigo, "no_encontrado", "la ruta pública dice lo mismo, sin traza");
 
-    const cabecera = await fetch(`${base}/compartido/${enlace.datos.token}`, { method: "HEAD" });
-    assert.equal(cabecera.status, 404);
+    const cabecera = await pedir({ metodo: "HEAD", ruta: rutaPublica, sujeto: "anonimo", permisos: "" });
+    assert.equal(cabecera.estado, 404);
 
     // Y el uso del enlace no se ha gastado con lo que no se sirvió: sigue valiendo.
     const enlaces = await pedir({ ruta: "/compartir" });
