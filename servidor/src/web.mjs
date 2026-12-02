@@ -287,8 +287,9 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
   }
 
   /**
-   * La página de un enlace para compartir, para quien lo abre en el navegador (sin sesión y sin firma). Con `token`
-   * `null` (una dirección mal codificada) se enseña la misma página de siempre: la que dice que ese enlace no vale.
+   * La página de un enlace para compartir, para quien lo abre en el navegador: sin sesión, con la firma de lo anónimo
+   * que pone la puerta (`X-Atenea-Sujeto: anonimo` y sin permisos). Con `token` `null` (una dirección mal codificada) se
+   * enseña la misma página de siempre: la que dice que ese enlace no vale.
    */
   function paginaDeEnlace(res, token) {
     const fila = token === null ? null : enlaces.porToken(token);
