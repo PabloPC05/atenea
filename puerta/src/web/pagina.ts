@@ -41,8 +41,16 @@ export const HTML_PAGINA = `<!DOCTYPE html>
 
   <section id="entrar" hidden>
     <h2>Entrar</h2>
+    <p id="entrar-volver" class="pista" hidden>Entra para seguir adonde ibas.</p>
     <p>Con la passkey de este aparato.</p>
     <button id="boton-entrar" type="button">Entrar con passkey</button>
+    <details id="ayuda-entrar">
+      <summary>¿No tienes una passkey en este aparato?</summary>
+      <p>La passkey está en el aparato donde la creaste (o en tu llavero, si lo sincronizas con los demás). Prueba a
+      entrar desde ese aparato.</p>
+      <p>Si ya no tienes ninguna, quien administra esta instalación puede darte un enlace de recuperación de un solo
+      uso. Al abrirlo podrás crear una passkey nueva.</p>
+    </details>
   </section>
 
   <section id="recuperacion" hidden>
@@ -52,13 +60,24 @@ export const HTML_PAGINA = `<!DOCTYPE html>
   </section>
 
   <section id="dentro" hidden>
-    <div class="fila-cabecera">
-      <p>Sesión abierta. <button id="boton-salir" type="button" class="secundario">Salir</button></p>
+    <div class="cabecera-sesion">
+      <p>Sesión abierta.</p>
+      <button id="boton-salir" type="button" class="secundario">Salir</button>
     </div>
 
+    <section id="apps" hidden>
+      <h2>Tus aplicaciones</h2>
+      <p id="seguir" class="pista" hidden>Ibas hacia <a id="seguir-enlace" href="#">aquí</a>.</p>
+      <ul id="lista-apps" class="apps"></ul>
+    </section>
+
     <h2>Dispositivos y agentes</h2>
-    <p class="pista">Las claves de las apps y de los agentes. Revocar vale desde la petición siguiente.</p>
+    <p class="pista">Las claves de las apps y de los agentes. Al revocar una, deja de valer enseguida.</p>
     <ul id="lista-dispositivos" class="lista"></ul>
+    <details id="revocados" hidden>
+      <summary id="resumen-revocados">Revocados</summary>
+      <ul id="lista-revocados" class="lista revocados"></ul>
+    </details>
 
     <h2>Añadir un dispositivo</h2>
     <form id="form-pareja" autocomplete="off">
@@ -83,7 +102,7 @@ export const HTML_PAGINA = `<!DOCTYPE html>
       <img id="pareja-qr" alt="Código QR para emparejar" width="240" height="240">
       <p class="codigo" id="pareja-codigo"></p>
       <p>Dirección del servidor, para la app o el agente: <strong id="pareja-servidor"></strong></p>
-      <p id="pareja-enlace" class="pista"></p>
+      <p class="pista">Desde el propio aparato, abre este enlace: <a id="pareja-enlace" href="#"></a></p>
     </div>
 
     <h2>Passkeys</h2>

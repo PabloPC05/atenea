@@ -3,13 +3,14 @@
 //
 // Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
 
-import { request as httpRequest, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
+import { request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 
 import { cabecerasFirmadas } from '@atenea/contrato';
 
 import type { AppConfig } from './config.js';
 import { responderErrorCrudo } from './http/respuesta.js';
+import { frasePropia } from './web/errores.js';
 import { horaDeFirma } from './util/tiempo.js';
 
 /**
@@ -40,7 +41,15 @@ export type DestinoProxy = {
   sujeto: string;
   permisos: string;
   cabecerasOriginales: IncomingHttpHeaders;
+  /**
+   * Si quien pide es un navegador que abre una página: cómo se contesta un fallo (de la puerta al hablar con la
+   * app, o de la propia app con su JSON de error) con una página en vez de con JSON. Sin esto, JSON como siempre.
+   */
+  paginaDeError?: (res: ServerResponse, estado: number, detalleDeLaApp?: string) => void;
 };
+
+/** Lo máximo que se lee de un error de la app para sacarle la frase: son unas líneas de JSON. */
+const LIMITE_DE_ERROR_DE_APP = 16 * 1024;
 
 /** Cabeceras de la petición que se le pasan a la app tal cual (nada de cookies ni de autorización). */
 const CABECERAS_QUE_PASAN = new Set([
@@ -129,12 +138,15 @@ export function reenviarConFirma(res: ServerResponse, destino: DestinoProxy): Pr
     peticion.on('timeout', () => {
       peticion.destroy();
       if (!res.headersSent) {
-        responderErrorCrudo(
-          res,
-          504,
-          'app_lenta',
-          `La app «${destino.app.nombre}» ha tardado demasiado en contestar.`,
-        );
+        if (destino.paginaDeError) destino.paginaDeError(res, 504);
+        else {
+          responderErrorCrudo(
+            res,
+            504,
+            'app_lenta',
+            `La app «${destino.app.nombre}» ha tardado demasiado en contestar.`,
+          );
+        }
       } else {
         res.end();
       }
@@ -148,7 +160,9 @@ export function reenviarConFirma(res: ServerResponse, destino: DestinoProxy): Pr
         return;
       }
       const codigo = error.code ?? '';
-      if (['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ECONNRESET', 'EAI_AGAIN'].includes(codigo)) {
+      if (destino.paginaDeError) {
+        destino.paginaDeError(res, 502);
+      } else if (['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ECONNRESET', 'EAI_AGAIN'].includes(codigo)) {
         responderErrorCrudo(
           res,
           502,
@@ -167,6 +181,18 @@ export function reenviarConFirma(res: ServerResponse, destino: DestinoProxy): Pr
     });
 
     peticion.on('response', (respuestaApp) => {
+      // Un error de la app con su JSON, a quien abre una página: se cambia por una página con la misma frase.
+      const estadoApp = respuestaApp.statusCode ?? 502;
+      const tipoApp = String(respuestaApp.headers['content-type'] ?? '').toLowerCase();
+      if (destino.paginaDeError && estadoApp >= 400 && tipoApp.includes('json')) {
+        leerErrorDeLaApp(respuestaApp, (detalle) => {
+          if (!res.headersSent) destino.paginaDeError?.(res, estadoApp, detalle);
+          else if (!res.writableEnded) res.end();
+          acabar();
+        });
+        return;
+      }
+
       const cabeceras: Record<string, string | string[]> = {};
       for (const [nombre, valor] of Object.entries(respuestaApp.headers)) {
         if (valor === undefined) continue;
@@ -197,4 +223,36 @@ export function reenviarConFirma(res: ServerResponse, destino: DestinoProxy): Pr
     if (destino.cuerpo.length > 0) peticion.write(destino.cuerpo);
     peticion.end();
   });
+}
+
+/** Lee el JSON de error de una app (`{ error: { mensaje } }`) y entrega su frase, o nada si no se entiende. */
+function leerErrorDeLaApp(respuesta: IncomingMessage, entregar: (detalle: string | undefined) => void): void {
+  const trozos: Buffer[] = [];
+  let tamano = 0;
+  let entregado = false;
+  const acabar = (): void => {
+    if (entregado) return;
+    entregado = true;
+    let detalle: string | undefined;
+    try {
+      const datos = JSON.parse(Buffer.concat(trozos).toString('utf8')) as { error?: { mensaje?: unknown } };
+      detalle = frasePropia(datos?.error?.mensaje);
+    } catch {
+      detalle = undefined;
+    }
+    entregar(detalle);
+  };
+  respuesta.on('data', (trozo: Buffer) => {
+    tamano += trozo.length;
+    if (tamano > LIMITE_DE_ERROR_DE_APP) {
+      respuesta.destroy();
+      trozos.length = 0;
+      acabar();
+      return;
+    }
+    trozos.push(trozo);
+  });
+  respuesta.on('end', acabar);
+  respuesta.on('error', acabar);
+  respuesta.on('close', acabar);
 }
