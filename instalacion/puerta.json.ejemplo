@@ -4,7 +4,7 @@
       "nombre": "correo",
       "url": "http://correo:8791",
       "claveArchivo": "/run/secrets/clave_correo",
-      "rutasPublicas": ["/api/v1/correo/oauth/volver"]
+      "rutasPublicas": [{ "ruta": "/api/v1/correo/oauth/volver", "origen": "web" }]
     },
     {
       "nombre": "archivos",

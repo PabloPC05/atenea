@@ -1,0 +1,51 @@
+# La web de Atenea dentro de otra web que ya tienes, y la API en otro dominio (contrato v0.7), con nginx. Los certificados,
+# por ejemplo, con `certbot`. Cambia los dominios por los tuyos y `127.0.0.1:3000` por donde escuche la otra web.
+#
+# Va con, en el `.env`: ATENEA_DOMINIO=panel.ejemplo.com, ATENEA_DOMINIO_API=nube.ejemplo.com y ATENEA_RUTA_PUERTA=/atenea/
+# (en NixOS: `dominio`, `dominioApi` y `rutaPuerta`).
+#
+# Al compartir dominio, un fallo de XSS en la otra web puede usar la sesión de Atenea: lee el README antes.
+#
+# Lo común de cada `location` que va a la puerta está en `atenea-puerta.conf` (abajo, para copiarlo a /etc/nginx/):
+#
+#   proxy_pass http://127.0.0.1:8790;
+#   proxy_set_header Host $host;                 # la puerta distingue la web de la API por esto
+#   proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+#   proxy_set_header X-Forwarded-Proto $scheme;
+#   proxy_buffering off;                         # los eventos en vivo (SSE)
+#   proxy_request_buffering off;                 # las subidas, en flujo
+#   proxy_read_timeout 1h;
+#   client_max_body_size 0;                      # el límite de tamaño lo pone Atenea
+
+server {
+    listen 443 ssl;
+    server_name panel.ejemplo.com;
+    ssl_certificate     /etc/letsencrypt/live/panel.ejemplo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panel.ejemplo.com/privkey.pem;
+
+    # A la puerta, exactamente esto: su página (`/atenea`, o tu ATENEA_RUTA_PUERTA), la API y la web de cada app. `^~` gana a
+    # cualquier `location` con expresión regular que tenga la otra web.
+    location = /atenea      { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /atenea/    { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /api/v1/    { include /etc/nginx/atenea-puerta.conf; }
+    location = /correo      { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /correo/    { include /etc/nginx/atenea-puerta.conf; }
+    location = /archivos    { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /archivos/  { include /etc/nginx/atenea-puerta.conf; }
+
+    # Todo lo demás, `/` y las `/api/<nombre>` sin versión incluidas, sigue siendo de la otra web.
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+    }
+}
+
+# La API: apps de Apple, agentes, el comando, el MCP, emparejar y los enlaces compartidos de Archivos. Todo a la puerta.
+server {
+    listen 443 ssl;
+    server_name nube.ejemplo.com;
+    ssl_certificate     /etc/letsencrypt/live/nube.ejemplo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/nube.ejemplo.com/privkey.pem;
+
+    location / { include /etc/nginx/atenea-puerta.conf; }
+}

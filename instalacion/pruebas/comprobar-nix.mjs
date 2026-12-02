@@ -173,6 +173,9 @@ function principal() {
 	const puerta = servicio("puerta");
 	mirar(puerta.entorno?.ATENEA_CONFIG?.startsWith("/nix/store/"), `la puerta no lleva su puerta.json (ATENEA_CONFIG: ${puerta.entorno?.ATENEA_CONFIG})`);
 	mirar(puerta.entorno?.ATENEA_ORIGEN === `https://${DOMINIO}`, `ATENEA_ORIGEN ${puerta.entorno?.ATENEA_ORIGEN}`);
+	// Con un solo dominio, la API es la misma y la página de la puerta está en `/`: todo como antes (v0.7).
+	mirar(puerta.entorno?.ATENEA_ORIGEN_API === `https://${DOMINIO}`, `ATENEA_ORIGEN_API ${puerta.entorno?.ATENEA_ORIGEN_API}`);
+	mirar(puerta.entorno?.ATENEA_RUTA_PUERTA === "/", `ATENEA_RUTA_PUERTA ${puerta.entorno?.ATENEA_RUTA_PUERTA}`);
 	mirar(puerta.entorno?.ATENEA_CONFIAR_PROXY === "1", "la puerta no confía en el proxy (ATENEA_CONFIAR_PROXY)");
 	mirar(puerta.entorno?.ATENEA_ESCUCHA === "127.0.0.1", `la puerta: ATENEA_ESCUCHA ${puerta.entorno?.ATENEA_ESCUCHA}`);
 	mirar(puerta.entorno?.ATENEA_PUERTO === PUERTOS.puerta, `la puerta: ATENEA_PUERTO ${puerta.entorno?.ATENEA_PUERTO}`);
@@ -198,6 +201,11 @@ function principal() {
 			typeof ruta === "string" ? { ruta, metodos: ["GET", "HEAD"] } : ruta
 		);
 	mirar(rutas("correo").some((ruta) => ruta.ruta === "/api/v1/correo/oauth/volver"), "el puerta.json: falta la vuelta del OAuth del correo");
+	mirar(
+		rutas("correo").find((ruta) => ruta.ruta === "/api/v1/correo/oauth/volver")?.origen === "web",
+		"el puerta.json: la vuelta del OAuth va por el origen de la web (v0.7)"
+	);
+	mirar(rutas("archivos").every((ruta) => (ruta.origen ?? "api") === "api"), "el puerta.json: los enlaces de archivos van por la API");
 	const compartido = rutas("archivos").find((ruta) => ruta.ruta === "/api/v1/archivos/compartido/*");
 	mirar(Boolean(compartido), "el puerta.json: falta /api/v1/archivos/compartido/*");
 	if (compartido) {
@@ -269,6 +277,19 @@ function principal() {
 		`con el correo apagado la puerta no debe tener su clave: ${JSON.stringify(sinCorreo.piezas.puerta?.credenciales)}`
 	);
 
+	// 3 bis. La web y la API en dos dominios (contrato v0.7): la puerta con los dos orígenes y la ruta de su página, el
+	// correo con el de la web (ahí vuelve el OAuth) y los archivos con el de la API (sus enlaces).
+	const dosDominios = evaluar("resumen", 'dominio = "panel.ejemplo.com"; dominioApi = "nube.ejemplo.com"; rutaPuerta = "/atenea/"');
+	mirar(dosDominios.piezas.puerta?.entorno?.ATENEA_ORIGEN === "https://panel.ejemplo.com", `dos dominios: ATENEA_ORIGEN ${dosDominios.piezas.puerta?.entorno?.ATENEA_ORIGEN}`);
+	mirar(dosDominios.piezas.puerta?.entorno?.ATENEA_ORIGEN_API === "https://nube.ejemplo.com", `dos dominios: ATENEA_ORIGEN_API ${dosDominios.piezas.puerta?.entorno?.ATENEA_ORIGEN_API}`);
+	mirar(dosDominios.piezas.puerta?.entorno?.ATENEA_RUTA_PUERTA === "/atenea/", `dos dominios: ATENEA_RUTA_PUERTA ${dosDominios.piezas.puerta?.entorno?.ATENEA_RUTA_PUERTA}`);
+	mirar(dosDominios.piezas.correo?.entorno?.ATENEA_URL === "https://panel.ejemplo.com", `dos dominios: el correo vuelve del OAuth por ${dosDominios.piezas.correo?.entorno?.ATENEA_URL}`);
+	mirar(
+		dosDominios.piezas.archivos?.entorno?.ATENEA_ARCHIVOS_URL_PUBLICA === "https://nube.ejemplo.com",
+		`dos dominios: los enlaces de archivos van por ${dosDominios.piezas.archivos?.entorno?.ATENEA_ARCHIVOS_URL_PUBLICA}`
+	);
+	mirar(/^\/nix\/store\/.+\.drv$/.test(dosDominios.toplevel), "dos dominios: el sistema no evalúa entero");
+
 	// 4. La .p8 de APNs: credencial de la puerta y de nadie más.
 	const apns = temporal("apns-clave.p8", "-----CLAVE DE MENTIRA-----\n");
 	const conApns = evaluar("resumen", `apns = "${apns}"`);
@@ -329,6 +350,7 @@ console.log(`  puertos: ${resumen.puertos.join(", ")} · escucha ${resumen.escuc
 console.log(`  binarios: ${PIEZAS.map((pieza) => `atenea-${pieza}`).join(", ")} (existen y son ejecutables)`);
 console.log("  credenciales: una clave por app (clave-correo, clave-archivos, clave-memoria); la puerta, las tres; apns-clave solo en la puerta");
 console.log("  variables de verdad: ATENEA_CORREO_*, ATENEA_ARCHIVOS_*, ATENEA_CONFIG/ATENEA_ORIGEN/ATENEA_CONFIAR_PROXY y [atenea] en el config.toml");
+console.log("  con dos dominios (v0.7): la puerta con ATENEA_ORIGEN_API y ATENEA_RUTA_PUERTA, el correo por la web, los archivos por la API");
 console.log("  cortafuegos: cerrado (abrirPuerto = false); con abrirPuerto = true, 8790");
 console.log("  avisos: el bloque «avisos» del puerta.json (equipo, keyId, tema y entorno) cuando hay .p8");
 console.log("  y rechaza: sin dominio, sin alguna de las tres claves, con una .p8 que no está, con la .p8 sin equipo/keyId/tema y sin ninguna pieza");
