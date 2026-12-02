@@ -70,6 +70,7 @@ export const cursorLeido = texto => {
 export function crearApi({
     host = "127.0.0.1", puerto = 8791, llamar, cuentas = null, eventos = null, salud = null, clave,
     idempotencia = null, guardarIdempotencia = null, reservarIdempotencia = null, liberarIdempotencia = null,
+    respuestaDeEnvio = null,
     log = () => {}, maxCuerpo = MAX_CUERPO, trabajoMs = TRABAJO_MS, maxConexiones = 64, maxEventos = MAX_EVENTOS,
     latidoMs = 25_000, ahora = () => Date.now()
 } = {}) {
@@ -107,13 +108,22 @@ export function crearApi({
     /**
      * La ruta, sin el prefijo de la puerta: `/api/v1/correo/buscar` → `/buscar`. Se aceptan las tres formas a propósito (la puerta
      * reparte por prefijo y puede quitar todo el `/api/v1/correo`, parte, o nada).
+     *
+     * El prefijo se quita **entero**: antes `/correos` empezaba por `/correo` y se quedaba en `/s`, así que las rutas que empiezan
+     * por `/correos…` daban 404 sin llegar al motor (comprobación de la web de Correo, hallazgo 6).
      */
     function restoDe(ruta) {
         let p = String(ruta ?? "/");
         if (p.length > 1 && p.endsWith("/")) p = p.slice(0, -1);
-        if (p.startsWith("/api/v1/correo")) p = p.slice("/api/v1/correo".length) || "/";
-        else if (p.startsWith("/api/v1")) p = p.slice("/api/v1".length) || "/";
-        else if (p.startsWith("/correo")) p = p.slice("/correo".length) || "/";
+        const quitar = prefijo =>
+            p === prefijo ? "/" : p.startsWith(`${prefijo}/`) ? p.slice(prefijo.length) : null;
+        for (const prefijo of ["/api/v1/correo", "/api/v1", "/correo"]) {
+            const quitado = quitar(prefijo);
+            if (quitado !== null) {
+                p = quitado;
+                break;
+            }
+        }
         return p.startsWith("/") ? p : `/${p}`;
     }
 
@@ -275,7 +285,8 @@ export function crearApi({
         }
 
         const contexto = {
-            ...quien, ruta: String(req.url ?? "/"), metodo, idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia
+            ...quien, ruta: String(req.url ?? "/"), metodo, idempotencia, guardarIdempotencia, reservarIdempotencia,
+            liberarIdempotencia, respuestaDeEnvio
         };
 
         /** El cuerpo JSON de la petición (o `{}`). */
@@ -295,6 +306,10 @@ export function crearApi({
          * clave en dos acciones distintas no devuelve la respuesta de la otra) y se **reserva antes** de tocar el motor: dos
          * peticiones a la vez con la misma clave hacen el efecto una vez, y la segunda espera a que la primera acabe para
          * contestar lo mismo (auditoría del PR #2, punto 1.1a).
+         *
+         * Si la reserva se quedó abandonada (el proceso se murió) pero ya tenía un **envío** atado, se devuelve aquel envío tal y
+         * como esté y no se hace el efecto otra vez: sin eso, un reintento con la misma clave pasados los cinco minutos mandaba el
+         * correo otra vez, con otro `Message-ID` (comprobación del PR #2, 3.4).
          */
         const idempotente = async (hacer) => {
             const claveIdem = String(req.headers["idempotency-key"] ?? "").trim();
@@ -317,7 +332,20 @@ export function crearApi({
                         { http: 409, codigo: "en_curso" }
                     );
                 }
+                if (reserva.estado === "atada") {
+                    // La petición que reservó la clave se murió, pero su envío existe: se contesta el estado de **aquel** envío.
+                    const cuerpo = contexto.respuestaDeEnvio?.(reserva.envio) ?? null;
+                    if (cuerpo) {
+                        contexto.guardarIdempotencia?.({ ...cual, codigo: 200, respuesta: cuerpo, creada: ahora() });
+                        return { codigo: 200, cuerpo, repetida: true };
+                    }
+                    // El envío ya no está: no hay nada que devolver, así que se suelta la clave y la petición hace su efecto.
+                    contexto.liberarIdempotencia?.(cual);
+                    contexto.reservarIdempotencia({ ...cual, ahora: ahora() });
+                }
             }
+            // Lo que haga el efecto puede necesitar saber a qué clave pertenece (un envío se ata a la suya en cuanto existe).
+            contexto.claveIdem = cual;
             let r;
             try {
                 r = await hacer();
@@ -342,8 +370,16 @@ export function crearApi({
             if (metodo === "GET" && resto === "/buscar") {
                 const limite = Math.min(Math.max(Number(url.searchParams.get("limite") ?? 50), 1), 200);
                 const q = url.searchParams.get("q") ?? "";
-                const r = await llamar("buscar", { consulta: q, limite, con_total: true, ...(url.searchParams.get("cuenta") ? { cuenta: url.searchParams.get("cuenta") } : {}) }, contexto);
-                return json(res, 200, { total: r.total ?? r.correos?.length ?? 0, resultados: (r.correos ?? []).map(filaDeBusqueda) });
+                const r = await llamar("buscar", {
+                    consulta: q, limite, con_total: true, despues: cursorLeido(url.searchParams.get("despues")),
+                    ...(url.searchParams.get("cuenta") ? { cuenta: url.searchParams.get("cuenta") } : {})
+                }, contexto);
+                return json(res, 200, {
+                    total: r.total ?? r.correos?.length ?? 0,
+                    resultados: (r.correos ?? []).map(filaDeBusqueda),
+                    // Una lista del contrato (§5) lleva su `siguiente` si hay más: la búsqueda también.
+                    siguiente: cursorDe(r.siguiente)
+                });
             }
 
             // --- correos: la lista paginada (§5) -----------------------------------------------------------------

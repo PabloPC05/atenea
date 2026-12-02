@@ -284,10 +284,12 @@ export function crearMotor({
      * `{ pendiente: true }`; si falla por algo que no va a mejorar (un 400, un mensaje que ya no está), lanza el error.
      */
     /**
-     * Los fallos de red en los que el proveedor no llegó a ver nada: reintentar es seguro. En los demás, con un envío, pudo
-     * aceptarlo antes de que se perdiera la respuesta.
+     * Los fallos en los que el proveedor **no llegó a ver el mensaje**: reintentar es seguro. En los demás, con un envío, pudo
+     * aceptarlo antes de que se perdiera la respuesta. `ambiguo === false` lo dice Gmail; los códigos de red, los de una conexión que
+     * ni se abrió. (Aquí había un `e.antesDeDatos` que no ponía nadie: se leía como una protección y no lo era; comprobación del
+     * PR #2, 3.6.)
      */
-    const seguroQueNoSalio = e => e?.antesDeDatos === true || e?.ambiguo === false
+    const seguroQueNoSalio = e => e?.ambiguo === false
         || ["ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND", "EHOSTUNREACH"].includes(e?.code);
 
     /**
@@ -295,6 +297,13 @@ export function crearMotor({
      * una pasada de la cola está metiendo una orden (hasta un minuto), un envío del usuario tiene que seguir apuntándose.
      */
     const colaEnCurso = new AsyncLocalStorage();
+
+    /**
+     * Si hay una pasada de los envíos en marcha en este proceso. El reloj del servicio es un `setInterval` que no espera a la
+     * pasada anterior: sin este cerrojo, dos pasadas a la vez se llevaban los mismos envíos y uno salía dos veces (comprobación
+     * del PR #2, 3.1).
+     */
+    let pasadaEnMarcha = false;
 
     /**
      * Hace una escritura en el proveedor. Si falla por algo que puede pasar (red, 5xx, un corte), la deja en la cola y devuelve
@@ -403,6 +412,33 @@ export function crearMotor({
         return f ? f.ruta : t;
     }
 
+    /**
+     * Una página de la copia **mezclando las cuentas como una sola lista**. El cursor va sobre el orden de la bandeja unificada
+     * (`fecha DESC, id DESC`) y no sobre el de cada cuenta: cada cuenta devuelve lo suyo **después del mismo cursor** y el corte se
+     * hace al mezclar. Antes se pedía una página a cada cuenta y se devolvía el `siguiente` de la última que tenía más, así que al
+     * mezclar y cortar se quedaban correos entre el corte de una cuenta y el cursor que se devolvía: con dos cuentas y `limite` 10
+     * salían 65 de 66 (comprobación de la web de Correo, hallazgo 7).
+     *
+     * `carpeta` puede ser una función de la cuenta (cada una llama a su carpeta como quiera).
+     */
+    function paginaDeLaCopia({ cuentas, limite, despues = null, q = undefined, carpeta = "", extra = {} }) {
+        const filas = [];
+        let algunaTieneMas = false;
+        for (const c of cuentas) {
+            const pagina = almacen.listarPagina({
+                cuenta: c.id, n: limite, despues,
+                q, carpeta: typeof carpeta === "function" ? carpeta(c) : carpeta, extra
+            });
+            filas.push(...pagina.correos);
+            if (pagina.siguiente) algunaTieneMas = true;
+        }
+        filas.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+        const correos = filas.slice(0, limite);
+        const ultimo = correos.at(-1);
+        const hayMas = algunaTieneMas || filas.length > limite;
+        return { correos, siguiente: hayMas && ultimo ? { fecha: ultimo.fecha, id: ultimo.id } : null };
+    }
+
     /** `buscar`: la copia local, con la sintaxis de Gmail, y el total exacto si se pide. */
     async function buscar(a = {}) {
         const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
@@ -410,31 +446,30 @@ export function crearMotor({
         // `--servidor` fuerza una pasada contra el proveedor: en solo lectura no se hace, y no solo porque la lista blanca lo
         // rechace antes de llegar aquí, sino también por dentro (el cerrojo no depende de quién llame).
         if (a.servidor && !soloLectura) await sincronizador?.alDia?.(cuentas.length === 1 ? cuentas[0].id : null).catch(() => {});
-        const limite = Math.min(Math.max(Number(a.limite ?? 20), 1), 500);
+        // El mismo tope que cualquier lista del contrato (§5: 200). Cada cuenta pone sus `limite` más nuevos y el corte se hace al
+        // mezclar.
+        const limite = Math.min(Math.max(Number(a.limite ?? 20), 1), 200);
         const extra = {
             de: a.de, para: a.para, asunto: a.asunto, adjuntos: a.adjuntos ? true : undefined,
             destacado: a.destacados ? true : undefined, desde: fecha(a.desde), hasta: fecha(a.hasta),
             leido: a.no_leidos ? false : undefined
         };
-        const salida = [];
         let total = 0;
         for (const c of cuentas) {
-            const comun = { q: a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "", extra };
-            total += almacen.contar({ ...comun, cuenta: c.id });
-            // Hasta `limite` de CADA cuenta, y se mezcla después. Antes solo se pedían los huecos que quedaban, así que si la
-            // primera cuenta llenaba el límite las demás se consultaban con 0 y su correo más nuevo no salía nunca (auditoría
-            // del 2026-11-30, punto 4). Cada cuenta pone sus `limite` más nuevos y el corte se hace al mezclar: no se puede
-            // perder lo que va por delante.
-            salida.push(...almacen.listar({ ...comun, cuenta: c.id, n: limite }));
+            total += almacen.contar({ cuenta: c.id, q: a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "", extra });
         }
-        // El mismo orden que la SQL (`fecha DESC, id DESC`): el id desempata, para que dos mezclas den lo mismo.
-        salida.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+        // Hasta `limite` de CADA cuenta, y se mezcla después: el corte se hace al mezclar, así que no se puede perder lo que va por
+        // delante (auditoría del 2026-11-30, punto 4). Y el `siguiente`, como en la lista (§5).
+        const pagina = paginaDeLaCopia({
+            cuentas, limite, despues: a.despues ?? null, q: a.consulta,
+            carpeta: c => (a.carpeta ? carpetaPedida(c, a.carpeta) : ""), extra
+        });
         const repetidos = new Set();
         for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
-        const correos = salida.slice(0, limite).map(f => filaParaAgente(f, repetidos));
+        const correos = pagina.correos.map(f => filaParaAgente(f, repetidos));
         if (a.detalle_adjuntos) for (const c of correos) if (c.adjuntos) c.lista_adjuntos = c.adjuntos;
         if (!a.con_total) return correos;
-        return { total, mostrando: correos.length, correos };
+        return { total, mostrando: correos.length, correos, siguiente: pagina.siguiente };
     }
 
     /**
@@ -445,21 +480,14 @@ export function crearMotor({
         const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
         if (a.cuenta && !cuentas.length) throw new FalloApi(`no hay la cuenta «${a.cuenta}»`, 2);
         const limite = Math.min(Math.max(Number(a.limite ?? 50), 1), 200);
-        const correos = [];
-        let siguiente = null;
-        for (const c of cuentas) {
-            const pagina = almacen.listarPagina({
-                cuenta: c.id, n: limite, despues: a.despues ?? null,
-                q: a.q ?? a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "",
-                extra: { desde: fecha(a.desde), hasta: fecha(a.hasta), leido: a.no_leidos ? false : undefined }
-            });
-            correos.push(...pagina.correos);
-            if (pagina.siguiente) siguiente = pagina.siguiente;
-        }
-        correos.sort((x, y) => y.fecha - x.fecha || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+        const pagina = paginaDeLaCopia({
+            cuentas, limite, despues: a.despues ?? null, q: a.q ?? a.consulta,
+            carpeta: c => (a.carpeta ? carpetaPedida(c, a.carpeta) : ""),
+            extra: { desde: fecha(a.desde), hasta: fecha(a.hasta), leido: a.no_leidos ? false : undefined }
+        });
         const repetidos = new Set();
         for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
-        return { correos: correos.slice(0, limite).map(f => filaParaAgente(f, repetidos)), siguiente };
+        return { correos: pagina.correos.map(f => filaParaAgente(f, repetidos)), siguiente: pagina.siguiente };
     }
 
     /** `leer`: el correo entero, bajando el cuerpo si no está en la copia. */
@@ -468,16 +496,25 @@ export function crearMotor({
         const f2 = await asegurarCuerpo(f);
         const cuenta = cuentaDeMensaje(f2);
         if (marcarLeido && !f2.leido) await marcar({ ids: [f2.id], leido: true }).catch(e => log("no pude marcar como leído", { id, error: e.message }));
+        const idC = f2.id_c ?? f2.id;
         return {
-            id: f2.id_c ?? f2.id,
-            id_c: f2.id_c ?? f2.id,
+            id: idC,
+            id_c: idC,
             cuenta: cuenta?.correo ?? f2.cuenta,
+            // Cuál de las copias es, cuando el `c_` está repetido en la cuenta (dos correos que el §6 llama igual, o dos buzones): es
+            // lo que se pasa en `{ copia }` para volver a ella. La lista ya lo llevaba; al abrir uno de los dos no se sabía cuál era
+            // (comprobación del PR #2, 3.6).
+            ...(almacen.idCsRepetidos(f2.cuenta).has(idC) ? { copia: f2.id } : {}),
             fecha: new Date(f2.fecha).toISOString(),
             de: f2.de_nombre ? `${f2.de_nombre} <${f2.de_correo}>` : f2.de_correo,
             para: direccionesDe(f2.para).join(", "),
             cc: f2.cc ? direccionesDe(f2.cc).join(", ") : undefined,
             asunto: f2.asunto,
             texto: String(f2.cuerpo_texto ?? "").slice(0, 60_000),
+            // El cuerpo en HTML **tal cual viene**, sin limpiarlo: quitarlo dejaba a la web sin nada que pintar (comprobación de la
+            // web de Correo, hallazgo «la API no manda el `html`»). Lo aísla quien lo pinta (la web, con su `iframe` sin scripts); el
+            // servidor no toca los bytes del correo de nadie.
+            html: f2.cuerpo_html ?? null,
             adjuntos: (f2.adjuntos ?? []).filter(x => !x.enLinea).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano })),
             carpetas: f2.carpetas,
             // Como en la lista (`filaParaAgente`): la vista de lectura de la app y de la web necesita saber si el correo está
@@ -1074,28 +1111,41 @@ export function crearMotor({
      * pasa a **dudoso** y ya no se manda solo nunca más; se busca en Enviados por su `Message-ID` y, si no aparece, espera a que
      * su dueño decida (`reenviar_envio` o `descartar_envio`).
      *
+     * Antes de hablar con el proveedor se mira **la fila de la base** (no la copia que traía la lista) y se **reserva** con una
+     * operación atómica: si otra pasada, otro proceso o el dueño (un deshacer) ya la tenían, este no manda nada. Es lo que hace
+     * que un correo no salga dos veces (comprobación del PR #2, 3.1, 3.2, 3.3 y 3.6).
+     *
      * Mientras habla con el proveedor, un latido refresca la fila: así el reloj de los envíos no confunde «el proveedor tarda»
      * con «el proceso se murió» (comprobación del PR #2, 2.2).
      */
-    async function mandarDeVerdad(envio) {
-        const cuenta = almacen.cuentas().find(c => c.id === envio.cuenta) ?? null;
+    async function mandarDeVerdad(pedido) {
+        // Lo que diga la base ahora, no lo que dijera la lista de la pasada anterior.
+        const fila = almacen.envio(pedido?.id);
+        if (!fila) return { estado: "fallido", error: "no hay ese envío" };
+        const cuenta = almacen.cuentas().find(c => c.id === fila.cuenta) ?? null;
         if (!cuenta) {
-            almacen.guardarEnvio({ ...envio, estado: "fallido", error: "no hay esa cuenta" });
+            almacen.guardarEnvio({ ...fila, estado: "fallido", error: "no hay esa cuenta" });
             return { estado: "fallido", error: "no hay esa cuenta" };
         }
-        if (envio.estado === "dudoso") {
+        if (fila.estado === "dudoso") {
             // Un dudoso no se manda: se mira en Enviados. Nunca se reenvía solo, aunque no aparezca (comprobación del PR #2, 2.1).
-            return mirarDudoso(envio);
+            return mirarDudoso(fila);
         }
+        // Ni `enviando` (lo tiene otra pasada), ni `enviado`, ni `deshecho`, ni `descartado`: nada que mandar.
+        if (fila.estado !== "retenido") return { estado: "omitido", estado_anterior: fila.estado };
+        // La reserva: atómica y **antes de leer los bytes** (si no, dos pasadas se reparten el mismo mensaje).
+        if (!almacen.reservarEnvio(fila.id, { ahora: ahora() })) return { estado: "omitido", estado_anterior: "enviando" };
+        const envio = almacen.envio(fila.id) ?? fila;
         const fuente = almacen.leerMimeEnvio(envio.id);
         if (!fuente) {
             almacen.guardarEnvio({ ...envio, estado: "fallido", error: "no está el mensaje retenido (¿se borró la carpeta de envíos?)" });
             return { estado: "fallido", error: "no está el mensaje retenido" };
         }
         const datos = envio.datos ?? {};
-        // Se apunta «enviando» **antes** de hablar con el proveedor, y se late mientras se habla: si el proceso se muere aquí, la
-        // fila deja de latir y el reloj la rescata como dudoso (o como enviado, si el proveedor llegó a aceptarla).
-        const actual = almacen.guardarEnvio({ ...envio, estado: "enviando", aceptado: false, error: null });
+        // Se apunta «enviando» **antes** de hablar con el proveedor (lo acaba de hacer la reserva), y se late mientras se habla: si
+        // el proceso se muere aquí, la fila deja de latir y el reloj la rescata como dudoso (o como enviado, si el proveedor llegó a
+        // aceptarla).
+        const actual = envio;
         const latido = setInterval(() => {
             try {
                 almacen.tocarEnvio(envio.id, { ahora: ahora() });
@@ -1236,6 +1286,8 @@ export function crearMotor({
         });
         log("el dueño decidió reenviar un envío dudoso", { cuenta: envio.cuenta, envio: envio.id });
         const r = await mandarDeVerdad(listo);
+        // Otra petición se lo llevó en el mismo instante (dos «reenviar» a la vez): se contesta lo que hay, una sola vez.
+        if (r.estado === "omitido") return respuestaDeEnvio(envio.id) ?? { envio: envio.id, id: envio.id_c ?? null, estado: almacen.envio(envio.id)?.estado ?? "retenido" };
         return {
             envio: envio.id, id: envio.id_c ?? null, estado: r.estado,
             ...(r.estado === "dudoso" ? { aviso: "el proveedor vuelve a no confirmar: se comprueba en Enviados y, si no está, se queda esperando otra decisión" } : {}),
@@ -1261,7 +1313,7 @@ export function crearMotor({
     }
 
     /** `enviar`: manda un correo nuevo. Si la instalación retiene los envíos, se queda unos segundos y se puede deshacer. */
-    async function enviar(a = {}) {
+    async function enviar(a = {}, contexto = null) {
         const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
         if (!cuenta) throw new FalloApi("no hay cuentas de correo", 1);
         const destinatarios = destinatariosDe(a);
@@ -1269,6 +1321,18 @@ export function crearMotor({
         const { construir } = await mime();
         const remitente = remitenteDe(cuenta, a.de);
         const messageId = messageIdDe(remitente.correo, a.message_id);
+        /**
+         * Ata la `Idempotency-Key` de la petición al envío **en cuanto existe**, antes de mandarlo: si el proceso se muere a
+         * mitad, el reintento con la misma clave devuelve este envío y no crea otro (comprobación del PR #2, 3.4).
+         */
+        const atarLaClave = id => {
+            if (!contexto?.claveIdem) return;
+            try {
+                almacen.atarIdempotencia({ ...contexto.claveIdem, envio: id });
+            } catch (e) {
+                log("no pude atar la Idempotency-Key a su envío", { envio: id, error: e.message });
+            }
+        };
         const fuente = construir({
             de: { nombre: remitente.nombre, correo: remitente.correo },
             para: lista(a.para).map(partirDe), cc: lista(a.cc).map(partirDe), cco: lista(a.cco).map(partirDe),
@@ -1288,6 +1352,7 @@ export function crearMotor({
                 id, cuenta: cuenta.id, id_c: idC, message_id: messageId, estado: "retenido",
                 retiene_hasta: ahora() + retener, datos
             });
+            atarLaClave(id);
             log("envío retenido", { cuenta: cuenta.id, envio: id, retieneMs: retener });
             return {
                 id: idC, id_c: idC, envio: id, estado: "retenido", de: remitente.correo, para,
@@ -1301,6 +1366,7 @@ export function crearMotor({
         const envio = almacen.guardarEnvio({
             id, cuenta: cuenta.id, id_c: idC, message_id: messageId, estado: "retenido", retiene_hasta: ahora(), datos
         });
+        atarLaClave(id);
         const r = await mandarDeVerdad(envio);
         if (r.estado === "enviado") {
             return {
@@ -1330,19 +1396,62 @@ export function crearMotor({
                 descartar: `/api/v1/correo/envios/${id}/descartar`
             };
         }
+        // Otra cosa se lo llevó por el camino (no debería: el envío es nuevo): se contesta lo que hay, que es lo que hay.
+        if (r.estado === "omitido") return respuestaDeEnvio(id) ?? { id: idC, id_c: idC, envio: id, estado: "en_espera", de: remitente.correo, para };
         throw new FalloApi(`no se pudo enviar: ${r.error ?? "el proveedor lo rechazó"}`, 1, { http: 502, codigoTexto: "envio_fallido" });
     }
 
-    /** `deshacer_envio`: cancela un envío retenido (si ya salió, no se puede: se dice). */
+    /**
+     * La respuesta de un envío que ya existe, con la forma de `enviar`. Es lo que se contesta a un reintento con la misma
+     * `Idempotency-Key` cuya reserva se dio por abandonada (el proceso se murió) pero cuyo envío ya estaba creado: **aquel**
+     * envío, y no otro (comprobación del PR #2, 3.4).
+     */
+    function respuestaDeEnvio(id) {
+        const envio = almacen.envio(id);
+        if (!envio) return null;
+        const datos = envio.datos ?? {};
+        const para = (datos.para ?? []).map(d => (d.nombre ? `${d.nombre} <${d.correo}>` : d.correo));
+        const base = { id: envio.id_c ?? null, id_c: envio.id_c ?? null, envio: envio.id, de: datos.de ?? null, para };
+        // `retiene_hasta` solo tiene sentido para lo que aún se puede deshacer: el que espera al dueño lleva un número enorme.
+        const retiene = envio.retiene_hasta && envio.retiene_hasta < ESPERA_AL_DUENO
+            ? { retiene_hasta: new Date(envio.retiene_hasta).toISOString() } : {};
+        if (envio.estado === "enviado") return { ...base, estado: "enviado", ...(envio.comprobado ? { comprobado: true } : {}) };
+        if (envio.estado === "retenido") {
+            return {
+                ...base, estado: "retenido", ...retiene,
+                deshacer: `/api/v1/correo/envios/${envio.id}/deshacer`,
+                aviso: "repetiste la misma Idempotency-Key: no se manda otra vez; este es el envío que ya estaba"
+            };
+        }
+        if (envio.estado === "enviando") {
+            return {
+                ...base, estado: "en_espera",
+                aviso: "repetiste la misma Idempotency-Key: este envío ya estaba creado y está saliendo; no se manda otra vez"
+            };
+        }
+        if (envio.estado === "dudoso") {
+            return {
+                ...base, estado: "dudoso",
+                aviso: "repetiste la misma Idempotency-Key: este es el envío que ya estaba; no se sabe si salió, se busca en Enviados por su Message-ID",
+                reenviar: `/api/v1/correo/envios/${envio.id}/reenviar`,
+                descartar: `/api/v1/correo/envios/${envio.id}/descartar`
+            };
+        }
+        return { ...base, estado: envio.estado, ...(envio.error ? { error: envio.error } : {}) };
+    }
+
+    /** `deshacer_envio`: cancela un envío retenido (si ya salió, o ya lo tiene el reloj, no se puede: se dice). */
     function deshacerEnvio(a = {}) {
         const id = String(a.id ?? a.envio ?? "").trim();
         if (!id) throw new FalloApi("falta el id del envío retenido", 2);
         const envio = almacen.envio(id);
         if (!envio) throw new FalloApi(`no hay el envío ${id}`, 1, { http: 404, codigoTexto: "no_esta" });
-        if (envio.estado !== "retenido") {
-            throw new FalloApi(`ese envío ya no se puede deshacer (está ${envio.estado})`, 1, { http: 409, codigoTexto: "no_se_puede_deshacer" });
+        // Solo si sigue retenido, en una sola operación: si el reloj ya lo reservó, el correo está saliendo y no se puede parar. Antes
+        // se pisaba la fila de una pasada en marcha y el envío acababa `fallido` con el correo fuera (comprobación del PR #2, 3.6).
+        if (envio.estado !== "retenido" || !almacen.deshacerEnvio(envio.id, { ahora: ahora() })) {
+            const ahoraEsta = almacen.envio(envio.id)?.estado ?? envio.estado;
+            throw new FalloApi(`ese envío ya no se puede deshacer (está ${ahoraEsta})`, 1, { http: 409, codigoTexto: "no_se_puede_deshacer" });
         }
-        almacen.guardarEnvio({ ...envio, estado: "deshecho" });
         almacen.borrarMimeEnvio(envio.id);
         log("envío deshecho", { cuenta: envio.cuenta, envio: envio.id });
         return { deshecho: true, envio: envio.id, id: envio.id_c, estado: "deshecho" };
@@ -1367,19 +1476,38 @@ export function crearMotor({
     /**
      * El reloj de los envíos: manda los retenidos a los que se les acabó la espera y mira en Enviados los dudosos. Lo llama el
      * servicio cada pocos segundos.
+     *
+     * **Una sola pasada a la vez en este proceso**: si el reloj vuelve a llamar mientras la anterior está hablando con un proveedor
+     * lento, la nueva no arranca (devuelve `saltada`). Con la reserva de cada envío, ni dos pasadas ni dos procesos pueden mandar
+     * el mismo correo dos veces (comprobación del PR #2, 3.1 y 3.3).
      */
-    async function procesarEnvios({ limite = 10 } = {}) {
+    async function procesarEnvios(opciones = {}) {
         if (soloLectura) return { mandados: 0, mirados: 0 };
+        if (pasadaEnMarcha) return { saltada: true, mandados: 0, mirados: 0 };
+        pasadaEnMarcha = true;
+        try {
+            return await pasadaDeEnvios(opciones);
+        } finally {
+            pasadaEnMarcha = false;
+        }
+    }
+
+    /** La pasada, con el cerrojo ya tomado. */
+    async function pasadaDeEnvios({ limite = 10 } = {}) {
         // Los que se quedaron en «enviando» sin latir (el proceso se murió ahí). Si el proveedor ya los había aceptado, **salieron**
         // y se dan por enviados (nunca se vuelven a mandar); si no, pasan a dudoso, que solo se mira, nunca se reenvía solo
         // (comprobación del PR #2, 2.1 y 2.2).
         const rescatados = await rescatarEnviosSinLatido();
         const tocan = almacen.enviosQueTocan(ahora(), limite);
         let mandados = 0;
+        let saltados = 0;
         for (const e of tocan) {
             try {
+                // `mandarDeVerdad` vuelve a mirar la fila y la reserva: la lista puede ser vieja (otra pasada, otro proceso, un
+                // deshacer o un dudoso desde que se hizo).
                 const r = await mandarDeVerdad(e);
                 if (r.estado === "enviado") mandados += 1;
+                if (r.estado === "omitido") saltados += 1;
             } catch (err) {
                 log("un envío retenido falló al mandarse", { envio: e.id, error: err.message });
             }
@@ -1392,7 +1520,10 @@ export function crearMotor({
                 log("no pude mirar un envío dudoso en Enviados", { envio: e.id, error: err.message });
             }
         }
-        return { mandados, mirados: tocan.length + dudosos.length, dudosos: dudosos.length, ...rescatados };
+        return {
+            mandados, mirados: tocan.length + dudosos.length, dudosos: dudosos.length,
+            ...(saltados ? { saltados } : {}), ...rescatados
+        };
     }
 
     /**
@@ -1513,11 +1644,34 @@ export function crearMotor({
         }
     }
 
+    /**
+     * Los adjuntos que ya tenía un mensaje, con sus bytes, en la forma que espera la API (`{ nombre, tipo, base64 }`). Se usan al
+     * guardar un borrador que no los manda: lo que no llega en el guardado no se pierde.
+     */
+    async function adjuntosQueYaTenia(f) {
+        const salida = [];
+        for (const ficha of (f.adjuntos ?? []).filter(x => !x.enLinea)) {
+            try {
+                const { contenido } = await contenidoAdjunto(f, ficha.indice);
+                salida.push({ nombre: ficha.nombre, tipo: ficha.tipo, base64: contenido.toString("base64") });
+            } catch (e) {
+                // Un adjunto que ya no se puede sacar del proveedor no puede tumbar el guardado del resto del borrador.
+                log("no pude conservar un adjunto del borrador que se guarda", { id: f.id, adjunto: ficha.nombre, error: e.message });
+            }
+        }
+        return salida;
+    }
+
     /** El resto de `guardar_borrador`: componer, hablar con el proveedor y dejar la copia (con la versión ya reservada). */
     async function guardarBorradorDeVerdad({ cuenta, existente, version, messageId, remitente, para, ...a }) {
+        // Si el guardado no trae `adjuntos`, se **conservan** los que ya tenía el borrador: la web solo manda un adjunto cuando
+        // cambia, así que rehacerlo con lo que llega le quitaba los de antes (comprobación de la web de Correo, hallazgo 4). Uno que
+        // se quiere quitar se dice mandando `adjuntos: []`, que no es lo mismo que no mandarlo.
+        let adjuntos = a.adjuntos;
+        if (adjuntos === undefined && existente) adjuntos = await adjuntosQueYaTenia(existente);
         const fuente = await componer(cuenta, {
             de: remitente, para, cc: lista(a.cc), cco: lista(a.cco), asunto: a.asunto ?? "", texto: a.texto ?? "", html: a.html,
-            adjuntos: a.adjuntos, enRespuestaA: a.en_respuesta_a, referencias: a.referencias, messageId
+            adjuntos, enRespuestaA: a.en_respuesta_a, referencias: a.referencias, messageId
         });
         const idC = existente?.id_c ?? idDeCorreo({ messageId });
         let id = existente?.id ?? null;
@@ -1646,14 +1800,25 @@ export function crearMotor({
         const cuenta = cuentaDeMensaje(f);
         const modo = a.modo === "reenviar" ? "reenviar" : "responder";
         const propias = new Set([cuenta?.correo, ...(cuenta?.remitentes ?? []).map(r => r.address ?? r)].filter(Boolean).map(x => String(x).toLowerCase()));
-        const para = lista(f.para).filter(x => !propias.has(String(partirDe(x).correo).toLowerCase()));
-        const cc = lista(f.cc).filter(x => !propias.has(String(partirDe(x).correo).toLowerCase()));
+        // Las direcciones de la copia son `{ name, address }` (lo que dan Gmail e IMAP y lo que se guarda) o cadenas: hay que sacar
+        // el correo de las dos formas, que es lo que hacía que el filtro no quitara nada (comprobación de la web de Correo, 5).
+        const correoDeLaEntrada = x => (typeof x === "string" ? partirDe(x).correo : (x?.address ?? x?.correo ?? null));
+        const noEsPropia = x => {
+            const correo = correoDeLaEntrada(x);
+            return !correo || !propias.has(String(correo).toLowerCase());
+        };
+        const para = lista(f.para).filter(noEsPropia);
+        const cc = lista(f.cc).filter(noEsPropia);
         const de = partirDe(f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo);
+        // A quién se responde: el que lo mandó, si no es una dirección propia. Caer siempre en `de` ponía **tu** dirección en «Para»
+        // al responder a un correo que salió de tu buzón (o cuyo único destinatario eras tú): la web lo enseñaba y se podía mandar así
+        // (comprobación de la web de Correo, hallazgo 5). Si no queda nadie a quien responder, `para` va vacío y lo pone el dueño.
+        const destinatario = para.length ? para : (noEsPropia(de.correo) ? [de.correo] : []);
         const fecha = new Date(f.fecha).toUTCString();
         const citado = `${modo === "reenviar" ? "" : `El ${fecha}, ${de.nombre ?? de.correo} escribió:`}\n${String(f.cuerpo_texto ?? "").split("\n").map(l => `> ${l}`).join("\n")}`;
         return {
             modo,
-            para: modo === "reenviar" ? [] : (para.length ? para : (de.correo ? [de.correo] : [])),
+            para: modo === "reenviar" ? [] : destinatario,
             cc: modo === "reenviar" ? [] : (a.a_todos ? cc : []),
             asunto: modo === "reenviar" ? (String(f.asunto).toLowerCase().startsWith("rv:") ? f.asunto : `RV: ${f.asunto}`) : (String(f.asunto).toLowerCase().startsWith("re:") ? f.asunto : `RE: ${f.asunto}`),
             citado,
@@ -1963,8 +2128,8 @@ export function crearMotor({
             return salida.map(f => ({ ...filaParaAgente(f), borrador: true }));
         },
         /** `responder` y `reenviar` son `enviar` con lo que saca `preparar`: la ventana compone y llama a `enviar`. */
-        responder: (a = {}) => enviar(a),
-        reenviar: (a = {}) => enviar(a),
+        responder: (a = {}, contexto = null) => enviar(a, contexto),
+        reenviar: (a = {}, contexto = null) => enviar(a, contexto),
         /** `al_dia`: sincronizar ahora (la web lo pide al volver, y la CLI al empezar). */
         al_dia: async (a = {}) => (sincronizador ? await sincronizador.alDia(a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null) : { aviso: "este motor no tiene sincronizador" }),
         /** `salud`: lo que cuenta `/salud` de la API. */
@@ -1981,7 +2146,7 @@ export function crearMotor({
     const accionesDe = () => Object.keys(ACCIONES).filter(a => a !== "salud");
 
     /** Llama a una acción de la API: `{ resultado }` o un `FalloApi` con su código. */
-    async function llamar(accion, argumentos = {}) {
+    async function llamar(accion, argumentos = {}, contexto = null) {
         // `Object.hasOwn`: `constructor`, `toString` o `__proto__` no son acciones (antes reventaban con un TypeError).
         if (!Object.hasOwn(ACCIONES, accion)) throw new FalloApi(`acción desconocida: ${accion}`, 2);
         const fn = ACCIONES[accion];
@@ -1995,7 +2160,7 @@ export function crearMotor({
         if (prohibido(accion, argumentos)) throw noSePuedeEscribir(accion);
         const faltan = (OBLIGATORIO[accion] ?? []).filter(k => argumentos[k] === undefined || argumentos[k] === null || argumentos[k] === "");
         if (faltan.length) throw new FalloApi(`falta ${faltan.map(k => `«${k}»`).join(" y ")}`, 2);
-        return await fn(argumentos);
+        return await fn(argumentos, contexto);
     }
 
     /** El enganche del sincronizador: correo nuevo en Recibidos → reglas (y después, aquí, lo que venga). */
@@ -2011,6 +2176,7 @@ export function crearMotor({
 
     return {
         llamar, accionesDe, motor: ACCIONES, alLlegarCorreo, procesarCola, procesarEnvios, saludEnvios, reglas, cuentas, preparar,
+        respuestaDeEnvio,
         /** Le da al motor lo que llega después (la memoria, para `usos`): lo monta el servicio al arrancar. */
         ponerMemoria: m => { memoria = m; },
         cerrar: () => {}

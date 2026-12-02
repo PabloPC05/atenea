@@ -183,9 +183,11 @@ const ESQUEMA = `
     -- La clave es (clave, sujeto, ruta): la misma clave en dos acciones distintas no devuelve la respuesta de la otra
     -- (auditoría del PR #2, punto 3.2). Y el estado deja reservar la clave antes de tocar el motor ("en_curso"), que es lo que
     -- impide que dos peticiones a la vez hagan el efecto dos veces (punto 1.1a).
+    -- La columna "envio" ata la reserva al envío que creó: si el proceso se muere después de crear el envío, repetir la misma
+    -- clave devuelve **aquel** envío en vez de crear otro (comprobación del PR #2, 3.4).
     CREATE TABLE IF NOT EXISTS idempotencia (
         clave TEXT NOT NULL, sujeto TEXT NOT NULL, ruta TEXT NOT NULL DEFAULT '', creada INTEGER NOT NULL,
-        estado TEXT NOT NULL DEFAULT 'hecha', respuesta TEXT, codigo INTEGER NOT NULL DEFAULT 200,
+        estado TEXT NOT NULL DEFAULT 'hecha', respuesta TEXT, codigo INTEGER NOT NULL DEFAULT 200, envio TEXT,
         PRIMARY KEY (clave, sujeto, ruta)
     );
     CREATE INDEX IF NOT EXISTS idempotencia_creada ON idempotencia(creada);
@@ -326,13 +328,19 @@ const MIGRACIONES = [
                     f.fila
                 );
             }
-            // Si al recalcular dos filas de la misma cuenta acaban con el mismo `c_` (el mismo correo bajado dos veces, una con
-            // el id viejo), se queda la última: son la misma copia y no hay que enseñarla dos veces.
-            db.exec(`DELETE FROM mensajes WHERE id_c IS NOT NULL AND rowid NOT IN (
-                SELECT MAX(rowid) FROM mensajes WHERE id_c IS NOT NULL GROUP BY cuenta, id_c
-            )`);
+            // Si al recalcular dos filas de la misma cuenta acaban con el mismo `c_`, se quedan **las dos**: son dos correos que el
+            // §6 llama igual, y desde esta versión el índice no es único. Antes se borraba la primera y se perdía un correo en
+            // silencio (comprobación del PR #2, 3.6).
         }
         db.exec("CREATE INDEX IF NOT EXISTS mensajes_cuenta_id_c ON mensajes(cuenta, id_c)");
+    },
+    // 7 → 8: la `Idempotency-Key` se ata al envío que creó. Sin eso, una petición que reservó la clave y se murió después de
+    // mandar (dejando la reserva abandonada a los cinco minutos) dejaba que el reintento del cliente creara **otro** envío con
+    // otro `Message-ID`, y el correo salía dos veces (comprobación del PR #2, 3.4). Lo que estaba apuntado se queda sin envío:
+    // de las claves viejas no se sabe a qué envío correspondían.
+    db => {
+        const columnas = new Set(db.prepare("PRAGMA table_info(idempotencia)").all().map(c => c.name));
+        if (!columnas.has("envio")) db.exec("ALTER TABLE idempotencia ADD COLUMN envio TEXT");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -1036,7 +1044,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             return null;
         }
         if (f.estado !== "hecha") return null;
-        return { codigo: f.codigo, respuesta: leerJson(f.respuesta, null), creada: f.creada };
+        return { codigo: f.codigo, respuesta: leerJson(f.respuesta, null), creada: f.creada, envio: f.envio ?? null };
     };
 
     /**
@@ -1045,7 +1053,10 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      * `{ estado: "en_curso", desde }` a quien llega mientras la otra petición trabaja (ese espera y vuelve a mirar). Es lo que
      * hace que dos peticiones a la vez no hagan el efecto dos veces (auditoría del PR #2, punto 1.1a).
      *
-     * Una reserva abandonada (el proceso se murió) caduca a los `abandonadaMs` y la siguiente petición se la queda.
+     * Una reserva abandonada (el proceso se murió) caduca a los `abandonadaMs` y la siguiente petición se la queda. Pero si esa
+     * reserva tenía ya un **envío** apuntado (`atarIdempotencia`), no se tira: se contesta `{ estado: "atada", envio }` y quien
+     * llama devuelve aquel envío en vez de crear otro. Es lo que impide que un reintento con la misma clave pasados los cinco
+     * minutos mande el correo otra vez (comprobación del PR #2, 3.4).
      */
     const reservarIdempotencia = ({
         clave, sujeto, ruta = "", ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000, abandonadaMs = 5 * 60_000
@@ -1057,9 +1068,11 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
                 const vieja = ahora - f.creada > vigenciaMs;
                 const abandonada = f.estado !== "hecha" && ahora - f.creada > abandonadaMs;
                 if (!vieja && !abandonada) {
-                    if (f.estado === "hecha") return { estado: "hecha", codigo: f.codigo, respuesta: leerJson(f.respuesta, null), desde: f.creada };
+                    if (f.estado === "hecha") return { estado: "hecha", codigo: f.codigo, respuesta: leerJson(f.respuesta, null), desde: f.creada, envio: f.envio ?? null };
                     return { estado: "en_curso", desde: f.creada };
                 }
+                // Se murió después de crear su envío: se devuelve aquel, y no se hace el efecto otra vez.
+                if (abandonada && !vieja && f.envio) return { estado: "atada", envio: f.envio, desde: f.creada };
                 sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?").run(String(clave), String(sujeto), String(ruta));
             }
             sql(
@@ -1067,6 +1080,14 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             ).run(String(clave), String(sujeto), String(ruta), ahora);
             return { estado: "nueva", desde: ahora };
         });
+
+    /**
+     * Ata la clave al envío que acaba de crear: en cuanto existe el envío, un reintento con la misma clave (aunque la reserva se
+     * dé por abandonada) devuelve **ese** envío y no crea otro (comprobación del PR #2, 3.4).
+     */
+    const atarIdempotencia = ({ clave, sujeto, ruta = "", envio }) =>
+        sql("UPDATE idempotencia SET envio = ? WHERE clave = ? AND sujeto = ? AND ruta = ? AND estado = 'en_curso'")
+            .run(String(envio), String(clave), String(sujeto), String(ruta)).changes > 0;
 
     /** Suelta una reserva que no llegó a respuesta (el efecto falló): así el reintento del cliente puede volver a intentarlo. */
     const liberarIdempotencia = ({ clave, sujeto, ruta = "" }) =>
@@ -1121,6 +1142,21 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      */
     const tocarEnvio = (id, { ahora = Date.now() } = {}) =>
         sql("UPDATE envios SET actualizado = ? WHERE id = ? AND estado = 'enviando'").run(ahora, String(id)).changes > 0;
+
+    /**
+     * El envío, **reservado antes de hablar con el proveedor**: una sola operación atómica que lo pasa de `retenido` a `enviando`
+     * (y le quita el `aceptado` de un intento anterior). Devuelve `false` si otra pasada, otro proceso o el dueño ya lo tenían:
+     * entonces este no lo manda. Es lo que hace que un correo no salga dos veces aunque el reloj arranque dos pasadas a la vez o
+     * haya dos servicios sobre la misma base (comprobación del PR #2, 3.1, 3.3 y 3.6).
+     */
+    const reservarEnvio = (id, { ahora = Date.now() } = {}) =>
+        sql("UPDATE envios SET estado = 'enviando', actualizado = ?, aceptado = 0, error = NULL WHERE id = ? AND estado = 'retenido'")
+            .run(ahora, String(id)).changes > 0;
+
+    /** `deshacer_envio`, pero solo si sigue `retenido`: una reserva en marcha no se pisa (y el correo ya no se puede parar). */
+    const deshacerEnvio = (id, { ahora = Date.now() } = {}) =>
+        sql("UPDATE envios SET estado = 'deshecho', retiene_hasta = 0, actualizado = ? WHERE id = ? AND estado = 'retenido'")
+            .run(ahora, String(id)).changes > 0;
 
     /**
      * Los envíos que se quedaron en `enviando` sin latido: el proceso se murió entre apuntarlo y hablar con el proveedor (un
@@ -1325,8 +1361,9 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         guardarContenido, leerContenido, dirAdjuntos,
         reglas, guardarRegla, borrarRegla,
         encolar, pendientes, cerrarCola, reintentarCola, colaPendiente, colaSinConfirmar, colaSinConfirmarFilas, descartarSinConfirmar,
-        idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia,
-        guardarEnvio, envio, enviosDe, enviosQueTocan, enviosDudososQueTocan, enviosSinLatido, tocarEnvio, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
+        idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia, atarIdempotencia,
+        guardarEnvio, envio, enviosDe, enviosQueTocan, enviosDudososQueTocan, enviosSinLatido, tocarEnvio,
+        reservarEnvio, deshacerEnvio, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
         borrador, guardarBorradorVersion, reservarVersionBorrador, soltarVersionBorrador, marcarBorrador,
         anotarEvento, escuchar, eventos, limpiarEventos,
         estado, ponerEstado, crearEstadoOAuth, usarEstadoOAuth,
