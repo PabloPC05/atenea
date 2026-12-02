@@ -178,6 +178,9 @@ export async function manejarDispositivos(
     const llamante = resolverLlamante(ctx.base, req, ahoraMs);
     if (!llamante) throw sinSesion();
     responderJson(res, 200, {
+      // El contrato (§4.3, v0.6) pide el `sujeto`; el `id` va también, sin el prefijo, para que un cliente
+      // que vaya por `/api/v1/dispositivos/<id>` no tenga que partirlo. `/yo` da lo mismo sin el sujeto.
+      id: llamante.id,
       sujeto: llamante.sujeto,
       tipo: llamante.tipo,
       nombre: nombreDeLlamante(ctx.base, llamante),

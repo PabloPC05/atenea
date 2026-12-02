@@ -239,6 +239,35 @@ test('un código mal escrito no vale, y se admite sin guiones ni mayúsculas', a
   });
 });
 
+test('«/quien» dice quién llama con su sujeto y su id, y coincide con «/yo»', async () => {
+  await conLaPuerta(async ({ url, base }) => {
+    const agente = crearAgente(base, { nombre: 'El comando atenea', permisos: ['leer', 'enviar'] });
+    const cabeceras = { authorization: `Bearer ${agente.clave}` };
+
+    const quien = await pedir(`${url}/api/v1/dispositivos/quien`, { cabeceras });
+    assert.equal(quien.estado, 200, quien.texto);
+    const delContrato = quien.json() as {
+      id: string;
+      sujeto: string;
+      tipo: string;
+      nombre: string;
+      permisos: string;
+    };
+    // El `sujeto` lo pide el contrato (§4.3) y el `id` va con él, sin el prefijo, para no partirlo.
+    assert.deepEqual(delContrato, {
+      id: agente.id,
+      sujeto: `agente:${agente.id}`,
+      tipo: 'agente',
+      nombre: 'El comando atenea',
+      permisos: 'leer,enviar',
+    });
+
+    const yo = await pedir(`${url}/api/v1/dispositivos/yo`, { cabeceras });
+    assert.equal(yo.estado, 200, yo.texto);
+    assert.equal((yo.json() as { id: string }).id, delContrato.id, '/quien y /yo tienen que dar el mismo id');
+  });
+});
+
 test('«/api/v1/dispositivos/yo» dice quién llama con su id a secas, para el comando atenea', async () => {
   await conLaPuerta(async ({ url, base }) => {
     const agente = crearAgente(base, { nombre: 'El comando atenea', permisos: ['leer', 'enviar'] });
