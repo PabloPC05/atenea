@@ -27,9 +27,13 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
 `web/` es la web: Preact y TypeScript, construida con Vite, servida por el mismo servidor en `/correo/` detrás de la puerta (el
 servidor no sabe de dominios: usa `X-Atenea-Ruta-Original`, contrato §3).
 
-- **La bandeja de todas las cuentas**, con los colores de cada una, búsqueda, hilos, adjuntos y paginación al bajar.
-- **Leer con el HTML de verdad**, pero sin que el correo pueda hacer nada: `DOMPurify`, un `iframe` con `sandbox` y una CSP propia; las
-  imágenes remotas no se piden hasta que se dice, y los enlaces se abren fuera con `rel="noopener noreferrer"`.
+- **La bandeja de todas las cuentas**, con los colores de cada una, búsqueda (con quién manda cada correo), una fila por conversación
+  con su contador y paginación al bajar. En el móvil, una sola línea de cabecera, «Escribir» flotante y las carpetas en un panel.
+- **Leer con el HTML de verdad y con su estilo**, pero sin que el correo pueda hacer nada: `DOMPurify`, un `iframe` con `sandbox`
+  (sin scripts, formularios, ventanas ni navegación) y una CSP propia; el CSS del correo pasa por un filtro propio
+  (`web/src/modelo/css-correo.ts`: nada que pida algo de fuera, nada de `position: fixed`) y se pone por el CSSOM, así que la CSP de
+  la suite (`style-src 'self'`) no se afloja. El marco se ajusta al alto del correo, y uno ancho se encoge para caber. Las imágenes
+  remotas no se piden hasta que se dice, y los enlaces se abren fuera con `rel="noopener noreferrer"`.
 - **Escribir, responder, responder a todos y reenviar**, con borradores que se guardan solos con su versión y envíos con su
   retención, su cuenta atrás y su «deshacer».
 - **Cuentas, reglas y envíos sin confirmar**, y los eventos en vivo por SSE.

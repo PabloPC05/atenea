@@ -84,7 +84,7 @@ async function peticion<T>(ruta: string, { metodo = "GET", cuerpo, clave, senal 
         });
     } catch (e) {
         if ((e as Error)?.name === "AbortError") throw e;
-        throw new FalloApi(0, "sin_red", "no se pudo hablar con el servidor de la instalación: mira tu conexión", e);
+        throw new FalloApi(0, "sin_red", "No hay conexión con tu servidor. Mira tu conexión a internet e inténtalo de nuevo.", e);
     }
 
     const texto = await respuesta.text();
@@ -127,6 +127,8 @@ export type FiltroLista = {
     q?: string;
     limite?: number;
     despues?: unknown;
+    /** Que cada correo diga su conversación y cuántos mensajes tiene (para una fila por conversación). */
+    hilos?: boolean;
 };
 
 export const api = {
@@ -141,11 +143,12 @@ export const api = {
     carpetas: () => peticion<CarpetasDeCuenta[]>("/carpetas"),
 
     /** La lista paginada de una bandeja o de una cuenta (la acción `correos`). */
-    async correos({ carpeta, cuenta, q, limite = 50, despues = null }: FiltroLista, senal?: AbortSignal): Promise<Pagina> {
+    async correos({ carpeta, cuenta, q, limite = 50, despues = null, hilos = true }: FiltroLista, senal?: AbortSignal): Promise<Pagina> {
         const r = await peticion<Pagina>("/acciones/correos", {
             metodo: "POST",
             cuerpo: {
                 limite,
+                hilos,
                 ...(carpeta ? { carpeta } : {}),
                 ...(cuenta ? { cuenta } : {}),
                 ...(q ? { q } : {}),

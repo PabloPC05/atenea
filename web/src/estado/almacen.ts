@@ -27,6 +27,12 @@ export type Estado = {
     version: number;
     /** Si el flujo de eventos está abierto (para poder decirlo en la barra). */
     enVivo: boolean;
+    /** Si no se pudieron leer las cuentas o las carpetas (el lateral lo dice y deja reintentar; no hay aviso aparte). */
+    errorLateral: string | null;
+    /** Si la lista que se está viendo ha fallado (ella ya lo dice: el lateral no lo repite). */
+    errorLista: boolean;
+    /** El lateral como panel que se abre y se cierra (solo en pantallas estrechas). */
+    menuAbierto: boolean;
 };
 
 const inicial: Estado = {
@@ -35,7 +41,10 @@ const inicial: Estado = {
     avisos: [],
     sinSesion: false,
     version: 0,
-    enVivo: false
+    enVivo: false,
+    errorLateral: null,
+    errorLista: false,
+    menuAbierto: false
 };
 
 let estado: Estado = inicial;
@@ -64,6 +73,8 @@ let avisosVivos = new Map<number, ReturnType<typeof setTimeout>>();
 
 export function avisar(texto: string, { error = false, accion }: { error?: boolean; accion?: AccionAviso } = {}): number {
     const id = siguienteAviso++;
+    // Con mayúscula inicial, como una frase (los avisos se arman con trozos que empiezan en minúscula).
+    texto = texto.charAt(0).toUpperCase() + texto.slice(1);
     poner({ avisos: [...estado.avisos, { id, texto, ...(error ? { error: true } : {}), ...(accion ? { accion } : {}) }] });
     // Los avisos se van solos a los seis segundos (el que tiene acción, a los diez: da tiempo a leerlo y pulsarlo).
     const plazo = setTimeout(() => cerrarAviso(id), accion ? 10_000 : 6_000);
@@ -129,22 +140,41 @@ export function alFalloDeEscritura(e: unknown): void {
     alFallo(e);
 }
 
+/**
+ * Las cuentas y las carpetas del lateral. Si fallan no sale ningún aviso suelto: si la lista también falla ya lo dice ella, con su
+ * «Reintentar», y si solo falla esto lo dice el lateral. Un 401 sí es cosa de toda la página.
+ */
 export async function cargarCuentas(): Promise<void> {
     try {
         const cuentas = await api.cuentas();
-        poner({ cuentas });
+        poner({ cuentas, errorLateral: null });
     } catch (e) {
-        alFallo(e, "no pude leer las cuentas");
+        if (esSinSesion(e)) return alFallo(e);
+        if ((e as Error)?.name !== "AbortError") poner({ errorLateral: mensajeDe(e) });
     }
 }
 
 export async function cargarCarpetas(): Promise<void> {
     try {
         const carpetas = await api.carpetas();
-        poner({ carpetas });
+        poner({ carpetas, errorLateral: null });
     } catch (e) {
-        alFallo(e, "no pude leer las carpetas");
+        if (esSinSesion(e)) return alFallo(e);
+        if ((e as Error)?.name !== "AbortError") poner({ errorLateral: mensajeDe(e) });
     }
+}
+
+/** Vuelve a pedirlo todo (cuentas, carpetas y la lista que se mira): el «Reintentar» de los mensajes de error. */
+export function reintentar(): void {
+    void cargarCuentas();
+    refrescar();
+}
+
+/** El nombre que se enseña de una cuenta: el que tiene configurado, o lo de antes de la `@`. `quien` es su dirección o su id. */
+export function nombreDeCuenta(cuentas: readonly Cuenta[], quien: string): string {
+    const cuenta = cuentas.find((c) => c.correo === quien || c.id === quien);
+    if (!cuenta) return nombreCorto(quien);
+    return cuenta.nombre?.trim() || nombreCorto(cuenta.correo);
 }
 
 /** Las direcciones de las cuentas, en el orden de la lista: con eso se calcula el color de cada una. */

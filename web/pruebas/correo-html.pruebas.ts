@@ -39,7 +39,7 @@ describe("el HTML de un correo", () => {
         expect(html).toMatch(/<p>Hola<\/p>/);
     });
 
-    it("no deja marcos, ni formularios, ni estilos del correo", () => {
+    it("no deja marcos ni formularios, y el estilo no va en el HTML (se devuelve aparte, ya limpio)", () => {
         const { html } = sanearCorreo(MALICIOSO);
         expect(html).not.toMatch(/<iframe/i);
         expect(html).not.toMatch(/<form/i);
@@ -47,13 +47,44 @@ describe("el HTML de un correo", () => {
         expect(html).not.toMatch(/<style/i);
         expect(html).not.toMatch(/<button/i);
         expect(html).not.toMatch(/style="/i);
+        expect(html).not.toMatch(/data-estilo/);
+    });
+
+    it("el estilo de cada elemento y sus `<style>` se limpian y salen aparte", () => {
+        const saneado = sanearCorreo(
+            '<style>.a { color: #c00; background: url(https://avisar.example/f.png) }</style>' +
+                '<p class="a" style="margin: 0; position: fixed; width: 100%">hola</p>' +
+                '<table bgcolor="#eee"><tr><td style="padding: 8px">x</td></tr></table>'
+        );
+        expect(saneado.estilos).toEqual(["margin: 0; width: 100%", "padding: 8px"]);
+        expect(saneado.html).toMatch(/<p class="a" data-e="0">hola<\/p>/);
+        expect(saneado.html).toMatch(/<td data-e="1">/);
+        expect(saneado.hoja).toBe(".a { color: #c00 }");
+        // El fondo remoto de la hoja es una imagen que se pedirá al pulsar el botón.
+        expect(saneado.imagenesOcultas).toBe(1);
+        expect(sanearCorreo('<p style="background: url(https://avisar.example/f.png)">x</p>', { imagenes: true }).estilos).toEqual([
+            "background: url(https://avisar.example/f.png)"
+        ]);
+    });
+
+    it("el estilo del `<body>` (fondo) también llega, aunque DOMPurify se quede sin el `body`", () => {
+        const saneado = sanearCorreo('<html><body bgcolor="#f4f4f4" style="margin: 0"><p>hola</p></body></html>');
+        expect(saneado.cuerpo).toBe("margin: 0; background-color: #f4f4f4");
+        expect(saneado.html).toBe("<p>hola</p>");
+    });
+
+    it("los comentarios (también los condicionales de Outlook) se van con lo que llevan dentro", () => {
+        const { html, hoja } = sanearCorreo("<!--[if mso]><style>p { color: red }</style><![endif]--><p>hola</p><!-- nota -->");
+        expect(html).toBe("<p>hola</p>");
+        expect(hoja).toBe("");
     });
 
     it("sin «mostrar imágenes», ninguna imagen remota tiene `src` (no se avisa a nadie al abrirlo)", () => {
         const saneado = sanearCorreo(MALICIOSO);
-        // La que se puede enseñar al pulsar es la `https:`. La `http:` no se enseña nunca (la CSP no la deja), así que no se
-        // cuenta como «oculta»; se descarta y se ve el hueco.
-        expect(saneado.imagenesOcultas).toBe(1);
+        // La que se puede enseñar al pulsar es la `https:` y el fondo `https:` del `<style>`. La `http:` no se enseña nunca (la CSP no
+        // la deja), así que no se cuenta como «oculta»; se descarta y se ve el hueco.
+        expect(saneado.imagenesOcultas).toBe(2);
+        expect(saneado.hoja).not.toMatch(/avisar\.example/);
         expect(saneado.html).not.toMatch(/avisar\.example/);
         expect(saneado.html).toMatch(/data-imagen="oculta"/);
         expect(saneado.html).toMatch(/data-imagen="descartada"/);
@@ -65,7 +96,7 @@ describe("el HTML de un correo", () => {
         const saneado = sanearCorreo(MALICIOSO);
         expect(saneado.html).toMatch(/src="data:image\/png;base64,iVBORw0KGgo="/);
         // Y no engorda la cuenta del botón: el botón cuenta lo que va a pedir fuera.
-        expect(saneado.imagenesOcultas).toBe(1);
+        expect(saneado.imagenesOcultas).toBe(2);
     });
 
     it("con «mostrar imágenes», solo se dejan las `https:` (ni una `http:`, ni basura)", () => {

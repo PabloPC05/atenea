@@ -828,6 +828,16 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     /** Cuántos mensajes hay en una conversación. */
     const enHilo = hilo => sql("SELECT COUNT(*) AS n FROM mensajes WHERE hilo = ?").get(hilo).n;
 
+    /**
+     * Cuántos mensajes tiene la conversación de una cuenta y cuántos están sin leer: lo que necesita una lista para enseñar una sola
+     * fila por conversación con su contador. Va por cuenta: dos buzones que reciben el mismo correo comparten `hilo` y no son la
+     * misma conversación.
+     */
+    const resumenDeHilo = (cuenta, hilo) => {
+        const r = sql("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN leido = 0 THEN 1 ELSE 0 END), 0) AS sin_leer FROM mensajes WHERE cuenta = ? AND hilo = ?").get(cuenta, hilo);
+        return { mensajes: r.n, sin_leer: r.sin_leer };
+    };
+
     /** WHERE y parámetros de una lista. */
     function condicion({ cuenta, carpeta = "", q, noLeidos, extra = {} }) {
         if (typeof carpeta === "string" && carpeta.startsWith("r:")) carpeta = carpeta.slice(2);
@@ -1515,7 +1525,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         db, ruta, hayFts: fts,
         cuentas, guardarCuenta, borrarCuenta,
         carpetas, guardarCarpeta, borrarCarpeta, rutaDeUso,
-        guardarMensaje, mensaje, mensajePorC, internoDe, copiasDe, idCsRepetidos, actualizarMensaje, borrarMensaje, hilo, enHilo, listar, listarPagina, contar, masRecienteDe,
+        guardarMensaje, mensaje, mensajePorC, internoDe, copiasDe, idCsRepetidos, actualizarMensaje, borrarMensaje, hilo, enHilo, resumenDeHilo, listar, listarPagina, contar, masRecienteDe,
         sinCuerpo, idsDeCarpeta, porRutaUid,
         guardarContenido, leerContenido, dirAdjuntos,
         reglas, guardarRegla, borrarRegla,

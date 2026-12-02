@@ -10,6 +10,8 @@ export type Cuenta = {
     correo: string;
     tipo: string;
     estado: string;
+    /** El nombre que se le puso a la cuenta (si lo hay). */
+    nombre?: string;
     error?: string;
     remitentes?: string[];
     carpetas?: string[];
@@ -42,6 +44,10 @@ export type Correo = {
     destacado?: boolean;
     adjuntos?: Adjunto[];
     carpetas?: string[];
+    /** La conversación a la que pertenece y lo que hay en ella (solo si se pide la lista con `hilos`). */
+    hilo?: string;
+    mensajes_en_hilo?: number;
+    sin_leer_en_hilo?: number;
 };
 
 /**

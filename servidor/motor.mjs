@@ -445,6 +445,8 @@ export function crearMotor({
             id: c.id,
             correo: c.correo,
             tipo: c.tipo,
+            // El nombre que se le puso a la cuenta (la web lo enseña en vez de lo de antes de la `@`).
+            ...(c.nombre ? { nombre: c.nombre } : {}),
             estado: salud[c.id]?.error ? "error" : (salud[c.id]?.ultimo ? "al día" : "sin sincronizar"),
             ...(salud[c.id]?.error ? { error: salud[c.id].error } : {}),
             remitentes: (c.remitentes ?? []).map(r => (r.name ? `${r.name} <${r.address}>` : r.address)),
@@ -573,7 +575,15 @@ export function crearMotor({
         });
         const repetidos = new Set();
         for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
-        return { correos: pagina.correos.map(f => filaParaAgente(f, repetidos)), siguiente: pagina.siguiente };
+        // Con `hilos`, cada fila dice de qué conversación es y cuántos mensajes tiene (y cuántos sin leer): así quien pinta la lista
+        // puede enseñar una fila por conversación. Es opcional para no cargar con ello a quien no lo pide (agentes, `buscar`).
+        const conHilo = f => {
+            const fila = filaParaAgente(f, repetidos);
+            if (!a.hilos) return fila;
+            const { mensajes, sin_leer: sinLeer } = almacen.resumenDeHilo(f.cuenta, f.hilo);
+            return { ...fila, hilo: f.hilo, mensajes_en_hilo: mensajes, sin_leer_en_hilo: sinLeer };
+        };
+        return { correos: pagina.correos.map(conHilo), siguiente: pagina.siguiente };
     }
 
     /** `leer`: el correo entero, bajando el cuerpo si no está en la copia. */

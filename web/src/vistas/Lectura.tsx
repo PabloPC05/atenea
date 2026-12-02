@@ -4,14 +4,22 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { FalloApi, api, mensajeDe } from "../api/cliente";
 import type { CorreoEntero, MensajeDeHilo, ResultadoAccion } from "../api/tipos";
+import { BotonMenu } from "../componentes/Barra";
 import { CorreoHtml } from "../componentes/CorreoHtml";
 import { Enlace } from "../componentes/Enlace";
-import { alFallo, alFalloDeEscritura, avisar, avisarResultado, direcciones, refrescar, useAlmacen } from "../estado/almacen";
+import { alFallo, alFalloDeEscritura, avisar, avisarResultado, direcciones, nombreDeCuenta, refrescar, useAlmacen } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
 import { separarCita } from "../modelo/correo-html";
-import { fechaCompleta, fechaDeCita, tamanoLegible } from "../modelo/fechas";
+import { fechaCompleta, fechaDeCita, fechaDeMensaje, tamanoLegible } from "../modelo/fechas";
 import { direccionDe, nombreDe } from "../modelo/remitente";
-import { navegar, type Contexto } from "../modelo/rutas";
+import { navegar, nombreDeCarpeta, type Contexto } from "../modelo/rutas";
+
+/** Lo primero que dice un mensaje, sin lo citado y en una línea: lo que se ve de un mensaje plegado. */
+export function extractoDe(texto: string): string {
+    const { principal } = separarCita(texto);
+    const limpio = principal.replace(/\s+/g, " ").trim();
+    return limpio.length > 140 ? `${limpio.slice(0, 140).trimEnd()}…` : limpio;
+}
 
 /** La cita del contrato (§6): `[correo: c_… · 2026-11-26 · «Asunto»]`. */
 export function citaDe(correo: { id: string; fecha: string; asunto: string }): string {
@@ -81,6 +89,7 @@ export function Lectura({
     const [abiertos, setAbiertos] = useState<Set<string>>(new Set());
     const [copiada, setCopiada] = useState(false);
     const [marcando, setMarcando] = useState(false);
+    const [intento, setIntento] = useState(0);
 
     useEffect(() => {
         const control = new AbortController();
@@ -98,13 +107,16 @@ export function Lectura({
             })
             .catch((e) => {
                 if ((e as Error)?.name === "AbortError") return;
-                setError(mensajeDe(e));
                 // Un 404 es un correo que ya no está (borrado o de una cuenta que ya no existe).
-                if (e instanceof FalloApi && e.estado === 404) return;
+                if (e instanceof FalloApi && e.estado === 404) {
+                    setError("Este correo ya no está disponible. Puede que se haya borrado o movido a otra carpeta.");
+                    return;
+                }
+                setError(mensajeDe(e));
                 alFallo(e);
             });
         return () => control.abort();
-    }, [id]);
+    }, [id, intento]);
 
     // Al abrirlo se marca como leído (si hace falta `gestionar` y no se tiene, se queda como estaba y se dice por lo bajo).
     useEffect(() => {
@@ -152,12 +164,16 @@ export function Lectura({
         return (
             <div class="derecha">
                 <div class="barra">
+                    <BotonMenu />
                     <h1>No se pudo abrir el correo</h1>
                 </div>
                 <p class="franja franja--error" role="alert">
-                    {error}
+                    <span>{error}</span>
+                    <button type="button" onClick={() => setIntento((n) => n + 1)}>
+                        Reintentar
+                    </button>
                 </p>
-                <p class="barra">
+                <p class="lectura__volver">
                     <Enlace ruta={{ tipo: "bandeja", contexto }} clase="boton--secundario">
                         Volver a la lista
                     </Enlace>
@@ -169,7 +185,20 @@ export function Lectura({
     if (!correo) {
         return (
             <div class="derecha">
-                <p class="cargando">Abriendo el correo…</p>
+                <div class="barra barra--lectura">
+                    <BotonMenu />
+                    <Enlace ruta={{ tipo: "bandeja", contexto }} clase="barra__volver">
+                        <span aria-hidden="true" class="barra__flecha">‹</span> {nombreDeCarpeta(contexto.carpeta)}
+                    </Enlace>
+                </div>
+                <div class="esqueleto esqueleto--lectura" aria-hidden="true">
+                    <span class="esqueleto__linea esqueleto__linea--titulo" />
+                    <span class="esqueleto__linea esqueleto__linea--corta" />
+                    <span class="esqueleto__linea" />
+                    <span class="esqueleto__linea" />
+                    <span class="esqueleto__linea esqueleto__linea--media" />
+                </div>
+                <p class="solo-lectores" role="status">Abriendo el correo…</p>
             </div>
         );
     }
@@ -195,13 +224,18 @@ export function Lectura({
     return (
         <div class="derecha">
             <div class="lectura">
+                <div class="barra barra--lectura">
+                    <BotonMenu />
+                    <Enlace ruta={{ tipo: "bandeja", contexto }} clase="barra__volver" titulo="Volver a la lista (u)">
+                        <span aria-hidden="true" class="barra__flecha">‹</span> {nombreDeCarpeta(contexto.carpeta)}
+                    </Enlace>
+                </div>
                 <div class="lectura__cabecera">
                     <h1 class="lectura__asunto">{correo.asunto || "(sin asunto)"}</h1>
                     <p class="lectura__meta">
-                        <span class={tonoDeCuenta(direccionesCuentas, correo.cuenta)}>
-                            <span class="punto" aria-hidden="true" /> {correo.cuenta}
+                        <span class={`lectura__cuenta ${tonoDeCuenta(direccionesCuentas, correo.cuenta)}`} title={correo.cuenta}>
+                            <span class="punto" aria-hidden="true" /> en: {nombreDeCuenta(cuentas, correo.cuenta)}
                         </span>
-                        <span>{fechaCompleta(correo.fecha)}</span>
                         {hayConversacion ? <span>{conversacion.length} mensajes en la conversación</span> : null}
                     </p>
                     <div class="lectura__acciones">
@@ -252,44 +286,57 @@ export function Lectura({
                     const esElAbierto = mensaje.id === correo.id;
                     const expandido = esElAbierto || abiertos.has(mensaje.id);
                     const { principal, cita } = separarCita(mensaje.texto);
+                    const alternar = () =>
+                        setAbiertos((antes) => {
+                            const otra = new Set(antes);
+                            if (otra.has(mensaje.id)) otra.delete(mensaje.id);
+                            else otra.add(mensaje.id);
+                            return otra;
+                        });
+                    // Un mensaje plegado es una sola fila: quién, lo primero que dice y cuándo.
+                    if (!expandido) {
+                        return (
+                            <article key={`${mensaje.id}-${indice}`} class="mensaje mensaje--plegado">
+                                <button type="button" class="mensaje__resumen" aria-expanded={false} onClick={alternar}>
+                                    <span class="mensaje__quien">{nombreDe(mensaje.de)}</span>
+                                    <span class="mensaje__extracto">{extractoDe(mensaje.texto)}</span>
+                                    <span class="mensaje__fecha" title={fechaCompleta(mensaje.fecha)}>
+                                        {fechaDeMensaje(mensaje.fecha)}
+                                    </span>
+                                </button>
+                            </article>
+                        );
+                    }
                     return (
                         <article key={`${mensaje.id}-${indice}`} class="mensaje">
                             <div class="mensaje__cabecera">
-                                <h3>{nombreDe(mensaje.de)}</h3>
-                                <span class="mensaje__fecha">{fechaCompleta(mensaje.fecha)}</span>
+                                <h3 class="mensaje__de">
+                                    <span class="mensaje__quien">{nombreDe(mensaje.de)}</span>{" "}
+                                    <span class="mensaje__direccion">&lt;{direccionDe(mensaje.de)}&gt;</span>
+                                </h3>
+                                <span class="mensaje__fecha" title={fechaCompleta(mensaje.fecha)}>
+                                    {fechaDeMensaje(mensaje.fecha)}
+                                </span>
                                 <span class="mensaje__para">para {mensaje.para.map((p) => direccionDe(p)).join(", ") || direccionDe(mensaje.de)}</span>
                                 {!esElAbierto ? (
-                                    <button
-                                        type="button"
-                                        aria-expanded={expandido}
-                                        onClick={() =>
-                                            setAbiertos((antes) => {
-                                                const otra = new Set(antes);
-                                                if (otra.has(mensaje.id)) otra.delete(mensaje.id);
-                                                else otra.add(mensaje.id);
-                                                return otra;
-                                            })
-                                        }
-                                    >
-                                        {expandido ? "Recoger" : "Abrir"}
+                                    <button type="button" aria-expanded={true} onClick={alternar}>
+                                        Recoger
                                     </button>
                                 ) : null}
                             </div>
-                            {expandido ? (
-                                <div class="mensaje__cuerpo">
-                                    <CorreoHtml
-                                        texto={principal}
-                                        html={esElAbierto ? correo.html ?? null : null}
-                                        etiqueta={`Mensaje de ${nombreDe(mensaje.de)}`}
-                                    />
-                                    {cita ? (
-                                        <details class="cita">
-                                            <summary>Mostrar lo citado ({cita.split("\n").length} líneas)</summary>
-                                            <pre>{cita}</pre>
-                                        </details>
-                                    ) : null}
-                                </div>
-                            ) : null}
+                            <div class="mensaje__cuerpo">
+                                <CorreoHtml
+                                    texto={principal}
+                                    html={esElAbierto ? correo.html ?? null : null}
+                                    etiqueta={`Mensaje de ${nombreDe(mensaje.de)}`}
+                                />
+                                {cita ? (
+                                    <details class="cita">
+                                        <summary>Mostrar lo citado ({cita.split("\n").length} líneas)</summary>
+                                        <pre>{cita}</pre>
+                                    </details>
+                                ) : null}
+                            </div>
                         </article>
                     );
                 })}

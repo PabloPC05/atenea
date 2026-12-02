@@ -6,6 +6,7 @@
 // 10 MiB en base64 son 13 MiB por cada pausa al escribir), con un tope en el cliente para no chocar con el del servidor de
 // sopetón (auditoría del PR #3, punto 4). Al enviar sí van, siempre: es lo que se manda.
 
+import { BotonMenu } from "../componentes/Barra";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { FalloApi, api, claveIdempotencia } from "../api/cliente";
 import type { ResultadoEnvio } from "../api/tipos";
@@ -96,6 +97,7 @@ export function Redactar({
     const cuentas = useAlmacen((e) => e.cuentas);
 
     const [datos, setDatos] = useState<Datos>(vacio);
+    const [verCopias, setVerCopias] = useState(false);
     const [cargando, setCargando] = useState(modo !== "nuevo");
     const [borradorId, setBorradorId] = useState<string | undefined>(modo === "borrador" ? id : undefined);
     const [version, setVersion] = useState<number | undefined>(undefined);
@@ -360,17 +362,35 @@ export function Redactar({
         navegar({ tipo: "bandeja", contexto: { carpeta: modo === "borrador" ? "borradores" : "recibidos" } });
     };
 
+    const mostrarCopias = verCopias || datos.cc.trim() !== "" || datos.cco.trim() !== "";
+
     const titulo = modo === "responder" ? "Responder" : modo === "todos" ? "Responder a todos" : modo === "reenviar" ? "Reenviar" : modo === "borrador" ? "Borrador" : "Escribir";
 
-    if (cargando) return <p class="cargando">Preparando el mensaje…</p>;
+    if (cargando) {
+        return (
+            <div>
+                <div class="barra">
+                    <BotonMenu />
+                    <h1>{titulo}</h1>
+                </div>
+                <p class="cargando" role="status">Preparando el mensaje…</p>
+            </div>
+        );
+    }
 
     if (cuentas.length === 0) {
         return (
-            <div class="vacio">
-                <h2>Todavía no hay ninguna cuenta</h2>
-                <p>
-                    Para escribir hace falta una cuenta de correo. <Enlace ruta={{ tipo: "cuentas" }}>Da una de alta</Enlace>.
-                </p>
+            <div>
+                <div class="barra">
+                    <BotonMenu />
+                    <h1>{titulo}</h1>
+                </div>
+                <div class="vacio">
+                    <h2>Todavía no hay ninguna cuenta</h2>
+                    <p>
+                        Para escribir hace falta una cuenta de correo. <Enlace ruta={{ tipo: "cuentas" }}>Da una de alta</Enlace>.
+                    </p>
+                </div>
             </div>
         );
     }
@@ -378,6 +398,7 @@ export function Redactar({
     return (
         <div>
             <div class="barra">
+                <BotonMenu />
                 <h1>{titulo}</h1>
                 <span class="barra__hueco" />
                 {guardando === "guardando" ? <span class="barra__cuantos">Guardando…</span> : null}
@@ -444,7 +465,14 @@ export function Redactar({
                         onInput={(e) => setDatos({ ...datos, para: e.currentTarget.value })}
                     />
                 </label>
-                <div class="campo--mitad">
+                {!mostrarCopias ? (
+                    <p class="redaccion__copias">
+                        <button type="button" class="boton--enlace" disabled={!!resultado} onClick={() => setVerCopias(true)}>
+                            Añadir Cc o Cco
+                        </button>
+                    </p>
+                ) : null}
+                <div class="campo--mitad" hidden={!mostrarCopias}>
                     <label class="campo">
                         <span>Cc</span>
                         <input type="text" value={datos.cc} disabled={!!resultado} onInput={(e) => setDatos({ ...datos, cc: e.currentTarget.value })} />

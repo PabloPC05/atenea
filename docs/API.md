@@ -137,7 +137,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 |---|---|---|---|
 | `cuentas` | `leer` | — | la lista de cuentas |
 | `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos, siguiente }` con `con_total` (`despues` para la página siguiente) |
-| `correos` | `leer` | — | `{ correos, siguiente }` |
+| `correos` | `leer` | — | `{ correos, siguiente }`; con `hilos: true`, cada correo lleva además `hilo` (la conversación), `mensajes_en_hilo` y `sin_leer_en_hilo`, para enseñar una fila por conversación |
 | `leer` | `leer`¹ | `id` (o `ids`) | el correo entero (`{ id, id_c, cuenta, fecha, de, para, cc, asunto, texto, html, adjuntos, carpetas, destacado, mensajes_en_hilo, cita }`), o una lista con el de cada uno (hasta 20, con su error si falla); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados»), `html` y, si su `c_` está repetido en la cuenta, `copia` |
 | `hilo` | `leer` | `id` | `[ { id, id_c, cuenta, fecha, de, para, asunto, texto } ]` |
 | `adjunto` | `leer` | `id`, `indice` | un adjunto de texto (`text/*`, JSON, XML, CSV, calendario): `{ nombre, tipo, texto }`; cualquier otro: `{ nombre, tipo, tamano, base64 }` |

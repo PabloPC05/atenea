@@ -19,7 +19,6 @@ body {
   color: #16161a;
   background: #fff;
   overflow-wrap: break-word;
-  word-break: break-word;
 }
 
 h1, h2, h3, h4 { line-height: 1.25; margin: .8em 0 .4em; }
@@ -42,7 +41,7 @@ blockquote {
   color: #4a4a46;
 }
 
-table { border-collapse: collapse; max-width: 100%; }
+table { border-collapse: collapse; }
 td, th { padding: .2em .35em; vertical-align: top; }
 
 hr { border: 0; border-top: 1px solid #d8d8d2; margin: 1em 0; }

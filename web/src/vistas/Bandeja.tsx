@@ -4,9 +4,11 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, esSinSesion, mensajeDe } from "../api/cliente";
 import type { Correo, ResultadoAccion } from "../api/tipos";
+import { BotonMenu, Esqueleto, MensajeDeError } from "../componentes/Barra";
 import { Enlace } from "../componentes/Enlace";
-import { alFallo, alFalloDeEscritura, avisarResultado, direcciones, refrescar, useAlmacen, nombreCorto } from "../estado/almacen";
+import { alFallo, alFalloDeEscritura, avisar, avisarResultado, direcciones, nombreDeCuenta, poner, refrescar, useAlmacen } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
+import { agrupar, type Conversacion } from "../modelo/conversaciones";
 import { fechaCorta } from "../modelo/fechas";
 import { nombreDe } from "../modelo/remitente";
 import { navegar, nombreDeCarpeta, type Contexto, type Ruta } from "../modelo/rutas";
@@ -30,11 +32,19 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
     const [siguiente, setSiguiente] = useState<unknown>(null);
     const [cargando, setCargando] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [errorMas, setErrorMas] = useState<string | null>(null);
     const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
     const [foco, setFoco] = useState(-1);
     const [ocupada, setOcupada] = useState(false);
     const fin = useRef<HTMLDivElement | null>(null);
 
+    const conversaciones = useMemo(() => agrupar(correos), [correos]);
+
+    // El lateral no repite un fallo que la lista ya cuenta.
+    useEffect(() => {
+        poner({ errorLista: error !== null });
+        return () => poner({ errorLista: false });
+    }, [error]);
     const clave = `${contexto.cuenta ?? ""}|${contexto.carpeta}|${contexto.etiqueta ?? ""}`;
 
     // La lista, cada vez que cambia la bandeja o algo del buzón.
@@ -42,6 +52,7 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
         const control = new AbortController();
         setCargando(true);
         setError(null);
+        setErrorMas(null);
         const pedir = contexto.carpeta === "destacados"
             ? api.destacados(contexto.cuenta, control.signal).then((lista) => ({ correos: lista, siguiente: null }))
             : api.correos(
@@ -63,6 +74,8 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
                 if (esSinSesion(e)) return alFallo(e);
                 setError(mensajeDe(e));
                 setCorreos([]);
+                // Sin lista no hay «más correos» que pedir: el único mensaje es el del error.
+                setSiguiente(null);
             })
             .finally(() => setCargando(false));
         return () => control.abort();
@@ -77,6 +90,7 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
 
     const cargarMas = async () => {
         if (!siguiente || cargando) return;
+        setErrorMas(null);
         try {
             const pagina = await api.correos({
                 carpeta: contexto.etiqueta ?? contexto.carpeta,
@@ -87,7 +101,8 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
             setCorreos((antes) => [...antes, ...pagina.correos]);
             setSiguiente(pagina.siguiente ?? null);
         } catch (e) {
-            alFallo(e, "no pude seguir la lista");
+            if (esSinSesion(e)) return alFallo(e);
+            setErrorMas(mensajeDe(e));
         }
     };
 
@@ -133,9 +148,21 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
     const objetivo = useMemo(() => {
         if (seleccion.size > 0) return [...seleccion];
         if (abierto) return [abierto];
-        const fila = foco >= 0 ? correos[foco] : undefined;
-        return fila ? [fila.id] : [];
-    }, [seleccion, abierto, foco, correos]);
+        const fila = foco >= 0 ? conversaciones[foco] : undefined;
+        return fila ? fila.ids : [];
+    }, [seleccion, abierto, foco, conversaciones]);
+
+    /** Marca o desmarca una conversación entera (todos sus correos de la lista). */
+    const alternar = (conversacion: Conversacion) =>
+        setSeleccion((antes) => {
+            const otra = new Set(antes);
+            const todos = conversacion.ids.every((id) => otra.has(id));
+            for (const id of conversacion.ids) {
+                if (todos) otra.delete(id);
+                else otra.add(id);
+            }
+            return otra;
+        });
 
     const accionesDelCorreo = {
         archivar: (ids: string[] = [...seleccion]) => enBloque("archivados", ids, (los) => api.mover(los, "archivo")),
@@ -157,24 +184,23 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
             if (tecla === "j" || tecla === "k") {
                 e.preventDefault();
                 setFoco((i) => {
-                    const siguienteIndice = tecla === "j" ? Math.min(i + 1, correos.length - 1) : Math.max(i - 1, 0);
+                    const siguienteIndice = tecla === "j" ? Math.min(i + 1, conversaciones.length - 1) : Math.max(i - 1, 0);
                     return siguienteIndice;
                 });
+            } else if ((tecla === "ArrowDown" || tecla === "ArrowUp") && dentroDeLaLista(e.target)) {
+                // Con el foco ya dentro de la lista, las flechas también bajan y suben por las filas.
+                e.preventDefault();
+                setFoco((i) => (tecla === "ArrowDown" ? Math.min(i + 1, conversaciones.length - 1) : Math.max(i - 1, 0)));
             } else if (tecla === "x" && foco >= 0) {
-                const fila = correos[foco];
+                const fila = conversaciones[foco];
                 if (!fila) return;
                 e.preventDefault();
-                setSeleccion((antes) => {
-                    const otra = new Set(antes);
-                    if (otra.has(fila.id)) otra.delete(fila.id);
-                    else otra.add(fila.id);
-                    return otra;
-                });
-            } else if (tecla === "Enter" && foco >= 0) {
-                const fila = correos[foco];
+                alternar(fila);
+            } else if (tecla === "Enter" && foco >= 0 && !(e.target as HTMLElement | null)?.closest?.("a, button, select, summary")) {
+                const fila = conversaciones[foco];
                 if (!fila) return;
                 e.preventDefault();
-                filaDeLaLista(fila.id)?.click();
+                filaDeLaLista(fila.principal.id)?.click();
             } else if (tecla === "e" && objetivo.length > 0) {
                 e.preventDefault();
                 void accionesDelCorreo.archivar(objetivo);
@@ -199,7 +225,7 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
     const titulo = contexto.etiqueta
         ? nombreDeCarpeta(contexto.etiqueta)
         : nombreDeCarpeta(contexto.carpeta);
-    const cuentaDelContexto = contexto.cuenta ? cuentas.find((c) => c.correo === contexto.cuenta) : undefined;
+    const cuentaDelContexto = contexto.cuenta ? cuentas.find((c) => c.correo === contexto.cuenta || c.id === contexto.cuenta) : undefined;
 
     /** Las carpetas a las que se puede mover o etiquetar: las de las cuentas que se ven. */
     const carpetasDisponibles = useMemo(() => {
@@ -213,17 +239,19 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
         <>
         <div class="centro" aria-label={`Lista de ${titulo}`}>
             <div class="barra">
+                <BotonMenu />
                 <h1>{titulo}</h1>
                 {cuentaDelContexto ? (
                     <span class={`barra__cuenta ${tonoDeCuenta(direccionesCuentas, cuentaDelContexto.correo)}`}>
                         <span class="punto" aria-hidden="true" />
-                        {cuentaDelContexto.correo}
+                        <span class="barra__cuenta-nombre">{nombreDeCuenta(cuentas, cuentaDelContexto.correo)}</span>
                     </span>
                 ) : null}
                 <span class="barra__hueco" />
-                {!cargando ? (
+                {!cargando && !error && conversaciones.length > 0 ? (
                     <span class="barra__cuantos">
-                        {correos.length === 0 ? "nada" : `${correos.length}${siguiente ? "+" : ""} correos`}
+                        {conversaciones.length}
+                        {siguiente ? "+" : ""} {conversaciones.length === 1 && !siguiente ? "conversación" : "conversaciones"}
                     </span>
                 ) : null}
             </div>
@@ -284,80 +312,87 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
                 </div>
             ) : null}
 
-            {error ? (
-                <p class="franja franja--error" role="alert">
-                    {error}
-                    <button type="button" onClick={() => refrescar()}>
-                        Reintentar
-                    </button>
-                </p>
-            ) : null}
+            {error ? <MensajeDeError texto={error} /> : null}
 
-            {cargando && correos.length === 0 ? <p class="cargando">Cargando correos…</p> : null}
+            {cargando && correos.length === 0 && !error ? <Esqueleto /> : null}
 
             {!cargando && correos.length === 0 && !error ? (
                 <div class="vacio">
                     <h2>No hay correos aquí</h2>
                     <p>
-                        {contexto.cuenta ? `Nada en ${nombreDeCarpeta(contexto.carpeta)} de ${contexto.cuenta}.` : `Nada en ${titulo}.`}
+                        {cuentaDelContexto
+                            ? `Nada en ${titulo} de ${nombreDeCuenta(cuentas, cuentaDelContexto.correo)}.`
+                            : `Nada en ${titulo}.`}
                     </p>
                 </div>
             ) : null}
 
             <ul class="lista">
-                {correos.map((correo, indice) => {
+                {conversaciones.map((conversacion, indice) => {
+                    const correo = conversacion.principal;
                     const destino: Ruta = { tipo: "correo", id: correo.id, contexto };
                     const de = nombreDe(correo.de);
-                    const noLeido = !correo.leido;
-                    const seleccionado = seleccion.has(correo.id);
+                    const noLeido = conversacion.sinLeer;
+                    const seleccionado = conversacion.ids.every((id) => seleccion.has(id));
+                    const abierta = abierto !== null && conversacion.ids.includes(abierto);
                     return (
                         <li
-                            key={correo.id}
+                            key={conversacion.clave}
                             class={`lista__fila${foco === indice ? " lista__fila--foco" : ""}`}
                             data-foco={foco === indice ? "true" : undefined}
                             data-id={correo.id}
                         >
                             <div class="lista__laterales">
-                                <input
-                                    type="checkbox"
-                                    checked={seleccionado}
-                                    aria-label={`Seleccionar «${correo.asunto || "(sin asunto)"}»`}
-                                    onChange={() =>
-                                        setSeleccion((antes) => {
-                                            const otra = new Set(antes);
-                                            if (otra.has(correo.id)) otra.delete(correo.id);
-                                            else otra.add(correo.id);
-                                            return otra;
-                                        })
-                                    }
-                                />
+                                <label class="lista__casilla">
+                                    <input
+                                        type="checkbox"
+                                        tabIndex={-1}
+                                        checked={seleccionado}
+                                        aria-label={`Seleccionar «${correo.asunto || "(sin asunto)"}»`}
+                                        onChange={() => alternar(conversacion)}
+                                    />
+                                </label>
                                 <button
                                     type="button"
                                     class="lista__marca"
-                                    aria-pressed={correo.destacado === true}
-                                    aria-label={correo.destacado ? "Quitar destacado" : "Destacar"}
-                                    title={correo.destacado ? "Quitar destacado" : "Destacar"}
-                                    onClick={() => void api.marcar([correo.id], { destacado: correo.destacado !== true }).then(refrescar).catch((e) => alFallo(e, "no pude destacarlo"))}
+                                    tabIndex={-1}
+                                    aria-pressed={conversacion.destacada}
+                                    aria-label={conversacion.destacada ? "Quitar destacado" : "Destacar"}
+                                    title={conversacion.destacada ? "Quitar destacado" : "Destacar"}
+                                    onClick={() =>
+                                        void api
+                                            .marcar([correo.id], { destacado: correo.destacado !== true })
+                                            .then(refrescar)
+                                            .catch((e) => alFallo(e, "No se pudo destacar"))
+                                    }
                                 >
-                                    {correo.destacado ? "★" : "☆"}
+                                    {conversacion.destacada ? "★" : "☆"}
                                 </button>
                             </div>
-                            <Enlace ruta={destino} clase={`lista__enlace${noLeido ? " lista__enlace--noLeido" : ""} ${tonoDeCuenta(direccionesCuentas, correo.cuenta)}`}>
+                            <Enlace
+                                ruta={destino}
+                                actual={abierta}
+                                clase={`lista__enlace${noLeido ? " lista__enlace--noLeido" : ""} ${tonoDeCuenta(direccionesCuentas, correo.cuenta)}`}
+                            >
                                 <span class="lista__linea">
-                                    <span class="lista__quien">{de}</span>
+                                    <span class="lista__quien">
+                                        <span class="lista__nombre">{de}</span>
+                                        {conversacion.mensajes > 1 ? (
+                                            <span class="lista__contador" aria-label={`${conversacion.mensajes} mensajes`}>
+                                                {conversacion.mensajes}
+                                            </span>
+                                        ) : null}
+                                    </span>
+                                    {conversacion.conAdjuntos ? <IconoAdjunto /> : null}
                                     <span class="lista__fecha">{fechaCorta(correo.fecha)}</span>
                                 </span>
-                                <span class="lista__asunto">
-                                    {correo.asunto || "(sin asunto)"}
-                                    {correo.adjuntos && correo.adjuntos.length > 0 ? (
-                                        <span class="lista__adjunto" aria-label={`con ${correo.adjuntos.length} adjuntos`}>
-                                            {" · adjunto"}
-                                        </span>
-                                    ) : null}
-                                </span>
+                                <span class="lista__asunto">{correo.asunto || "(sin asunto)"}</span>
                                 <span class="lista__extracto">{correo.extracto}</span>
                                 {!contexto.cuenta ? (
-                                    <span class="lista__cuentaNombre">{nombreCorto(correo.cuenta)}</span>
+                                    <span class="lista__cuentaNombre">
+                                        <span class="punto" aria-hidden="true" />
+                                        {nombreDeCuenta(cuentas, correo.cuenta)}
+                                    </span>
                                 ) : null}
                             </Enlace>
                         </li>
@@ -367,7 +402,8 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
 
             <div ref={fin} aria-hidden="true" />
 
-            {siguiente ? (
+            {errorMas ? <MensajeDeError texto={errorMas} alReintentar={() => void cargarMas()} /> : null}
+            {siguiente && !errorMas ? (
                 <p class="cargando">
                     <button type="button" onClick={() => void cargarMas()}>
                         Más correos
@@ -380,7 +416,7 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
             <Lectura id={abierto} contexto={contexto} destacado={filaAbierta?.destacado === true} />
         ) : (
             <div class="derecha">
-                <div class="vacio">
+                <div class="vacio" hidden={error !== null || (cargando && correos.length === 0)}>
                     <h2>Elige un correo</h2>
                     <p>
                         La bandeja unificada de todas tus cuentas, en el lateral. <kbd>j</kbd> y <kbd>k</kbd> para bajar y subir,{" "}
@@ -390,6 +426,26 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
             </div>
         )}
         </>
+    );
+}
+
+/** ¿El foco del teclado está en la lista de correos? (Para que las flechas solo muevan por ella estando dentro.) */
+function dentroDeLaLista(destino: EventTarget | null): boolean {
+    return destino instanceof HTMLElement && destino.closest("ul.lista") !== null;
+}
+
+/** El clip de «tiene adjuntos»: va en la línea de arriba, al lado de la fecha, para que un asunto largo no lo tape. */
+export function IconoAdjunto() {
+    return (
+        <svg class="lista__adjunto" viewBox="0 0 20 20" width="14" height="14" role="img" aria-label="Con adjuntos">
+            <path
+                d="M13.5 6.5l-6 6a1.7 1.7 0 002.4 2.4l6.4-6.4a3.4 3.4 0 00-4.8-4.8L5 9.9a5.1 5.1 0 007.2 7.2"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+            />
+        </svg>
     );
 }
 

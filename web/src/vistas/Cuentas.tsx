@@ -1,6 +1,7 @@
 // Las cuentas: alta (IMAP/SMTP con contraseña de aplicación y los presets del servidor; Gmail y Microsoft por OAuth, abriendo la
 // URL que da `autorizar`), probar y dar de baja. Todo lo que se puede hacer aquí es lo que deja la API (`docs/API.md`).
 
+import { BotonMenu } from "../componentes/Barra";
 import { useEffect, useState } from "preact/hooks";
 import { api, mensajeDe } from "../api/cliente";
 import type { Cuenta } from "../api/tipos";
@@ -43,6 +44,11 @@ const altaVacia: Alta = {
     cliente: "",
     secreto: ""
 };
+
+/** Cómo se llama el tipo de cuenta, para quien lo lee. */
+export function nombreDelTipo(tipo: string): string {
+    return ({ imap: "IMAP", gmail: "Gmail", microsoft: "Microsoft 365" } as Record<string, string>)[tipo] ?? tipo;
+}
 
 /** Cómo fue una prueba: «bien: IMAP contesta (12 carpetas) · SMTP contesta», en una frase y no en JSON. */
 export function resumenDePrueba(r: Record<string, unknown>): string {
@@ -177,6 +183,7 @@ export function Cuentas() {
     return (
         <div>
             <div class="barra">
+                <BotonMenu />
                 <h1>Cuentas</h1>
                 <span class="barra__hueco" />
                 <span class="barra__cuantos">{cuentas.length === 1 ? "1 cuenta" : `${cuentas.length} cuentas`}</span>
@@ -195,9 +202,7 @@ export function Cuentas() {
                         <div class="tarjeta__cabecera">
                             <span class="punto" aria-hidden="true" />
                             <strong>{cuenta.correo}</strong>
-                            <span class="tarjeta__meta">
-                                {cuenta.tipo} · {cuenta.estado}
-                            </span>
+                            <span class="tarjeta__meta">{[nombreDelTipo(cuenta.tipo), cuenta.estado].filter(Boolean).join(" · ")}</span>
                         </div>
                         {cuenta.error ? (
                             <p class="franja franja--error" role="alert">
@@ -212,9 +217,11 @@ export function Cuentas() {
                             <button type="button" disabled={ocupada} onClick={() => void probar(cuenta)}>
                                 Probar
                             </button>
-                            <button type="button" disabled={ocupada} onClick={() => void autorizar(cuenta)}>
-                                Autorizar (OAuth)
-                            </button>
+                            {cuenta.tipo !== "imap" ? (
+                                <button type="button" disabled={ocupada} onClick={() => void autorizar(cuenta)}>
+                                    Volver a dar permiso
+                                </button>
+                            ) : null}
                             {baja === cuenta.id ? (
                                 <>
                                     <button type="button" class="boton--principal" disabled={ocupada} onClick={() => void quitar(cuenta)}>
