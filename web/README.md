@@ -43,7 +43,7 @@ Para el servidor: `ATENEA_ARCHIVOS_WEB` dice dónde está `web/dist` (por defect
 cd web
 npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (75)
 npm run tipos     # TypeScript, sin emitir nada
-npm run e2e       # de punta a punta, con Playwright (18 de escritorio y 3 de móvil: 21 en total)
+npm run e2e       # de punta a punta, con Playwright (20 de escritorio y 3 de móvil: 23 en total)
 ```
 
 Las de punta a punta levantan un servidor de verdad y una **puerta de juguete** (`e2e/puerta-juguete.mjs`, la firma del
