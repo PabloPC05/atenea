@@ -1,7 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
 # El módulo de NixOS de la suite Atenea: enciende la puerta y las tres apps juntas, cada una con su usuario, su carpeta de
-# datos (/var/lib/atenea-<pieza>), su puerto y la clave compartida (contrato §3, §4.4 y §9).
+# datos, su puerto y **su** configuración: la de su servidor, no unas variables genéricas que nadie lee.
+#
+# Lo que se le pasa a cada pieza es lo que lee de verdad:
+#   puerta    `ATENEA_CONFIG` (un `puerta.json` con las apps), `ATENEA_ORIGEN`, `ATENEA_CONFIAR_PROXY=1`
+#   correo    `ATENEA_CORREO_PUERTO/HOST/DATOS`, `ATENEA_CLAVE_PUERTA`, `ATENEA_URL`
+#   archivos  `ATENEA_ARCHIVOS_PUERTO/ESCUCHA/RAIZ/INDICE/CLAVE_FIRMA_ARCHIVO/URL_PUBLICA`
+#   memoria   su `config.toml` con `data_dir`, `[listen]` y `[atenea]` (`key_file`, `address`, `port = 8781`)
+#
+# Y una clave por app (`claveCorreoArchivo`, `claveArchivosArchivo`, `claveMemoriaArchivo`), no una sola compartida por
+# todas (contrato §4.4): la puerta firma con la de cada app y ninguna sirve para otra. Las claves entran como credenciales
+# de systemd (`LoadCredential`), nunca en el entorno del sistema ni en el registro (contrato §9).
+#
+# **La forma recomendada, cuando estén los cuatro módulos, es no usar este archivo y componer los `nixosModules.default`
+# de cada repo** (`services.atenea.puerta`, `services.atenea-correo`, `services.atenea-archivos` y
+# `services.cli-memoria`): cada uno sabe de su pieza mejor que nadie. Mientras el módulo de la puerta llega con el código
+# de `puerta/` (rama `fase-1`), este módulo arranca los cuatro binarios con su configuración real, que es lo que hay hoy.
+# En el README está el ejemplo de las dos formas.
 #
 # Aquí no se construye nada: los paquetes vienen de cada repo, que los publica en su flake. En el README está el flake que
 # los enlaza (`instalacion/ejemplo/flake.nix`).
@@ -23,25 +39,106 @@ let
   /** El usuario y el grupo de cada pieza: `atenea-puerta`, `atenea-correo`… */
   usuarioDe = pieza: "atenea-${pieza}";
 
+  /** La carpeta de datos de cada pieza. La de la memoria es la suya de siempre (`/var/lib/cli-memoria`). */
+  datosDe = pieza: if pieza == "memoria" then "/var/lib/cli-memoria" else "/var/lib/atenea-${pieza}";
+
+  /** El nombre del `StateDirectory` de systemd (siempre bajo /var/lib). */
+  estadoDe = pieza: if pieza == "memoria" then "cli-memoria" else "atenea-${pieza}";
+
+  /** La ruta donde systemd deja cada credencial del servicio. */
+  credencialDe = pieza: nombre: "/run/credentials/atenea-${pieza}.service/${nombre}";
+
+  /** El archivo con la clave de cada app (cada una la suya, contrato §4.4). */
+  claveDe =
+    pieza:
+    {
+      correo = cfg.claveCorreoArchivo;
+      archivos = cfg.claveArchivosArchivo;
+      memoria = cfg.claveMemoriaArchivo;
+    }
+    .${pieza};
+
   /**
-    Las credenciales de una pieza: siempre la clave compartida (contrato §4.4) y, en la puerta, la `.p8` de APNs si la hay.
-    Cada una entra con `LoadCredential` y el arranque le pasa su ruta a la app en una variable: en un archivo, con permisos
-    del servicio, nunca en el entorno del sistema ni en una ruta que el usuario del servicio no pueda leer (contrato §9).
+    Las credenciales de una pieza: la clave de la puerta con la app, y en la puerta las tres claves (firma con la de cada
+    app) más la `.p8` de APNs si la hay.
   */
   credencialesDe =
     pieza:
-    [
-      {
-        nombre = "clave-compartida";
-        variable = "ATENEA_CLAVE_COMPARTIDA_ARCHIVO";
-        archivo = cfg.claveCompartidaArchivo;
+    if pieza == "puerta" then
+      lib.optional cfg.correo.enable {
+        nombre = "clave-correo";
+        archivo = cfg.claveCorreoArchivo;
       }
-    ]
-    ++ lib.optional (pieza == "puerta" && cfg.apns.claveArchivo != null) {
-      nombre = "apns-clave";
-      variable = "ATENEA_APNS_CLAVE_ARCHIVO";
-      archivo = cfg.apns.claveArchivo;
+      ++ lib.optional cfg.archivos.enable {
+        nombre = "clave-archivos";
+        archivo = cfg.claveArchivosArchivo;
+      }
+      ++ lib.optional cfg.memoria.enable {
+        nombre = "clave-memoria";
+        archivo = cfg.claveMemoriaArchivo;
+      }
+      ++ lib.optional (cfg.apns.claveArchivo != null) {
+        nombre = "apns-clave";
+        archivo = cfg.apns.claveArchivo;
+      }
+    else
+      [
+        {
+          nombre = "clave-${pieza}";
+          archivo = claveDe pieza;
+        }
+      ];
+
+  /** La configuración de la puerta: las apps encendidas, con su URL, su clave y sus rutas públicas (contrato §3 y §4.4). */
+  puertaJson = pkgs.writeText "puerta.json" (
+    builtins.toJSON {
+      apps =
+        lib.optional cfg.correo.enable {
+          nombre = "correo";
+          url = "http://127.0.0.1:${toString cfg.correo.puerto}";
+          claveArchivo = credencialDe "puerta" "clave-correo";
+          # La vuelta del consentimiento de OAuth: la abre el navegador, sin clave ni sesión.
+          rutasPublicas = [ "/api/v1/correo/oauth/volver" ];
+        }
+        ++ lib.optional cfg.archivos.enable {
+          nombre = "archivos";
+          url = "http://127.0.0.1:${toString cfg.archivos.puerto}";
+          claveArchivo = credencialDe "puerta" "clave-archivos";
+          # Los enlaces para compartir y para que te suban algo: los usa quien tiene el enlace, no la puerta.
+          rutasPublicas = [
+            {
+              ruta = "/api/v1/archivos/compartido/*";
+              metodos = [
+                "GET"
+                "HEAD"
+                "PUT"
+              ];
+            }
+          ];
+        }
+        ++ lib.optional cfg.memoria.enable {
+          nombre = "memoria";
+          url = "http://127.0.0.1:${toString cfg.memoria.puerto}";
+          claveArchivo = credencialDe "puerta" "clave-memoria";
+          # La memoria no tiene web: no hay nada público que servir.
+          rutasPublicas = [ ];
+        };
+    }
+  );
+
+  /** El `config.toml` de la memoria: sin la tabla `[atenea]` no arranca su escucha de Atenea. */
+  memoriaToml = (pkgs.formats.toml { }).generate "cli-memoria.toml" {
+    data_dir = datosDe "memoria";
+    listen = {
+      address = "127.0.0.1";
+      port = 8782;
     };
+    atenea = {
+      key_file = credencialDe "memoria" "clave-memoria";
+      address = cfg.escucha;
+      port = cfg.memoria.puerto;
+    };
+  };
 
   /**
     El servicio de sistema de una pieza, con su usuario, su carpeta de datos y sus credenciales de systemd.
@@ -52,15 +149,10 @@ let
       descripcion,
       binario,
       entorno,
-      credenciales,
+      args ? "",
     }:
     let
-      usuario = usuarioDe pieza;
-      exportaciones = lib.concatMapStrings (
-        credencial:
-        "export ${credencial.variable}=\"\${CREDENTIALS_DIRECTORY:?systemd no dio la carpeta de credenciales}/${credencial.nombre}\"\n"
-      ) credenciales;
-      arranque = pkgs.writeShellScript "atenea-${pieza}" (exportaciones + "exec ${binario}\n");
+      credenciales = credencialesDe pieza;
     in
     {
       description = descripcion;
@@ -70,12 +162,12 @@ let
       environment = entorno;
       serviceConfig = {
         Type = "simple";
-        ExecStart = arranque;
-        User = usuario;
-        Group = usuario;
-        StateDirectory = "atenea-${pieza}";
+        ExecStart = "${binario}${args}";
+        User = usuarioDe pieza;
+        Group = usuarioDe pieza;
+        StateDirectory = estadoDe pieza;
         StateDirectoryMode = "0700";
-        WorkingDirectory = "/var/lib/atenea-${pieza}";
+        WorkingDirectory = datosDe pieza;
         Restart = "on-failure";
         RestartSec = 5;
         # Las credenciales de la instalación, leídas por systemd y servidas al servicio en su carpeta privada.
@@ -99,17 +191,12 @@ let
       };
     };
 
-  puerto = pieza: cfg.${pieza}.puerto;
-
-  /** El entorno común de las apps: su puerto, dónde escucha, su carpeta de datos y la dirección pública de los enlaces. */
-  entornoDe =
-    pieza:
-    {
-      ATENEA_PUERTO = toString (puerto pieza);
-      ATENEA_ESCUCHA = cfg.escucha;
-      ATENEA_DATOS = "/var/lib/atenea-${pieza}";
-      ATENEA_URL_PUBLICA = cfg.urlPublica;
-    };
+  /** Las claves que tienen que existir: las de las apps encendidas (y la de cada app que la puerta firma). */
+  clavesNecesarias = lib.unique (
+    lib.optional cfg.correo.enable cfg.claveCorreoArchivo
+    ++ lib.optional cfg.archivos.enable cfg.claveArchivosArchivo
+    ++ lib.optional cfg.memoria.enable cfg.claveMemoriaArchivo
+  );
 in
 {
   options.services.atenea = {
@@ -135,20 +222,32 @@ in
       type = lib.types.str;
       default = "127.0.0.1";
       description = ''
-        Dónde escuchan las cuatro piezas (se pasa como `ATENEA_ESCUCHA`). Por defecto `127.0.0.1`, que es lo que pide el
-        contrato §3: las apps no se publican y la puerta va detrás del proxy de la misma máquina. Cámbialo solo si las
-        apps viven en otra máquina de una red de confianza.
+        Dónde escuchan las piezas (el `ATENEA_ESCUCHA` de la puerta, el `ATENEA_CORREO_HOST` del correo, el
+        `ATENEA_ARCHIVOS_ESCUCHA` de los archivos y el `atenea.address` de la memoria). Por defecto `127.0.0.1`, que es lo
+        que pide el contrato §3: las apps no se publican y la puerta va detrás del proxy de la misma máquina. Cámbialo
+        solo si las apps viven en otra máquina de una red de confianza.
       '';
     };
 
-    claveCompartidaArchivo = lib.mkOption {
+    claveCorreoArchivo = lib.mkOption {
       type = lib.types.str;
-      default = "/etc/atenea/clave-compartida";
+      default = "/etc/atenea/clave-correo";
       description = ''
-        Archivo con la clave con la que la puerta firma lo que manda a las apps (contrato §4.4). Se lee como credencial de
-        systemd; tiene que existir antes de arrancar, en 0400 y del dueño que toque. Genéralo con
-        `openssl rand -hex 32 > /etc/atenea/clave-compartida && chmod 0400 ...`.
+        Archivo con la clave que comparten la puerta y el correo (contrato §4.4). Es suya y de nadie más: si se filtra,
+        solo se rota esa. Genérala con `openssl rand -hex 32 > /etc/atenea/clave-correo && chmod 0400 ...`.
       '';
+    };
+
+    claveArchivosArchivo = lib.mkOption {
+      type = lib.types.str;
+      default = "/etc/atenea/clave-archivos";
+      description = "Archivo con la clave que comparten la puerta y los archivos (contrato §4.4).";
+    };
+
+    claveMemoriaArchivo = lib.mkOption {
+      type = lib.types.str;
+      default = "/etc/atenea/clave-memoria";
+      description = "Archivo con la clave que comparten la puerta y la memoria (contrato §4.4).";
     };
 
     abrirPuerto = lib.mkOption {
@@ -239,17 +338,17 @@ in
       puerto = lib.mkOption {
         type = lib.types.port;
         default = 8781;
-        description = "Puerto de la memoria (por defecto 8781, contrato §3).";
+        description = "Puerto de la escucha de Atenea de la memoria (por defecto 8781, contrato §3). El del MCP (8782) es interno y no se publica.";
       };
       paquete = lib.mkOption {
         type = lib.types.package;
-        description = "El paquete de `atenea-memoria`.";
+        description = "El paquete de `atenea-memoria` (`cli-memoria`).";
       };
       binario = lib.mkOption {
         type = lib.types.str;
-        default = "${cfg.memoria.paquete}/bin/atenea-memoria";
-        defaultText = lib.literalExpression ''"''${config.services.atenea.memoria.paquete}/bin/atenea-memoria"'';
-        description = "El ejecutable de la memoria, si el paquete lo llama de otra manera.";
+        default = "${cfg.memoria.paquete}/bin/cli-memoria";
+        defaultText = lib.literalExpression ''"''${config.services.atenea.memoria.paquete}/bin/cli-memoria"'';
+        description = "El ejecutable de la memoria: su paquete se llama `cli-memoria`, no `atenea-memoria`.";
       };
     };
 
@@ -258,9 +357,9 @@ in
         type = lib.types.nullOr lib.types.str;
         default = null;
         description = ''
-          La clave `.p8` de APNs, si se quieren avisos al iPhone (contrato §8). La puerta la lee; las apps no hablan con
-          Apple. Entra como credencial de systemd (`LoadCredential`), así que puede quedarse en 0400 de root: no hace falta
-          que el usuario del servicio la pueda leer.
+          La clave `.p8` de APNs, si se quieren avisos al iPhone (contrato §8). La puerta la lee en `ATENEA_APNS_CLAVE`;
+          las apps no hablan con Apple, y además su `puerta.json` tiene que llevar el bloque `avisos` (equipo, keyId y
+          tema). Entra como credencial de systemd, así que puede quedarse en 0400 de root.
         '';
       };
     };
@@ -272,15 +371,15 @@ in
         assertion = cfg.puerta.enable || cfg.correo.enable || cfg.archivos.enable || cfg.memoria.enable;
         message = "services.atenea.enable está encendido pero no hay ninguna pieza encendida.";
       }
-      {
-        assertion = builtins.pathExists cfg.claveCompartidaArchivo;
-        message = ''
-          services.atenea.claveCompartidaArchivo («${cfg.claveCompartidaArchivo}») no existe. Créala antes de arrancar
-          (`openssl rand -hex 32 > ${cfg.claveCompartidaArchivo}` y `chmod 0400 ${cfg.claveCompartidaArchivo}`): sin ella no
-          hay forma de que la puerta y las apps se crean (contrato §4.4).
-        '';
-      }
     ]
+    ++ map (archivo: {
+      assertion = builtins.pathExists archivo;
+      message = ''
+        services.atenea: no existe la clave compartida «${archivo}». Créala antes de arrancar
+        (`openssl rand -hex 32 > ${archivo}` y `chmod 0400 ${archivo}`): sin ella la puerta y esa app no se creen
+        (contrato §4.4). Cada app tiene la suya: `claveCorreoArchivo`, `claveArchivosArchivo` y `claveMemoriaArchivo`.
+      '';
+    }) clavesNecesarias
     ++ lib.optional (cfg.apns.claveArchivo != null) {
       assertion = builtins.pathExists cfg.apns.claveArchivo;
       message = "services.atenea.apns.claveArchivo («${cfg.apns.claveArchivo}») no existe: sin la `.p8` no hay avisos al iPhone (contrato §8).";
@@ -301,7 +400,7 @@ in
           group = usuarioDe pieza;
           # El GECOS de un usuario no admite dos puntos: «Atenea puerta», no «Atenea: puerta».
           description = "Atenea ${pieza}";
-          home = "/var/lib/atenea-${pieza}";
+          home = datosDe pieza;
           homeMode = "0700";
         };
       }) activas
@@ -315,17 +414,18 @@ in
           pieza = "puerta";
           descripcion = "Atenea: la puerta (una sola dirección, sesiones y dispositivos, y el reparto a las apps)";
           binario = cfg.puerta.binario;
-          credenciales = credencialesDe "puerta";
-          entorno = (entornoDe "puerta") // {
-            ATENEA_DOMINIO = cfg.dominio;
-            # Delante hay un proxy que pone el TLS (contrato §3): la puerta escucha HTTP en la propia máquina.
-            ATENEA_CONFIA_EN_PROXY = "1";
-          } // lib.optionalAttrs cfg.correo.enable {
-            ATENEA_CORREO_URL = "http://127.0.0.1:${toString (puerto "correo")}";
-          } // lib.optionalAttrs cfg.archivos.enable {
-            ATENEA_ARCHIVOS_URL = "http://127.0.0.1:${toString (puerto "archivos")}";
-          } // lib.optionalAttrs cfg.memoria.enable {
-            ATENEA_MEMORIA_URL = "http://127.0.0.1:${toString (puerto "memoria")}";
+          entorno = {
+            # La configuración de la puerta: sus apps, cada una con su clave y sus rutas públicas.
+            ATENEA_CONFIG = toString puertaJson;
+            ATENEA_DATOS = datosDe "puerta";
+            ATENEA_PUERTO = toString cfg.puerta.puerto;
+            ATENEA_ESCUCHA = cfg.escucha;
+            ATENEA_ORIGEN = cfg.urlPublica;
+            # Delante hay un proxy que pone el TLS (contrato §3): la puerta confía en sus cabeceras.
+            ATENEA_CONFIAR_PROXY = "1";
+          }
+          // lib.optionalAttrs (cfg.apns.claveArchivo != null) {
+            ATENEA_APNS_CLAVE = credencialDe "puerta" "apns-clave";
           };
         }
       );
@@ -335,8 +435,13 @@ in
           pieza = "correo";
           descripcion = "Atenea: el correo (todas las cuentas en una bandeja, sincronizadas en tu servidor)";
           binario = cfg.correo.binario;
-          credenciales = credencialesDe "correo";
-          entorno = entornoDe "correo";
+          entorno = {
+            ATENEA_CORREO_DATOS = datosDe "correo";
+            ATENEA_CORREO_HOST = cfg.escucha;
+            ATENEA_CORREO_PUERTO = toString cfg.correo.puerto;
+            ATENEA_CLAVE_PUERTA = "%d/clave-correo";
+            ATENEA_URL = cfg.urlPublica;
+          };
         }
       );
 
@@ -345,8 +450,14 @@ in
           pieza = "archivos";
           descripcion = "Atenea: los archivos (tu Drive, con IDs fijos y enlaces para compartir)";
           binario = cfg.archivos.binario;
-          credenciales = credencialesDe "archivos";
-          entorno = entornoDe "archivos";
+          entorno = {
+            ATENEA_ARCHIVOS_RAIZ = "${datosDe "archivos"}/archivos";
+            ATENEA_ARCHIVOS_INDICE = "${datosDe "archivos"}/indice/index.sqlite";
+            ATENEA_ARCHIVOS_ESCUCHA = cfg.escucha;
+            ATENEA_ARCHIVOS_PUERTO = toString cfg.archivos.puerto;
+            ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO = "%d/clave-archivos";
+            ATENEA_ARCHIVOS_URL_PUBLICA = cfg.urlPublica;
+          };
         }
       );
 
@@ -355,8 +466,11 @@ in
           pieza = "memoria";
           descripcion = "Atenea: la memoria (las notas que citan el correo y los archivos, para los agentes)";
           binario = cfg.memoria.binario;
-          credenciales = credencialesDe "memoria";
-          entorno = entornoDe "memoria";
+          args = " serve --config ${memoriaToml}";
+          entorno = {
+            HOME = datosDe "memoria";
+            NODE_ENV = "production";
+          };
         }
       );
     };

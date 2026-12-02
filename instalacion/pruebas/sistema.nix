@@ -5,19 +5,27 @@
 # tapada. Nada de aquí se construye como sistema: solo se evalúa (el `toplevel` incluido, que es lo que hace `nixos-rebuild`)
 # y se construyen los cuatro paquetes falsos, que son cuatro guiones de dos líneas.
 #
-# Los parámetros existen para poder comprobar que el módulo **rechaza** lo que tiene que rechazar (sin dominio, sin el
-# archivo de la clave, con una `.p8` que no está): `pruebas/nix-eval.sh` los usa con `nix eval` esperando el fallo.
+# Los parámetros existen para poder comprobar que el módulo **rechaza** lo que tiene que rechazar (sin dominio, sin alguna de
+# las tres claves, con una `.p8` que no está): `pruebas/nix-eval.sh` los usa con `nix eval` esperando el fallo. Cada app
+# tiene su clave (contrato §4.4), así que son tres archivos y no uno.
 
 {
-  # `nix eval --impure` y una ruta a un archivo que existe: la clave compartida la crea la propia prueba.
+  # `nix eval --impure` y una ruta a un archivo que existe: las claves las crea la propia prueba.
   sistema ? builtins.currentSystem,
   # null = no se pone (el módulo tiene que exigirlo).
   dominio ? "atenea.ejemplo.com",
-  claveCompartida ? builtins.getEnv "ATENEA_PRUEBA_CLAVE",
+  claveCorreo ? builtins.getEnv "ATENEA_PRUEBA_CLAVE_CORREO",
+  claveArchivos ? builtins.getEnv "ATENEA_PRUEBA_CLAVE_ARCHIVOS",
+  claveMemoria ? builtins.getEnv "ATENEA_PRUEBA_CLAVE_MEMORIA",
   abrirPuerto ? false,
   escucha ? "127.0.0.1",
   apns ? null,
-  piezas ? [ "puerta" "correo" "archivos" "memoria" ],
+  piezas ? [
+    "puerta"
+    "correo"
+    "archivos"
+    "memoria"
+  ],
 }:
 
 let
@@ -35,7 +43,12 @@ let
       chmod +x $out/bin/atenea-${pieza}
     '';
 
-  nombres = [ "puerta" "correo" "archivos" "memoria" ];
+  nombres = [
+    "puerta"
+    "correo"
+    "archivos"
+    "memoria"
+  ];
 
   config = (nixpkgs.lib.nixosSystem {
     system = sistema;
@@ -54,7 +67,9 @@ let
             {
               enable = true;
               inherit abrirPuerto escucha;
-              claveCompartidaArchivo = claveCompartida;
+              claveCorreoArchivo = claveCorreo;
+              claveArchivosArchivo = claveArchivos;
+              claveMemoriaArchivo = claveMemoria;
             }
             // lib.optionalAttrs (dominio != null) { inherit dominio; }
             // lib.optionalAttrs (apns != null) { apns.claveArchivo = apns; }
@@ -63,6 +78,11 @@ let
               correo.paquete = paqueteFalso "correo";
               archivos.paquete = paqueteFalso "archivos";
               memoria.paquete = paqueteFalso "memoria";
+              puerta.binario = "${paqueteFalso "puerta"}/bin/atenea-puerta";
+              correo.binario = "${paqueteFalso "correo"}/bin/atenea-correo";
+              archivos.binario = "${paqueteFalso "archivos"}/bin/atenea-archivos";
+              # El paquete de la memoria se llama `cli-memoria`; el de mentira trae `atenea-memoria`.
+              memoria.binario = "${paqueteFalso "memoria"}/bin/atenea-memoria";
               puerta.enable = lib.elem "puerta" piezas;
               correo.enable = lib.elem "correo" piezas;
               archivos.enable = lib.elem "archivos" piezas;
@@ -98,6 +118,25 @@ let
         arranque = toString s.serviceConfig.ExecStart;
       };
 
+  /** La configuración que genera el módulo, tal cual (para leerla en la prueba). */
+  configuracionPuerta =
+    if config.systemd.services ? atenea-puerta then
+      builtins.fromJSON (builtins.readFile config.systemd.services.atenea-puerta.environment.ATENEA_CONFIG)
+    else
+      null;
+
+  configuracionMemoria =
+    if config.systemd.services ? atenea-memoria then
+      builtins.readFile (
+        builtins.head (
+          builtins.filter (arg: lib.hasSuffix ".toml" arg) (
+            lib.splitString " " (toString config.systemd.services.atenea-memoria.serviceConfig.ExecStart)
+          )
+        )
+      )
+    else
+      null;
+
   descripciones = builtins.listToAttrs (
     map (pieza: {
       name = "atenea-${pieza}";
@@ -116,27 +155,16 @@ in
     }) nombres
   );
 
-  /**
-    Los guiones de arranque de los servicios (cada uno exporta las credenciales y lanza la app). Se construyen para poder
-    leerlos: en una evaluación no se puede leer el texto de un `writeShellScript`, y es justo lo que hay que comprobar.
-  */
-  arranques = pkgs.linkFarm "atenea-arranques" (
-    map (pieza: {
-      name = pieza;
-      path = "${config.systemd.services."atenea-${pieza}".serviceConfig.ExecStart}";
-    }) (builtins.filter (pieza: lib.elem pieza piezas) nombres)
-  );
-
   /** Lo que mira la prueba del módulo (todo menos `config`, que no se puede serializar tal cual). */
   resumen = {
     # Evaluar esto es lo que hace `nixos-rebuild`: si el módulo no compila (un GECOS con dos puntos, por ejemplo), aquí salta.
     toplevel = config.system.build.toplevel.drvPath;
-    servicios = builtins.sort builtins.lessThan (builtins.filter (nombre: config.systemd.services ? ${nombre}) (
-      map (pieza: "atenea-${pieza}") nombres
-    ));
-    usuarios = builtins.sort builtins.lessThan (builtins.filter (usuario: builtins.match "atenea-.*" usuario != null) (
-      builtins.attrNames config.users.users
-    ));
+    servicios = builtins.sort builtins.lessThan (
+      builtins.filter (nombre: config.systemd.services ? ${nombre}) (map (pieza: "atenea-${pieza}") nombres)
+    );
+    usuarios = builtins.sort builtins.lessThan (
+      builtins.filter (usuario: builtins.match "atenea-.*" usuario != null) (builtins.attrNames config.users.users)
+    );
     inherit descripciones;
     piezas = builtins.listToAttrs (
       map (pieza: {
@@ -160,5 +188,6 @@ in
     dominio = config.services.atenea.dominio;
     urlPublica = config.services.atenea.urlPublica;
     escucha = config.services.atenea.escucha;
+    inherit configuracionPuerta configuracionMemoria;
   };
 }

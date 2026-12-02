@@ -36,15 +36,30 @@
           # Aquí van tu hardware, tu proxy, tu usuario… (el `configuracion.nix` de siempre; hay uno de mentira al lado).
           ./configuracion.nix
 
-          # El módulo de la suite: enciende las cuatro piezas.
+          # El módulo de la suite: enciende las cuatro piezas con su configuración real (el puerta.json de la puerta, las
+          # variables de cada servidor y el config.toml de la memoria).
+          #
+          # La otra forma, cuando el módulo de la puerta venga con `puerta/` (rama fase-1): componer los cuatro
+          # `nixosModules.default` de cada repo en vez de este módulo.
+          #
+          #   atenea-puerta.nixosModules.default
+          #   atenea-correo.nixosModules.default
+          #   atenea-archivos.nixosModules.default
+          #   atenea-memoria.nixosModules.default
+          #
+          # y configurar `services.atenea.puerta.origen`, `services.atenea-correo.{url,clavePuertaFile}`,
+          # `services.atenea-archivos.{claveFirma,urlPublica}` y `services.cli-memoria.atenea.{enable,keyFile}`.
           atenea.nixosModules.default
 
           ({ config, ... }: {
             services.atenea = {
               enable = true;
               dominio = "atenea.ejemplo.com";
-              # La clave compartida puerta↔apps (contrato §4.4). Se crea antes como en el README.
-              claveCompartidaArchivo = "/etc/atenea/clave-compartida";
+              # Una clave por app (contrato §4.4): la puerta firma con la de cada una y ninguna sirve para otra. Se crean
+              # antes como en el README (`generar-secretos.sh` en la instalación de Docker, o `openssl rand -hex 32`).
+              claveCorreoArchivo = "/etc/atenea/clave-correo";
+              claveArchivosArchivo = "/etc/atenea/clave-archivos";
+              claveMemoriaArchivo = "/etc/atenea/clave-memoria";
               # Las apps escuchan solo en la propia máquina y delante va este Caddy: no hay que abrir el puerto fuera.
               abrirPuerto = false;
 
