@@ -66,7 +66,7 @@ atenea salud                         si la puerta está en pie (no hace falta cl
 
 atenea correo   listar · leer · enviar · responder · reenviar · marcar · mover · borrar
 atenea archivos listar · leer · id · ruta · subir · mover · borrar · compartir · carpetas · carpeta
-atenea memoria  listar · leer · buscar · escribir · anexar · mover · borrar
+atenea memoria  listar · leer · buscar · crear · escribir · anexar · editar · mover · borrar
 ```
 
 `atenea <orden> --help` cuenta el uso, el permiso que pide y sus opciones. `atenea correo --help` cuenta las de un grupo.
@@ -80,8 +80,8 @@ atenea leer f_3p8n2wqz --json
 atenea correo listar --carpeta entrada --limite 10
 atenea correo enviar --para ana@ejemplo.com --asunto "Hola" --texto - --si < cuerpo.txt
 atenea archivos subir ./informe.pdf --a Facturas            # pide permiso gestionar
-atenea archivos compartir f_7k2m9xqa --horas 48 --si
-atenea memoria escribir temas/cafe.md --texto - --json < nota.md
+atenea archivos compartir f_7k2m9xqa --caduca 172800 --usos 3 --si   # 48 h, en segundos
+atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escribir`, si ya existe
 ```
 
 ## Límites
@@ -90,10 +90,10 @@ atenea memoria escribir temas/cafe.md --texto - --json < nota.md
   herramienta del MCP, no solo el esquema JSON.
 - **Una respuesta de más de 32 MiB se corta** con un mensaje y el código 1: una puerta comprometida o un error de una app no
   se comen la memoria del agente.
-- **Una subida de más de 32 MiB no se manda** (código 2): el archivo va entero en una petición, en `contenido_base64`. Si la
-  app tiene un tope menor, lo dirá con un 413. El tamaño se mira **antes de leer**: un archivo que ya se sabe que no cabe no
-  se trae a memoria, y por la entrada estándar se lee por trozos y se corta en cuanto pasa del tope (sin esperar a que se
-  cierre).
+- **Una subida de más de 32 MiB no se manda** (código 2): el archivo va entero en el cuerpo de un `POST /subir`, en crudo. Si
+  la app tiene un tope menor, lo dirá con un 413 (los archivos cortan el trozo en 16 MB para caber en los 25 MB de la
+  puerta). El tamaño se mira **antes de leer**: un archivo que ya se sabe que no cabe no se trae a memoria, y por la
+  entrada estándar se lee por trozos y se corta en cuanto pasa del tope (sin esperar a que se cierre).
 - Lo que se sube por la **entrada estándar** (`archivos subir -`) viaja byte a byte, sin pasar por texto: un PNG, un zip o un
   PDF llegan igual que por archivo.
 
@@ -101,7 +101,7 @@ atenea memoria escribir temas/cafe.md --texto - --json < nota.md
 
 - **Compacta** (por defecto): una línea por elemento, campos separados por `·` y los que falten no aparecen:
   `id · fecha · tipo · título — resumen`. Lo que no es un elemento (una escritura) sale en una línea:
-  `enviado · c_…`, `movido · c_… → archivo`, `compartido · https://… · caduca 2026-12-08`.
+  `enviado · c_…`, `movido · c_… → archivo`, `compartido · https://… · caduca 2026-12-08 · 1 uso(s)`.
 - **`--json`**: la respuesta entera de la puerta, tal cual (o el objeto que se monta al buscar en varias partes).
 - Los avisos van por **stderr** (una parte que no contestó, un permiso que falta) y el resultado por **stdout**.
 
@@ -129,10 +129,10 @@ atenea memoria escribir temas/cafe.md --texto - --json < nota.md
 | ninguno | `salud` (no hace falta clave) y `permisos` (contesta a cualquier clave válida). |
 | `leer` | `buscar`, `leer`, `usos`, `citar`, todos los `listar` y `buscar` de cada grupo, `archivos id`, `archivos ruta`, `archivos carpetas`. |
 | `enviar` | `correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`. |
-| `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos carpeta`, `memoria escribir`, `memoria anexar`, `memoria mover`, `memoria borrar`. |
+| `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
 
-El comando pregunta a la puerta qué permisos tiene la clave (`GET /api/v1/agentes/yo`) y, si no los tiene, falla con 5 **sin
-mandar la petición**. Si la puerta no sabe decirlo, manda la petición y decide el 403 de la puerta.
+El comando pregunta a la puerta quién es la clave (`GET /api/v1/dispositivos/yo`, que devuelve `{id, tipo, nombre, permisos}`
+con los permisos en una cadena separada por comas) y, si no los tiene, falla con 5 **sin mandar la petición**. Si la puerta no sabe decirlo, manda la petición y decide el 403 de la puerta.
 
 `--si` hace falta en lo destructivo (`correo borrar`, `archivos borrar`, `memoria borrar`) y en lo que sale fuera
 (`correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`). `--simular` no manda nada y enseña la
@@ -141,28 +141,36 @@ petición.
 ## Lo que el comando espera de la puerta y de las apps
 
 El contrato fija la puerta (§3), la autenticación (§4), las convenciones (§5), los IDs y las citas (§6) y la búsqueda (§7).
-Estas son las rutas que usa el comando; **las que no están en el contrato las proponemos aquí**, y el PR las señala para que
-las apps las implementen igual:
+Estas son las rutas reales de los cuatro servidores (`puerta`, `atenea-correo`, `atenea-archivos` y `atenea-memoria`); el
+comando no inventa ninguna:
 
 | Qué | Petición | Respuesta |
 |---|---|---|
-| Identidad de la clave | `GET /api/v1/agentes/yo` | `{ "id", "nombre", "permisos": ["leer", …] }`. Si no está (404), el comando sigue y decide el 403 de la puerta. |
-| Buscar en todas | `GET /api/v1/buscar?q=&limite=` | `{ "total", "resultados": [ … ] }` (contrato §7). |
-| Buscar en una parte | `GET /api/v1/<correo\|archivos\|memoria>/buscar?q=&limite=` | igual (contrato §7, dentro de su prefijo). |
-| Resolver un ID | `GET /api/v1/<app>/resolver/<id>` | el elemento del §6 y, si es texto, `texto` (o `cuerpo`/`contenido`); los documentos traen `ruta`. |
-| Usos | `GET /api/v1/<app>/usos/<id>` | `{ "total", "usos": [ { "nota", "titulo", "fecha" } ] }` (§6, «qué notas los citan»). |
-| Correo: listar | `GET /api/v1/correo/mensajes?carpeta=&limite=&despues=` | `{ "total", "resultados", "siguiente"? }` (§5 para la paginación). |
-| Correo: enviar | `POST /api/v1/correo/mensajes` `{ "para": […], "asunto", "texto", "copia"?, "copia_oculta"? }` | `{ "id" }`. |
-| Correo: responder / reenviar / mover | `POST /api/v1/correo/mensajes/<id>/{responder,reenviar,mover}` | `{ "id" }`. |
-| Correo: marcar | `PATCH /api/v1/correo/mensajes/<id>` `{ "leido"?, "destacado"? }` | `{ "id" }`. |
-| Correo: borrar | `DELETE /api/v1/correo/mensajes/<id>` | `{ "id" }`. |
-| Archivos: listar | `GET /api/v1/archivos/documentos?carpeta=&ruta=&limite=&despues=` | `{ "total", "resultados", "siguiente"? }`. |
-| Archivos: subir | `POST /api/v1/archivos/documentos` `{ "carpeta", "nombre", "contenido_base64" }` | `{ "id", "ruta" }`. Los límites de tamaño son de la app (contrato §5): 413 si se pasa. |
-| Archivos: mover / borrar / compartir | `POST …/documentos/<id>/mover`, `DELETE …/documentos/<id>`, `POST …/documentos/<id>/compartir` | `{ "id" }`; al compartir, `{ "enlace", "caduca" }`. |
-| Archivos: carpetas | `GET /api/v1/archivos/carpetas`, `POST /api/v1/archivos/carpetas` `{ "ruta" }` | `{ "resultados": [ { "ruta" } ] }`. |
-| Memoria: listar | `GET /api/v1/memoria/notas?limite=&despues=` | `{ "total", "resultados", "siguiente"? }`. |
-| Memoria: una nota | `GET`/`PUT`/`DELETE /api/v1/memoria/notas/<ruta>` | la nota con `ruta`, `titulo`, `texto`; al escribir, `{ "texto" }`. |
-| Memoria: anexar / mover | `POST /api/v1/memoria/notas/<ruta>/anexos`, `POST …/notas/<ruta>/mover` | `{ "ruta" }`. |
+| Identidad de la clave | `GET /api/v1/dispositivos/yo` | `{ "id", "tipo", "nombre", "permisos" }`, con los permisos en una cadena separada por comas (`"leer,enviar"`). Si no está (404), el comando sigue y decide el 403 de la puerta. |
+| Buscar en todas | `GET /api/v1/buscar?q=&limite=` | `{ "total", "resultados": [ { "app", "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ], "siguiente", "caidas": [ … ] }` (contrato §7; `ruta_web` es `null` en la memoria y `caidas` son las apps que no contestaron). |
+| Buscar en una parte | `GET /api/v1/<correo\|archivos\|memoria>/buscar?q=&limite=` | igual, dentro de su prefijo. |
+| Resolver un ID | `GET /api/v1/<app>/resolver/<id>` | la ficha del §6 para citar. En archivos y correo **no trae el cuerpo**: para eso está `/leer` y `/correos/<id>`. |
+| Usos | `GET /api/v1/memoria/usos/<id>` | `{ "id", "total", "usos": [ { "nota", "titulo", "linea", "texto", "cita" } ] }`. Las citas las lleva la memoria: es la única que sabe qué nota cita un `f_…` o un `c_…`. |
+| Correo: listar | `GET /api/v1/correo/correos?carpeta=&cuenta=&limite=&despues=` | `{ "correos": [ … ], "siguiente" }` (§5 para la paginación). |
+| Correo: leer | `GET /api/v1/correo/correos/<id>` | el correo entero, con `texto`, `adjuntos`, `carpetas` y su `cita`. |
+| Correo: enviar | `POST /api/v1/correo/enviar` `{ "para": […], "asunto", "texto", "cc"?, "cco"? }` | `{ "id", "id_c", "envio", "estado", … }`. |
+| Correo: responder / reenviar | `POST /api/v1/correo/responder` o `/reenviar` `{ "id", …lo de preparar, "texto"?, "para"? }` | igual que `enviar`. `preparar` (`POST /api/v1/correo/preparar` `{id, modo}`) da el destinatario, el asunto, el citado y las referencias. |
+| Correo: marcar / mover | `POST /api/v1/correo/marcar` `{ "ids": […], "leido"?, "destacado"? }`, `POST /api/v1/correo/mover` `{ "ids": […], "destino" }` | `{ "hechos": […], "errores": [] }`. |
+| Correo: borrar | `POST /api/v1/correo/mover` `{ "ids": [<id>], "destino": "papelera" }` | Borrar es mover a la Papelera: la API no tiene `DELETE` de un correo. |
+| Archivos: listar | `GET /api/v1/archivos/archivos?carpeta=&limite=&despues=` | `{ "carpeta", "total", "truncado", "elementos", "siguiente" }`, con carpetas (`tipo: "carpeta"`) y archivos (`tipo: "archivo"`). |
+| Archivos: leer | `GET /api/v1/archivos/leer?id=` | `{ "id", "ruta", "texto", "total", "desde", "siguiente" }`; 422 si no hay texto que sacar. |
+| Archivos: id / ruta | `GET /api/v1/archivos/id?ruta=`, `GET /api/v1/archivos/ruta?id=` | el documento del §6. |
+| Archivos: subir | `POST /api/v1/archivos/subir?carpeta=&nombre=` con los **bytes crudos** en el cuerpo | `{ "id", "ruta", "tamano" }`. Nada de JSON con base64. 413 si la app tiene un tope menor. |
+| Archivos: mover / borrar | `POST /api/v1/archivos/mover` `{ "id", "carpeta"?, "nombre"? }`, `POST /api/v1/archivos/papelera` `{ "id" }` | `{ "de", "a", "ruta", "id" }` y `{ "ruta", "id", "caduca" }`. |
+| Archivos: compartir | `POST /api/v1/archivos/compartir` `{ "id", "caduca"?, "usos"? }` | `{ "id", "tipo", "documento", "ruta", "caduca", "usos", "usos_hechos", "vivo", "url" }`; `caduca` son **segundos** (7 días por defecto, máximo 30). |
+| Archivos: carpetas | `GET /api/v1/archivos/archivos?carpeta=`, `POST /api/v1/archivos/carpetas` `{ "carpeta", "nombre" }` | las carpetas se sacan de los `tipo: "carpeta"` del listado; crear devuelve `{ "ruta" }`. |
+| Memoria: listar | `GET /api/v1/memoria/notas?carpeta=&limite=&despues=` | `{ "carpeta", "total", "notas", "siguiente" }`. |
+| Memoria: una nota | `GET /api/v1/memoria/notas/<ruta>` | la nota con `ruta`, `titulo`, `texto` y `hash`. |
+| Memoria: crear | `POST /api/v1/memoria/notas` `{ "ruta", "contenido", "motivo"? }` | `{ "commit", "ruta", "hash", "avisos" }`. |
+| Memoria: escribir | `PUT /api/v1/memoria/notas/<ruta>` `{ "contenido", "hash", "motivo"? }` | igual. El `hash` es el de la versión leída: se lee antes o se pasa con `--hash`. |
+| Memoria: anexar | leer + `PUT /api/v1/memoria/notas/<ruta>` con el anexo detrás | igual (la API no tiene un «añadir al final»). |
+| Memoria: editar | `POST /api/v1/memoria/notas/<ruta>/editar` `{ "ediciones": [ { "de", "a", "todas"? } ], "hash"?, "motivo"? }` | igual. |
+| Memoria: mover / borrar | `POST /api/v1/memoria/notas/mover` `{ "de", "a", "hash", "motivo"? }`, `DELETE /api/v1/memoria/notas/<ruta>?hash=&motivo=` | igual. |
 | Memoria: buscar | `GET /api/v1/memoria/buscar?q=&limite=` | como la búsqueda del §7. |
 
 Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key` (el comando la genera, o la que se diga con

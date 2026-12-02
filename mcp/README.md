@@ -70,12 +70,13 @@ memoria: el navegador no puede quitarse la cabecera de encima.
 | `atenea_archivos_subir`, `atenea_archivos_mover`, `atenea_archivos_borrar`, `atenea_archivos_carpeta` | gestionar | Cambiar archivos (`borrar` pide **`confirmar: true`**). |
 | `atenea_archivos_compartir` | enviar | Enlace público. **`confirmar: true`** obligatorio. |
 | `atenea_memoria_listar`, `atenea_memoria_leer`, `atenea_memoria_buscar` | leer | Notas de la memoria. |
-| `atenea_memoria_escribir`, `atenea_memoria_anexar`, `atenea_memoria_mover`, `atenea_memoria_borrar` | gestionar | Escribir la memoria (`borrar` pide **`confirmar: true`**). |
+| `atenea_memoria_crear`, `atenea_memoria_escribir`, `atenea_memoria_anexar`, `atenea_memoria_editar`, `atenea_memoria_mover`, `atenea_memoria_borrar` | gestionar | Escribir la memoria (`crear` para una nota nueva, `escribir` sobre la que ya está — pide su `hash`—, `editar` para trozos exactos; `borrar` pide **`confirmar: true`**). |
 
 Cada herramienta tiene su esquema JSON (los mismos parámetros que las opciones del comando), y las escrituras aceptan
 `simular: true` (enseña la petición y no hace nada) y `clave_idempotencia` (contrato §5).
 
-**Permisos.** Al arrancar, el servidor pregunta a la puerta quién es la clave (`GET /api/v1/agentes/yo`) y solo lista las
+**Permisos.** Al arrancar, el servidor pregunta a la puerta quién es la clave (`GET /api/v1/dispositivos/yo`, que da los permisos
+en una cadena separada por comas) y solo lista las
 herramientas que puede usar: a una clave de solo lectura no se le ofrece `atenea_correo_borrar`, ni siquiera aparece. **Vuelve
 a preguntarlo en cada `tools/list`**, así que si el dueño cambia los permisos o revoca la clave, la lista cambia sin reiniciar
 (el servidor no guarda una idea vieja de lo que puedes). Si la puerta no dice los permisos (404, un 500, un 429) o no
