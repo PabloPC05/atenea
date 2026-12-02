@@ -1,4 +1,4 @@
-// La portada de la puerta (contrato v0.7): a dónde manda «Entrar por la puerta», y cómo se cuenta la vuelta del OAuth.
+// La portada de la puerta (contrato v0.7): a dónde manda «Entrar de nuevo», y cómo se cuenta la vuelta del OAuth.
 
 import { render, screen } from "@testing-library/preact";
 import { describe, expect, it } from "vitest";
@@ -36,24 +36,24 @@ describe("la portada de la puerta", () => {
         expect(esRutaDeEsteOrigen("/atenea/auth")).toBe(true);
     });
 
-    it("«Entrar por la puerta», sin sesión, va a la portada de la puerta", () => {
+    it("«Entrar de nuevo», sin sesión, va a la portada de la puerta", () => {
         poner({ sinSesion: true });
         ponerPortada("/atenea/");
         render(<App />);
-        expect(screen.getByRole("link", { name: "Entrar por la puerta" }).getAttribute("href")).toBe("/atenea/");
+        expect(screen.getByRole("link", { name: "Entrar de nuevo" }).getAttribute("href")).toBe("/atenea/");
     });
 
     it("y con la portada en `/` (un solo origen), a `/` como siempre", () => {
         poner({ sinSesion: true });
         render(<App />);
-        expect(screen.getByRole("link", { name: "Entrar por la puerta" }).getAttribute("href")).toBe("/");
+        expect(screen.getByRole("link", { name: "Entrar de nuevo" }).getAttribute("href")).toBe("/");
     });
 
     it("una portada rara en el <meta> no saca a nadie del origen", () => {
         poner({ sinSesion: true });
         ponerPortada("//otro.example/");
         render(<App />);
-        expect(screen.getByRole("link", { name: "Entrar por la puerta" }).getAttribute("href")).toBe("/");
+        expect(screen.getByRole("link", { name: "Entrar de nuevo" }).getAttribute("href")).toBe("/");
     });
 });
 

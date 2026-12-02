@@ -6,7 +6,7 @@ import { api, esSinSesion, mensajeDe } from "../api/cliente";
 import type { Correo, ResultadoAccion } from "../api/tipos";
 import { BotonMenu, Esqueleto, MensajeDeError } from "../componentes/Barra";
 import { Enlace } from "../componentes/Enlace";
-import { alFallo, alFalloDeEscritura, avisar, avisarResultado, direcciones, nombreDeCuenta, poner, refrescar, useAlmacen } from "../estado/almacen";
+import { alFallo, alFalloDeEscritura, avisarResultado, direcciones, nombreDeCuenta, poner, refrescar, useAlmacen } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
 import { agrupar, type Conversacion } from "../modelo/conversaciones";
 import { fechaCorta } from "../modelo/fechas";

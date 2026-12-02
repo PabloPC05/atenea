@@ -159,6 +159,12 @@ a.boton--secundario:hover { border-color: var(--acento); }
 }
 .lateral__marca strong { font-size: 1.05rem; letter-spacing: .01em; }
 .lateral__marca span { color: var(--suave); font-size: .8rem; }
+.lateral__logo { color: inherit; text-decoration: none; }
+.lateral__logo:hover strong { text-decoration: underline; }
+/* El salto a las otras apps: pequeño, al lado del nombre de esta; sin ellas no existe y no deja hueco. */
+.lateral__apps { display: flex; gap: .5rem; margin-left: .25rem; }
+.lateral__apps a { color: var(--suave); font-size: .8rem; text-decoration: underline; text-underline-offset: 2px; }
+.lateral__apps a:hover { color: inherit; }
 /* El botón de plegar el lateral solo tiene sentido cuando la ventana es estrecha (el CSS de abajo, en la consulta del móvil). */
 .lateral__cerrar { margin-left: auto; }
 

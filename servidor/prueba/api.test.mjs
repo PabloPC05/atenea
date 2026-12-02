@@ -268,6 +268,9 @@ test("`usos` mira las notas de la memoria cuando la instalación se la da", asyn
             const r = await api.pedir("GET", `/api/v1/correo/usos/${id}`, {});
             assert.equal(r.json.usos.length, 1, JSON.stringify(r.json));
             assert.equal(r.json.usos[0].nota, "una-nota.md");
+            // El contrato (§6) llama `id` a la ruta de la nota, y la memoria da los dos: aquí, igual.
+            assert.equal(r.json.usos[0].id, "una-nota.md");
+            assert.equal(r.json.total, 1);
             assert.equal(r.json.usos[0].titulo, "Una nota");
         } finally {
             api.cerrar();

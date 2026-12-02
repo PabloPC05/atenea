@@ -73,7 +73,7 @@ test.describe("la web en un dominio con otra web, la puerta en /atenea/ y la API
         for (const c of sesion) expect(c.path, `la cookie en ${c.path}`).not.toBe("/");
     });
 
-    test("Correo: sin sesión, «Entrar por la puerta» va a /atenea/ (no a `/`), y llega a la puerta", async () => {
+    test("Correo: sin sesión, «Entrar de nuevo» va a /atenea/ (no a `/`), y llega a la puerta", async () => {
         await page.goto(`${m.web}/correo/`);
         await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
 
@@ -82,7 +82,7 @@ test.describe("la web en un dominio con otra web, la puerta en /atenea/ y la API
         await page.getByRole("link", { name: /Enviados/ }).click();
         await expect(page.getByRole("heading", { name: "Hace falta volver a entrar" })).toBeVisible();
 
-        const entrar_ = page.getByRole("link", { name: "Entrar por la puerta" });
+        const entrar_ = page.getByRole("link", { name: "Entrar de nuevo" });
         await expect(entrar_).toHaveAttribute("href", "/atenea/");
         await entrar_.click();
         await expect(page).toHaveURL(`${m.web}/atenea/`);
@@ -145,14 +145,14 @@ test.describe("con un solo origen y la portada en `/`, todo igual que antes", ()
         await m?.cerrar();
     });
 
-    test("Correo: sin sesión, «Entrar por la puerta» va a `/`", async () => {
+    test("Correo: sin sesión, «Entrar de nuevo» va a `/`", async () => {
         await registrarYEntrar(page, m);
 
         await page.goto(`${m.web}/correo/`);
         await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
         await contexto.clearCookies();
         await page.getByRole("link", { name: /Enviados/ }).click();
-        const entrar_ = page.getByRole("link", { name: "Entrar por la puerta" });
+        const entrar_ = page.getByRole("link", { name: "Entrar de nuevo" });
         await expect(entrar_).toHaveAttribute("href", "/");
         await entrar_.click();
         await expect(page).toHaveURL(`${m.web}/`);

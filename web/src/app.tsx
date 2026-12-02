@@ -6,7 +6,7 @@ import { Avisos } from "./componentes/Avisos";
 import { BotonMenu } from "./componentes/Barra";
 import { Lateral } from "./componentes/Lateral";
 import { abrirEventos } from "./estado/eventos";
-import { cargarCarpetas, cargarCuentas, leerEstado, poner, useAlmacen } from "./estado/almacen";
+import { cargarCarpetas, cargarCuentas, cargarOtrasApps, leerEstado, poner, useAlmacen } from "./estado/almacen";
 import { Enlace } from "./componentes/Enlace";
 import { portadaDeLaPuerta } from "./modelo/portada";
 import { escribiendo } from "./modelo/teclado";
@@ -55,6 +55,7 @@ export function App() {
     useEffect(() => {
         void cargarCuentas();
         void cargarCarpetas();
+        void cargarOtrasApps();
         return abrirEventos();
     }, []);
 

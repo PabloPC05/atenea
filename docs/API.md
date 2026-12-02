@@ -165,7 +165,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `responder` | `enviar` | `id` (y `a_todos`) | como `enviar`, pero lo que falta lo pone `preparar`: con solo `id` y `texto` contesta a quien toca, desde la cuenta que recibió el correo, con `RE:`, `In-Reply-To`, `References` y el hilo. Lo que la petición trae (`para`, `cc`, `asunto`…) manda sobre lo calculado |
 | `reenviar` | `enviar` | `id`, `para` | como `enviar`, con el correo original **dentro** del texto (quién lo escribió, cuándo, de qué iba y su cuerpo) y **con sus adjuntos**. No lo mete dos veces si el `texto` ya lo trae (es lo que `preparar` da en `citado`). `sin_adjuntos: true` los deja fuera; con `adjuntos` propios (aunque sea `[]`) valen esos |
 | `resolver` | `leer` | `id` | la ficha para citar |
-| `usos` | `leer` | `id` | `{ id, cita, usos }`, y un `aviso` si esta instalación no tiene la memoria conectada |
+| `usos` | `leer` | `id` | `{ id, cita, total, usos }` con `usos: [ { id, nota, titulo, cita } ]` (`id` y `nota` son la misma ruta de la nota en la memoria, §6: los dos nombres valen, como en la memoria), y un `aviso` si esta instalación no tiene la memoria conectada |
 | `envios` | `leer` | — | la lista de envíos (`[ { envio, id, estado, cuenta, creado, retiene_hasta?, de, para, asunto, intentos } ]`; por `GET /envios`, la misma lista dentro de `{ envios }`) |
 | `deshacer_envio` | `enviar` | `id` | `{ deshecho, envio, id, estado }` |
 | `reenviar_envio` | `enviar` | `id` | `{ envio, id, estado }`: manda otra vez un envío **dudoso** (lo decide el dueño) |
@@ -320,7 +320,7 @@ Si la página de la puerta no está en `/` (la web de Atenea vive dentro de otra
 `X-Atenea-Portada` con su ruta (por ejemplo `/atenea/`). El servidor la **valida** (solo vale una ruta de este origen: una sola `/` al
 principio, sin `//`, esquema, `..`, consulta ni caracteres raros; si no, `/`) y la deja en el `index.html` como
 `<meta name="atenea-portada" content="/atenea/">`; con la portada en `/` el `index.html` queda como siempre. La web la vuelve a validar
-y es a donde lleva «Entrar por la puerta» cuando no hay sesión.
+y es a donde lleva «Entrar de nuevo» cuando no hay sesión.
 
 - `GET`/`HEAD` de `/correo/` y de cualquier ruta de la app (`/correo/c/enviados`, `/correo/correo/<id>`, `/correo/cuenta/<dirección>`,
   …) devuelve `index.html` (la app es de una sola página) con `<base href="/correo/">`. Se mira la ruta **sin su consulta**: una

@@ -6,6 +6,7 @@
 
 import { FalloApi, api, esSinSesion, mensajeDe } from "../api/cliente";
 import type { CarpetasDeCuenta, Cuenta, ResultadoAccion } from "../api/tipos";
+import { pedirOtrasApps, type AppDeLaSuite } from "../modelo/suite";
 import { useEffect, useState } from "preact/hooks";
 
 export type AccionAviso = { texto: string; hacer: () => void };
@@ -33,6 +34,8 @@ export type Estado = {
     errorLista: boolean;
     /** El lateral como panel que se abre y se cierra (solo en pantallas estrechas). */
     menuAbierto: boolean;
+    /** Las otras apps de la suite con web (Archivos…), según la puerta: vacío con una sola app, y no se les deja hueco. */
+    otrasApps: AppDeLaSuite[];
 };
 
 const inicial: Estado = {
@@ -44,7 +47,8 @@ const inicial: Estado = {
     enVivo: false,
     errorLateral: null,
     errorLista: false,
-    menuAbierto: false
+    menuAbierto: false,
+    otrasApps: []
 };
 
 let estado: Estado = inicial;
@@ -144,6 +148,11 @@ export function alFalloDeEscritura(e: unknown): void {
  * Las cuentas y las carpetas del lateral. Si fallan no sale ningún aviso suelto: si la lista también falla ya lo dice ella, con su
  * «Reintentar», y si solo falla esto lo dice el lateral. Un 401 sí es cosa de toda la página.
  */
+/** Las otras apps de la suite, para la cabecera: se preguntan una vez a la puerta y, si no dice nada, no se enseña nada. */
+export async function cargarOtrasApps(): Promise<void> {
+    poner({ otrasApps: await pedirOtrasApps() });
+}
+
 export async function cargarCuentas(): Promise<void> {
     try {
         const cuentas = await api.cuentas();

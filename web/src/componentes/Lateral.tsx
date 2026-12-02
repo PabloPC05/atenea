@@ -6,6 +6,7 @@ import { Enlace } from "./Enlace";
 import { MensajeDeError } from "./Barra";
 import { direcciones, etiquetasDeCuenta, nombreDeCuenta, noLeidosDeEntrada, noLeidosDeUso, poner, reintentar, useAlmacen } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
+import { portadaDeLaPuerta } from "../modelo/portada";
 import { CARPETAS_DE_SIEMPRE, esLaMisma, tipoDeRuta, type Ruta } from "../modelo/rutas";
 
 export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) => void }) {
@@ -15,6 +16,7 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
     const errorLateral = useAlmacen((e) => e.errorLateral);
     const errorLista = useAlmacen((e) => e.errorLista);
     const menuAbierto = useAlmacen((e) => e.menuAbierto);
+    const otrasApps = useAlmacen((e) => e.otrasApps);
     const [abiertas, setAbiertas] = useState<Record<string, boolean>>({});
     // Estando en un correo, la carpeta de la que se viene sigue marcada.
     const rutaMarcada: Ruta = ruta.tipo === "correo" ? { tipo: "bandeja", contexto: ruta.contexto } : ruta;
@@ -27,8 +29,20 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
         {menuAbierto ? <div class="lateral__velo" onClick={() => poner({ menuAbierto: false })} aria-hidden="true" /> : null}
         <aside id="lateral" class={`lateral${menuAbierto ? " lateral--abierto" : ""}`} aria-label="Bandejas">
             <div class="lateral__marca">
-                <strong>Atenea</strong>
+                {/* El logo lleva a la puerta (su portada, la de `X-Atenea-Portada`); y, si hay más apps con web, un salto a cada una. */}
+                <a class="lateral__logo" href={portadaDeLaPuerta()} title="Ir a Atenea" aria-label="Atenea: ir a la portada">
+                    <strong>Atenea</strong>
+                </a>
                 <span>Correo</span>
+                {otrasApps.length > 0 ? (
+                    <nav class="lateral__apps" aria-label="Otras apps de Atenea">
+                        {otrasApps.map((a) => (
+                            <a key={a.nombre} href={a.ruta}>
+                                {a.titulo}
+                            </a>
+                        ))}
+                    </nav>
+                ) : null}
                 <button type="button" class="lateral__cerrar" aria-label="Cerrar las carpetas" onClick={() => poner({ menuAbierto: false })}>
                     Cerrar
                 </button>

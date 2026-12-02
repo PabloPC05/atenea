@@ -59,7 +59,7 @@ export function crearMemoria({ carpeta = null, log = () => {} } = {}) {
         return m ? m[1].trim() : nombre.replace(/\.md$/i, "");
     }
 
-    /** Las notas que citan un `c_`: `[{ nota, titulo, cita }]`, con la línea de la cita si se puede. */
+    /** Las notas que citan un `c_`: `[{ id, nota, titulo, cita }]` (`id` y `nota` valen lo mismo: la ruta de la nota, §6), con la línea de la cita si se puede. */
     function usosDe(id) {
         if (!carpeta) return [];
         const salida = [];
@@ -74,7 +74,7 @@ export function crearMemoria({ carpeta = null, log = () => {} } = {}) {
             if (!textoCitaId(texto, id)) continue;
             const linea = texto.split("\n").find(l => l.includes(id)) ?? "";
             const cita = /\[correo:[^\]]*\]/.exec(linea)?.[0] ?? `[correo: ${id}]`;
-            salida.push({ nota: n.nombre, titulo: tituloDe(texto, n.nombre), cita });
+            salida.push({ id: n.nombre, nota: n.nombre, titulo: tituloDe(texto, n.nombre), cita });
         }
         return salida.sort((a, b) => a.nota.localeCompare(b.nota));
     }

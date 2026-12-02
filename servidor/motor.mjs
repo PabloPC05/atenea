@@ -2307,10 +2307,10 @@ export function crearMotor({
         if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
         const idC = f.id_c ?? f.id;
         if (!memoria) {
-            return { id: idC, cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }), usos: [], aviso: "esta instalación no tiene la memoria conectada (ATENEA_MEMORIA): no se puede decir qué notas lo citan" };
+            return { id: idC, cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }), total: 0, usos: [], aviso: "esta instalación no tiene la memoria conectada (ATENEA_MEMORIA): no se puede decir qué notas lo citan" };
         }
         const notas = memoria.usosDe(idC);
-        return { id: idC, cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }), usos: notas };
+        return { id: idC, cita: citaDe({ id: idC, fecha: f.fecha, asunto: f.asunto }), total: notas.length, usos: notas };
     }
 
     // --- la cola de escrituras ---------------------------------------------------------------------------------------
