@@ -3,6 +3,7 @@
 // cita del contrato con su botón de copiar.
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/preact';
+import { useState } from 'preact/hooks';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import type { Documento, Elemento, ElementoDePapelera, Enlace, Usos } from '../src/api';
@@ -143,6 +144,54 @@ describe('un diálogo', () => {
     );
     const dialogo = screen.getByRole('dialog', { name: 'Compartir' });
     expect(dialogo.getAttribute('aria-modal')).toBe('true');
+  });
+
+  test('no deja que el foco se salga, deja el fondo inerte y lo devuelve al abridor al cerrarse', () => {
+    // `aria-modal="true"` promete dos cosas: que el fondo no se puede usar y que el foco no se va a ninguna parte.
+    // Antes, con Tab se salía a la barra lateral y, al cerrar, el foco acababa en el buscador.
+    function ConDialogo() {
+      const [abierto, setAbierto] = useState(false);
+      return (
+        <div class="pagina">
+          <button type="button" onClick={() => setAbierto(true)}>
+            Compartir
+          </button>
+          <a href="/archivos/otra">Otra cosa del fondo</a>
+          {abierto ? (
+            <Dialogo titulo="Compartir «tasa.pdf»" alCerrar={() => setAbierto(false)}>
+              <button type="button">Crear el enlace</button>
+              <input aria-label="Caduca" />
+              <button type="button">Cerrar</button>
+            </Dialogo>
+          ) : null}
+        </div>
+      );
+    }
+
+    render(<ConDialogo />);
+    const abridor = screen.getByRole('button', { name: 'Compartir' }) as HTMLButtonElement;
+    abridor.focus();
+    fireEvent.click(abridor);
+
+    // El foco empieza dentro, en lo primero que se puede usar, y el fondo queda inerte.
+    const primero = screen.getByRole('button', { name: 'Crear el enlace' }) as HTMLButtonElement;
+    const ultimo = screen.getByRole('button', { name: 'Cerrar' }) as HTMLButtonElement;
+    expect(document.activeElement).toBe(primero);
+    expect(abridor.hasAttribute('inert')).toBe(true);
+    expect(screen.getByRole('link', { name: 'Otra cosa del fondo' }).hasAttribute('inert')).toBe(true);
+
+    // Tab en el último vuelve al primero; Mayús+Tab en el primero, al último: no hay salida.
+    ultimo.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(primero);
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(ultimo);
+
+    // Al cerrarse, el foco vuelve al botón que lo abrió y el fondo se puede volver a usar.
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(abridor);
+    expect(abridor.hasAttribute('inert')).toBe(false);
   });
 });
 

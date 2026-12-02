@@ -260,15 +260,20 @@ export function App() {
         return;
       }
       if (vista.tipo === 'ruta') {
-        // La misma forma de dirección sirve para una carpeta y para un archivo: se pregunta por la carpeta y, si no
-        // está, por el archivo (así un enlace directo a un archivo funciona y se puede recargar).
-        try {
+        // La misma forma de dirección sirve para una carpeta y para un archivo (así un enlace directo a cualquiera de
+        // los dos funciona y se puede recargar). Se pregunta primero por el **archivo** y, si contesta que eso es una
+        // carpeta (422), se lista: es una petición donde antes había dos y un 404 en la consola de cada ficha.
+        if (carpetasSabidas.current.has(vista.ruta)) {
           await abrirCarpeta(vista.ruta);
           return;
-        } catch (fallo) {
-          if (!(fallo instanceof FalloApi) || fallo.estado !== 404) throw fallo;
         }
-        pon(await leerArchivo(vista.ruta));
+        try {
+          pon(await leerArchivo(vista.ruta));
+          return;
+        } catch (fallo) {
+          if (!(fallo instanceof FalloApi) || fallo.estado !== 422) throw fallo;
+        }
+        await abrirCarpeta(vista.ruta);
         return;
       }
       if (vista.tipo === 'recientes') {

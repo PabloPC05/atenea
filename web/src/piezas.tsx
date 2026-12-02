@@ -224,23 +224,71 @@ export function VistaDeCuadricula({ elementos, seleccion, alSeleccionar, alMarca
 
 type PropsDeDialogo = { titulo: string; alCerrar: () => void; children: ComponentChildren };
 
-/** Un diálogo modal: se cierra con Escape o pulsando fuera, y se lleva el foco a lo primero que se pueda usar. */
+/** Lo que se puede usar con el teclado dentro del diálogo, en el orden en que se llega a ello con Tab. */
+const ENFOCABLES = 'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Un diálogo modal: se cierra con Escape o pulsando fuera, se lleva el foco a lo primero que se pueda usar, no deja que
+ * el foco se salga (con `aria-modal="true"` eso está prometido), deja el resto de la página `inert` mientras está
+ * abierto y, al cerrarse, devuelve el foco a quien lo abrió.
+ */
 export function Dialogo({ titulo, alCerrar, children }: PropsDeDialogo) {
   const caja = useRef<HTMLDivElement>(null);
   const identificador = `dialogo-${titulo.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+  // El último `alCerrar`, sin reiniciar el efecto: si no, cada re-render de la app volvería a «abrir» el diálogo (foco
+  // al primero) y el abridor que hay que recordar se perdería por el camino.
+  const cerrar = useRef(alCerrar);
+  cerrar.current = alCerrar;
 
   useEffect(() => {
+    const abridor = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const enfocables = (): HTMLElement[] => [...(caja.current?.querySelectorAll<HTMLElement>(ENFOCABLES) ?? [])].filter((uno) => !uno.hasAttribute('disabled'));
+
     const alPulsar = (evento: KeyboardEvent) => {
       if (evento.key === 'Escape') {
         evento.stopPropagation();
-        alCerrar();
+        cerrar.current();
+        return;
+      }
+      if (evento.key !== 'Tab') return;
+      // Tab y Mayús+Tab dan la vuelta dentro del diálogo en vez de salirse al fondo.
+      const lista = enfocables();
+      if (lista.length === 0) {
+        evento.preventDefault();
+        return;
+      }
+      const primero = lista[0] as HTMLElement;
+      const ultimo = lista[lista.length - 1] as HTMLElement;
+      const dentro = caja.current?.contains(document.activeElement) === true;
+      if (evento.shiftKey && (!dentro || document.activeElement === primero)) {
+        evento.preventDefault();
+        ultimo.focus();
+      } else if (!evento.shiftKey && (!dentro || document.activeElement === ultimo)) {
+        evento.preventDefault();
+        primero.focus();
       }
     };
     document.addEventListener('keydown', alPulsar);
-    const primero = caja.current?.querySelector<HTMLElement>('input, select, button, textarea');
-    primero?.focus();
-    return () => document.removeEventListener('keydown', alPulsar);
-  }, [alCerrar]);
+
+    // El fondo no es del teclado ni de los lectores de pantalla mientras el diálogo está abierto.
+    const inertes: HTMLElement[] = [];
+    for (let nodo = caja.current?.parentElement ?? null; nodo !== null && nodo.parentElement !== null && nodo.parentElement !== document.body; nodo = nodo.parentElement) {
+      for (const hermano of nodo.parentElement.children) {
+        if (hermano === nodo || !(hermano instanceof HTMLElement)) continue;
+        hermano.setAttribute('inert', '');
+        inertes.push(hermano);
+      }
+    }
+
+    enfocables()[0]?.focus();
+
+    return () => {
+      document.removeEventListener('keydown', alPulsar);
+      for (const inerte of inertes) inerte.removeAttribute('inert');
+      // El foco vuelve a donde estaba: si no, se queda en el fondo (y con lector de pantalla, en ninguna parte).
+      if (abridor !== null && abridor !== document.body && abridor.isConnected) abridor.focus();
+    };
+  }, []);
 
   return (
     <div

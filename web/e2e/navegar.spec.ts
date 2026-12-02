@@ -86,6 +86,24 @@ test.describe('navegar', () => {
     await expect(page.getByRole('link', { name: 'acta.txt' })).toBeVisible();
   });
 
+  test('abrir un archivo no deja ningún error en la consola ni pide nada que no exista', async ({ page }) => {
+    // La dirección `/archivos/<ruta>` no distingue una carpeta de un archivo. Antes se preguntaba primero por la
+    // carpeta, así que **cada** ficha de archivo dejaba un 404 en la consola (`…/archivos?carpeta=Universidad%2Ftasa.pdf`)
+    // y gastaba dos peticiones donde cabe una.
+    const quejas: string[] = [];
+    page.on('response', (respuesta) => {
+      if (respuesta.status() >= 400) quejas.push(`${respuesta.status()} ${respuesta.url()}`);
+    });
+    page.on('console', (mensaje) => {
+      if (mensaje.type() === 'error') quejas.push(`consola: ${mensaje.text()}`);
+    });
+
+    await page.goto('/archivos/Universidad/tasa.pdf');
+    await expect(page.getByRole('heading', { name: 'tasa.pdf', level: 1 })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Detalles del archivo' })).toBeVisible();
+    expect(quejas).toEqual([]);
+  });
+
   test('abrir un PDF enseña su vista previa, su ID y la cita del contrato', async ({ page }) => {
     await page.goto('/archivos/Universidad/tasa.pdf');
 
