@@ -40,6 +40,8 @@ export type Correo = {
 	texto: string;
 	leido: boolean;
 	destacado: boolean;
+	/** Los adjuntos (opcional): `texto` para los de texto, `base64` para el resto, como los da la acción `adjunto` de Correo. */
+	adjuntos?: { nombre: string; tipo: string; texto?: string; base64?: string }[];
 };
 
 export type Documento = {
@@ -67,6 +69,8 @@ export type PeticionRegistrada = {
 };
 
 export type Opciones = {
+	/** `preparar` da a las personas como cadenas (`ana@ejemplo.com`) y no como `{ name, address }`: las dos formas existen. */
+	personasComoCadenas?: boolean;
 	agentes?: Agente[];
 	datos?: Partial<Datos>;
 	/** Rutas que fallan: { "/api/v1/correo/correos": 500 }. */
@@ -366,7 +370,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		}
 		if (ruta.startsWith("/api/v1/correo")) {
 			if (metodo === "GET") return "leer";
-			if (/\/(preparar)$/.test(ruta)) return "leer";
+			if (/\/(preparar|adjunto)$/.test(ruta)) return "leer";
 			if (/\/(enviar|responder|reenviar)$/.test(ruta)) return "enviar";
 			return "gestionar";
 		}
@@ -669,13 +673,32 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				const reenviar = texto("modo") === "reenviar";
 				contestar(200, {
 					// Como el Correo de verdad: las personas son `{ name, address }`, no cadenas.
-					para: reenviar ? [] : [{ name: "Quien escribió", address: correo.de }],
-					cc: reenviar ? [] : [{ name: "", address: "copia@ejemplo.com" }],
+					para: reenviar ? [] : opciones.personasComoCadenas ? [correo.de] : [{ name: "Quien escribió", address: correo.de }],
+					cc: reenviar ? [] : opciones.personasComoCadenas ? ["copia@ejemplo.com"] : [{ name: "", address: "copia@ejemplo.com" }],
 					asunto: reenviar ? `RV: ${correo.asunto}` : `RE: ${correo.asunto}`,
-					citado: correo.texto,
+					// Como Correo: el original citado con «> » (y, al reenviar, sin cabecera) y la ficha de cada adjunto.
+					citado: `${reenviar ? "" : `El ${correo.fecha}, ${correo.de} escribió:`}\n${correo.texto.split("\n").map((linea) => `> ${linea}`).join("\n")}`,
+					deSugerido: correo.de,
+					adjuntos: (correo.adjuntos ?? []).map((adjunto, indice) => ({
+						indice,
+						nombre: adjunto.nombre,
+						tipo: adjunto.tipo,
+						tamano: Buffer.from(adjunto.base64 ?? adjunto.texto ?? "", adjunto.base64 ? "base64" : "utf8").length
+					})),
 					enRespuestaA: `<${correo.id}@ejemplo.com>`,
 					referencias: [`<${correo.id}@ejemplo.com>`]
 				});
+				return;
+			}
+			if (resto === "/adjunto" && metodo === "POST") {
+				const correo = datos.correo.find((candidato) => candidato.id === texto("id"));
+				const adjunto = correo?.adjuntos?.[Number(cuerpoObjeto.indice)];
+				if (!correo || !adjunto) {
+					responderError(respuesta, 404, "no_esta", "no hay ese adjunto");
+					return;
+				}
+				// Como Correo: un adjunto de texto llega como `texto`, cualquier otro como `base64`.
+				contestar(200, adjunto.texto !== undefined ? { nombre: adjunto.nombre, tipo: adjunto.tipo, texto: adjunto.texto } : { nombre: adjunto.nombre, tipo: adjunto.tipo, tamano: Buffer.from(adjunto.base64 ?? "", "base64").length, base64: adjunto.base64 });
 				return;
 			}
 			if ((resto === "/enviar" || resto === "/responder" || resto === "/reenviar") && metodo === "POST") {
@@ -704,7 +727,10 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 					fecha: DIA,
 					texto: texto("texto") ?? "",
 					leido: true,
-					destacado: false
+					destacado: false,
+					...(Array.isArray(cuerpoObjeto.adjuntos)
+						? { adjuntos: (cuerpoObjeto.adjuntos as { nombre: string; tipo: string; base64: string }[]).map((a) => ({ nombre: a.nombre, tipo: a.tipo, base64: a.base64 })) }
+						: {})
 				});
 				contestar(200, {
 					id: `envio-${contador}`,

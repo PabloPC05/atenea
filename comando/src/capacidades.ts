@@ -245,15 +245,29 @@ export function direcciones(valor: unknown): string[] {
 	return salida;
 }
 
+type Preparado = {
+	/** Lo que se mete tal cual en el cuerpo de `responder`/`reenviar`: a quién, asunto y referencias. */
+	campos: Record<string, unknown>;
+	/** El original citado (`> …`) que da `preparar`. */
+	citado: string;
+	/** Quién lo escribió, para la cabecera del reenvío. */
+	de: string;
+	/** Los adjuntos del original (su ficha: de dónde salen los bytes lo dice `adjunto`). */
+	adjuntos: { indice: number; nombre: string; tipo: string; tamano?: number }[];
+};
+
 /**
  * Lo que la app saca con `preparar` (POST, permiso `leer`): a quién, con qué asunto y con qué referencias se contesta o se
- * reenvía. Es lo que hace la web antes de llamar a `enviar`, y aquí igual. En `--simular` no se pregunta nada.
+ * reenvía, y el original citado con sus adjuntos. Es lo que hace la web antes de llamar a `enviar`, y aquí igual. En
+ * `--simular` no se pregunta nada.
  */
-async function preparado(correo: string, modo: "responder" | "reenviar", contexto: Contexto): Promise<Record<string, unknown>> {
-	if (!contexto.pedir) return {};
+async function preparado(correo: string, modo: "responder" | "reenviar", contexto: Contexto): Promise<Preparado> {
+	const vacio: Preparado = { campos: {}, citado: "", de: "", adjuntos: [] };
+	if (!contexto.pedir) return vacio;
 	const datos = comoObjeto(await contexto.pedir({ metodo: "POST", ruta: `${CORREO}/preparar`, cuerpo: () => ({ id: correo, modo }) }));
 	const salida: Record<string, unknown> = {};
-	// `preparar` da las personas como objetos (`{ name, address }`) y `responder`/`enviar` solo aceptan direcciones en cadena.
+	// `preparar` da las personas como objetos (`{ name, address }`) y `responder`/`enviar` aceptan direcciones en cadena (y el
+	// servidor, ya, las dos formas): se mandan siempre como cadenas, que valen con cualquier versión.
 	const para = direcciones(datos.para);
 	if (para.length) salida.para = para;
 	if (typeof datos.asunto === "string") salida.asunto = datos.asunto;
@@ -261,6 +275,51 @@ async function preparado(correo: string, modo: "responder" | "reenviar", context
 	if (cc.length) salida.cc = cc;
 	if (typeof datos.enRespuestaA === "string") salida.en_respuesta_a = datos.enRespuestaA;
 	if (Array.isArray(datos.referencias) && datos.referencias.length) salida.referencias = datos.referencias;
+	const adjuntos = (Array.isArray(datos.adjuntos) ? datos.adjuntos : []).flatMap((ficha) => {
+		const f = comoObjeto(ficha);
+		if (typeof f.indice !== "number") return [];
+		return [{ indice: f.indice, nombre: String(f.nombre ?? "adjunto"), tipo: String(f.tipo ?? "application/octet-stream"), ...(typeof f.tamano === "number" ? { tamano: f.tamano } : {}) }];
+	});
+	return {
+		campos: salida,
+		citado: typeof datos.citado === "string" ? datos.citado : "",
+		de: typeof datos.deSugerido === "string" ? datos.deSugerido : "",
+		adjuntos
+	};
+}
+
+/**
+ * Lo que pesan, como mucho, los adjuntos de un reenvío: van en base64 (un tercio más) dentro del cuerpo JSON, y Correo corta en
+ * 20 MiB (la puerta, en 25). Más que esto no cabe: se dice, no se manda a medias.
+ */
+export const MAXIMO_ADJUNTOS_REENVIO = 12 * 1024 * 1024;
+
+/** El texto de un reenvío: lo que se dice, y debajo el original (quién, asunto, adjuntos y el cuerpo citado), como lo hace una web. */
+export function textoDeReenvio(dicho: string | undefined, original: Preparado, asuntoOriginal: string): string {
+	const cabecera = ["---------- Mensaje reenviado ----------"];
+	if (original.de) cabecera.push(`De: ${original.de}`);
+	if (asuntoOriginal) cabecera.push(`Asunto: ${asuntoOriginal}`);
+	if (original.adjuntos.length) cabecera.push(`Adjuntos: ${original.adjuntos.map((a) => a.nombre).join(", ")}`);
+	return [dicho?.trim() ?? "", cabecera.join("\n") + "\n" + original.citado.replace(/^\n+/, "\n")].filter(Boolean).join("\n\n");
+}
+
+/** Los adjuntos del original con sus bytes (`{ nombre, tipo, base64 }`, lo que acepta `enviar`), sacados con la acción `adjunto`. */
+async function adjuntosParaReenviar(correo: string, original: Preparado, contexto: Contexto): Promise<{ nombre: string; tipo: string; base64: string }[]> {
+	if (!contexto.pedir || !original.adjuntos.length) return [];
+	const total = original.adjuntos.reduce((suma, adjunto) => suma + (adjunto.tamano ?? 0), 0);
+	if (total > MAXIMO_ADJUNTOS_REENVIO) {
+		throw new Fallo(
+			`los adjuntos del correo pesan ${Math.round(total / 1024 / 1024)} MiB y un reenvío admite hasta ${MAXIMO_ADJUNTOS_REENVIO / 1024 / 1024} MiB: no se envía a medias. Baja los adjuntos y mándalos aparte`,
+			CODIGOS.uso
+		);
+	}
+	const salida: { nombre: string; tipo: string; base64: string }[] = [];
+	for (const ficha of original.adjuntos) {
+		const datos = comoObjeto(await contexto.pedir({ metodo: "POST", ruta: `${CORREO}/adjunto`, cuerpo: () => ({ id: correo, indice: ficha.indice }) }));
+		const base64 = typeof datos.base64 === "string" ? datos.base64 : typeof datos.texto === "string" ? Buffer.from(datos.texto, "utf8").toString("base64") : undefined;
+		if (base64 === undefined) throw new Fallo(`no pude sacar el adjunto «${ficha.nombre}» para reenviarlo`, CODIGOS.fallo);
+		salida.push({ nombre: String(datos.nombre ?? ficha.nombre), tipo: String(datos.tipo ?? ficha.tipo), base64 });
+	}
 	return salida;
 }
 
@@ -612,7 +671,7 @@ registrar({
 	peticiones: async (entrada, contexto) => {
 		// `responder` es `enviar` con lo que saca `preparar` (a quién, con qué asunto y con qué referencias): igual que
 		// hace la web. En `--simular` no se pregunta y solo se enseña lo que ya se sabe.
-		const original = await preparado(entrada.pos, "responder", contexto);
+		const original = (await preparado(entrada.pos, "responder", contexto)).campos;
 		return [
 			{
 				metodo: "POST",
@@ -640,19 +699,25 @@ registrar({
 	posicional: { nombre: "correo", descripcion: "el c_… a reenviar", requerido: true },
 	parametros: [
 		{ nombre: "para", tipo: "lista", descripcion: "a quién", requerido: true },
-		{ nombre: "texto", tipo: "texto", descripcion: "unas palabras antes del correo" }
+		{ nombre: "texto", tipo: "texto", descripcion: "unas palabras antes del correo (el correo original va debajo, con sus adjuntos)" }
 	],
 	peticiones: async (entrada, contexto) => {
 		const original = await preparado(entrada.pos, "reenviar", contexto);
+		// El original va **dentro** del cuerpo (Correo arma el texto solo con `texto` y no mira `citado`), con sus adjuntos.
+		const adjuntos = await adjuntosParaReenviar(entrada.pos, original, contexto);
+		const asunto = typeof original.campos.asunto === "string" ? original.campos.asunto : "";
 		return [
 			{
 				metodo: "POST",
 				ruta: `${CORREO}/reenviar`,
 				cuerpo: (entrada: Entrada) => ({
 					id: entrada.pos,
-					...original,
+					...original.campos,
 					para: lista(entrada.op, "para"),
-					...(texto(entrada.op, "texto") ? { texto: texto(entrada.op, "texto") } : {})
+					texto: contexto.pedir
+						? textoDeReenvio(texto(entrada.op, "texto"), original, asunto.replace(/^rv:\s*/i, ""))
+						: [texto(entrada.op, "texto"), "<el correo original y sus adjuntos, que se leen antes de reenviar>"].filter(Boolean).join("\n\n"),
+					...(adjuntos.length ? { adjuntos } : {})
 				})
 			}
 		];

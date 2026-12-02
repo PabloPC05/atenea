@@ -998,6 +998,56 @@ if (!piezas) {
 				assert.equal((l.structuredContent?.correos as Array<{ asunto: string }>)[0]?.asunto, "Aviso urgente del casero");
 				await c.cerrar();
 			});
+
+			it("reenviar lleva el correo original dentro, con su cuerpo y su adjunto (bytes idénticos)", async () => {
+				const c = await conectarStdio(gestionar.clave);
+				const binario = Buffer.from(Array.from({ length: 300 }, (_, i) => (i * 7 + 3) % 256));
+				const frontera = "frontera-de-prueba-42";
+				const fuente = [
+					"MIME-Version: 1.0",
+					"From: Casero <casero@ejemplo.com>",
+					"To: ana@ejemplo.com",
+					"Subject: Contrato de la caldera",
+					"Date: " + new Date().toUTCString(),
+					"Message-ID: <contrato-0001@ejemplo.com>",
+					`Content-Type: multipart/mixed; boundary="${frontera}"`,
+					"",
+					`--${frontera}`,
+					'Content-Type: text/plain; charset="utf-8"',
+					"",
+					"Te paso el contrato firmado de la caldera.",
+					`--${frontera}`,
+					'Content-Type: application/octet-stream; name="contrato.bin"',
+					'Content-Disposition: attachment; filename="contrato.bin"',
+					"Content-Transfer-Encoding: base64",
+					"",
+					binario.toString("base64").replace(/(.{76})/g, "$1\r\n"),
+					`--${frontera}--`,
+					""
+				].join("\r\n");
+				inst.juguetes.imap.nuevo({ cuenta: "ana@ejemplo.com", carpeta: "INBOX", fuente });
+				let id: string | undefined;
+				for (let i = 0; i < 40 && !id; i++) {
+					const r = await llamar(c, "atenea_correo_listar", { limite: 10 });
+					id = (r.structuredContent?.correos as Array<{ id: string; asunto: string }> | undefined)?.find((x) => x.asunto === "Contrato de la caldera")?.id;
+					if (!id) await esperar(500);
+				}
+				assert.ok(id, "el correo con adjunto aparece");
+				const antes = inst.juguetes.smtp.recibidos.length;
+				const r = await llamar(c, "atenea_correo_reenviar", { correo: id, para: ["luis@ejemplo.com"], texto: "Mira esto.", confirmar: true });
+				assert.equal(r.isError, false, texto(r));
+				for (let i = 0; i < 40 && inst.juguetes.smtp.recibidos.length === antes; i++) await esperar(500);
+				const sale = String(inst.juguetes.smtp.recibidos[antes]?.fuente ?? "");
+				assert.ok(sale, "el correo salió por el SMTP de juguete");
+				const plano = sale.replace(/=\r?\n/g, "").replace(/\r?\n/g, "\n");
+				assert.match(plano, /Subject: RV: Contrato de la caldera/);
+				assert.match(plano, /Mira esto\./);
+				assert.match(plano, /Mensaje reenviado/);
+				assert.match(plano, /Te paso el contrato firmado de la caldera\./, "lleva el cuerpo del original");
+				assert.match(plano, /filename="?contrato\.bin/, "lleva el adjunto");
+				assert.ok(sale.replace(/\s+/g, "").includes(binario.toString("base64").replace(/\s+/g, "")), "con los bytes idénticos");
+				await c.cerrar();
+			});
 		});
 	});
 }
