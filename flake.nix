@@ -80,6 +80,8 @@
                   }
                 ];
                 plazoMs = 1500;
+                # Una app sin web propia: el campo `web` por app (lo lee la página de la puerta).
+                web = false;
               };
             };
             avisos = {
@@ -128,6 +130,9 @@
             # Las claves que no se dicen salen como null, y el binario tiene que leerlas como «no está»:
             # por eso está la prueba de config.ts con esta misma forma.
             grep -q '"plazoMs": null' ${configuracionDe conApps}
+            # El campo `web` por app: se escribe si se dice y, si no, no sale (la puerta decide).
+            grep -q '"web": false' ${configuracionDe conApps}
+            [ "$(grep -c '"web"' ${configuracionDe conApps})" = 1 ]
             # Las rutas públicas, en las dos formas: la de siempre y la que lleva sus métodos; y la que no los
             # dice sale con GET y HEAD.
             grep -q '"/api/v1/archivos/compartido/\*"' ${configuracionDe conApps}

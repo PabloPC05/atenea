@@ -4,3 +4,6 @@
 **/dist
 **/*.tsbuildinfo
 docs
+instalacion/.env
+instalacion/secretos/clave-*
+instalacion/secretos/apns-clave.p8

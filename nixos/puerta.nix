@@ -28,7 +28,9 @@ let
     url = app.url;
     claveArchivo = claveDe nombre app;
     inherit (app) plazoMs tamanoMaximo rutasPublicas;
-  };
+  }
+  # `web` solo si se dice: sin él, la puerta decide (sí, salvo la memoria, que es una capa sin web).
+  // lib.optionalAttrs (app.web != null) { inherit (app) web; };
 
   # La clave `.p8` de APNs, por el mismo camino que las de las apps.
   claveApns =
@@ -239,6 +241,16 @@ in
               type = lib.types.nullOr lib.types.str;
               default = null;
               description = "Alternativa a `credencial`: la ruta de la clave tal cual, sin pasar por systemd.";
+            };
+
+            web = lib.mkOption {
+              type = lib.types.nullOr lib.types.bool;
+              default = null;
+              example = false;
+              description = ''
+                Si la app tiene web en `/<nombre>/` (la página de la puerta enlaza a ella tras entrar). Sin decirlo,
+                la puerta entiende que sí, salvo la `memoria`, que es una capa sin web (contrato §1).
+              '';
             };
 
             plazoMs = lib.mkOption {
