@@ -198,8 +198,12 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       const { ruta, formas } = formasDeRuta(url.pathname, url.search);
 
       // La salud no pide firma y no dice nada de nadie: es para el sistema que vigila el servicio. Ni el índice, ni la
-      // papelera, ni el último escaneo: eso es de la instalación y cambia solo (§3).
+      // papelera, ni el último escaneo: eso es de la instalación y cambia solo (§3). Y se mira con `GET` o `HEAD`, como
+      // `/ver/<id>`: otro método no es una lectura de la salud, es un 405.
       if (ruta === "/salud" || ruta === "/salud/") {
+        if (metodo !== "GET" && metodo !== "HEAD") {
+          throw new Fallo(405, "metodo_no_vale", `La salud se mira con GET: ${metodo} no vale.`);
+        }
         responderJson(res, 200, { estado: "bien", app: "archivos", version });
         return;
       }

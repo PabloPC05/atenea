@@ -56,6 +56,27 @@ test("/salud no pide firma y no dice nada de nadie", async () => {
   });
 });
 
+test("/salud solo se mira con GET o HEAD: otro método es un 405", async () => {
+  // `docs/API.md` dice «Solo `GET /salud`» y, sin embargo, un `POST` contestaba 200 con el mismo JSON. Se mira el método
+  // como en `/ver/<id>`: lo que no sea una lectura es un 405 del contrato, y sin decir nada del índice.
+  await conServidor(async ({ base }) => {
+    for (const metodo of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const respuesta = await fetch(`${base}/salud`, { method: metodo });
+      assert.equal(respuesta.status, 405, `${metodo} /salud no es una lectura de la salud`);
+      const cuerpo = await respuesta.json();
+      assert.equal(cuerpo.error.codigo, "metodo_no_vale");
+    }
+
+    // Y las lecturas siguen como estaban: `GET` con su JSON y `HEAD` con su código y sin cuerpo.
+    const leida = await fetch(`${base}/salud`);
+    assert.equal(leida.status, 200);
+    assert.deepEqual(Object.keys((await leida.json()) ?? {}).sort(), ["app", "estado", "version"]);
+    const cabeza = await fetch(`${base}/salud`, { method: "HEAD" });
+    assert.equal(cabeza.status, 200);
+    assert.equal(await cabeza.text(), "");
+  });
+});
+
 test("la web también va firmada: sin firma, 401, y con la de lo anónimo, se sirve (§3)", async () => {
   // El §3 dice que los servidores de las apps **solo aceptan peticiones firmadas por la puerta**, y que la única
   // excepción es `/salud`. Las rutas de la web no estaban en esa lista: se servían sin firma y era

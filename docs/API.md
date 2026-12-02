@@ -147,9 +147,10 @@ X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
 
 ### Lo que está exento de firma
 
-**Solo `GET /salud`**: para el sistema que vigila el servicio. No dice nada de nadie (ni una ruta, ni un nombre, ni
-cuántos archivos hay) y contesta `{ "estado", "app", "version" }` y nada más. El índice, su papelera y el último escaneo
-se miran firmados y con el permiso `leer`, por `GET /`.
+**Solo `GET /salud`** (y su `HEAD`): para el sistema que vigila el servicio. No dice nada de nadie (ni una ruta, ni un
+nombre, ni cuántos archivos hay) y contesta `{ "estado", "app", "version" }` y nada más. Con otro método es un **405**
+`metodo_no_vale`, como en `/ver/<id>`: la salud se lee, no se toca. El índice, su papelera y el último escaneo se miran
+firmados y con el permiso `leer`, por `GET /`.
 
 Lo demás **va firmado, también la web y lo público** (§3: los servidores de las apps solo aceptan peticiones firmadas por
 la puerta).
@@ -210,7 +211,7 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 | `GET` | `/papelera?limite=&despues=` | Lo que hay en la papelera y cuándo se purga. |
 | `GET` | `/compartir?limite=&despues=&todos=1` | Los enlaces creados (sin el token). |
 | `GET` | `/eventos` | Los eventos en flujo (SSE, §8). |
-| `GET` | `/salud` | Si está vivo: `{ estado, app, version }`. Sin firma, y sin decir nada más (ni el índice, ni la papelera). |
+| `GET` | `/salud` | Si está vivo: `{ estado, app, version }`. Sin firma, y sin decir nada más (ni el índice, ni la papelera). Solo `GET` y `HEAD`: con otro método, 405. |
 
 **`/archivos`** devuelve:
 
@@ -617,7 +618,7 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
 | `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle (también la de lo anónimo, con los permisos vacíos), el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
 | `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
-| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice, `/ver` solo con GET y HEAD, y una búsqueda que no para el servidor. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice y solo con GET o HEAD, `/ver` solo con GET y HEAD, y una búsqueda que no para el servidor. |
 | `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
