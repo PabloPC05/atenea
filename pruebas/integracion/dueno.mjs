@@ -40,6 +40,21 @@ function leerArgumentos(argumentos) {
   return opciones;
 }
 
+/** `goto` con reintentos: Chromium a veces da `ERR_NETWORK_CHANGED` si la máquina cambia de red mientras navega. */
+async function irA(pagina, url) {
+  let ultimo = null;
+  for (let intento = 0; intento < 4; intento += 1) {
+    try {
+      return await pagina.goto(url, { waitUntil: 'domcontentloaded' });
+    } catch (error) {
+      ultimo = error;
+      if (!/ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED/.test(String(error.message))) throw error;
+      await new Promise((resolver) => setTimeout(resolver, 700));
+    }
+  }
+  throw ultimo;
+}
+
 const resultados = [];
 function apuntar(nombre, estado, detalle = '') {
   resultados.push({ nombre, estado, detalle });
@@ -90,7 +105,7 @@ async function main() {
 
   try {
     // 1. La web del dueño: el primer arranque.
-    const respuestaInicio = await pagina.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
+    const respuestaInicio = await irA(pagina, `${base}/`);
     apuntar('la web del dueño contesta por el proxy con HTTPS', respuestaInicio?.status() === 200 ? 'bien' : 'mal', `HTTP ${respuestaInicio?.status()}`);
 
     await pagina.waitForSelector('#primer-arranque:not([hidden])', { timeout: 15_000 }).catch(() => {});
@@ -168,6 +183,14 @@ async function main() {
       `«${codigoLector}»`,
     );
 
+    // Más códigos, para los cinco agentes del punto 10 (cada uno, con sus permisos). Caducan a los 5 minutos: el guion
+    // los canjea en cuanto los recibe.
+    const extras = [];
+    const perfilesExtra = [['gestionar'], ['gestionar'], ['enviar'], ['leer'], ['leer']];
+    for (let i = 0; i < Number(OPCIONES.extras ?? 0) && i < perfilesExtra.length; i += 1) {
+      extras.push({ codigo: sinGuiones(await crearCodigo('agente', perfilesExtra[i])), permisos: perfilesExtra[i] });
+    }
+
     // 4. Las webs de las apps, por la puerta y con la sesión del dueño.
     for (const app of ['correo', 'archivos']) {
       const respuesta = await pagina.goto(`${base}/${app}/`, { waitUntil: 'domcontentloaded' });
@@ -200,7 +223,7 @@ async function main() {
     if (fallos.length > 0) apuntar('la consola del navegador sin errores', 'mal', fallos.slice(0, 4).join(' | '));
     else apuntar('la consola del navegador sin errores', 'bien');
 
-    return { resultados, codigoAgente: sinGuiones(codigoAgente), codigoLector: sinGuiones(codigoLector) };
+    return { resultados, codigoAgente: sinGuiones(codigoAgente), codigoLector: sinGuiones(codigoLector), codigosExtra: extras };
   } finally {
     await contexto.close().catch(() => {});
     await navegador.close().catch(() => {});

@@ -10,16 +10,24 @@ contra servicios reales.
 
 ## Qué levanta
 
-| Pieza | Cómo arranca | Puerto |
+| Pieza | Cómo arranca | Puerto del contrato |
 |---|---|---|
 | la puerta (`atenea`) | `node puerta/dist/main.js` con `ATENEA_CONFIG` | 8790 |
 | Correo (`atenea-correo`) | `node servidor/servidor.mjs` con sus `ATENEA_CORREO_*` | 8791 |
 | Archivos (`atenea-archivos`) | `node servidor/src/principal.mjs` con sus `ATENEA_ARCHIVOS_*` | 8792 |
 | la memoria (`atenea-memoria`) | `node bin/cli-memoria.mjs serve --config …` con `[atenea]` | 8781 (y el MCP en 8782) |
 
+Por defecto la prueba usa **puertos libres que le da el sistema** (en la máquina pueden trabajar otros a la vez y los
+879x fijos se pisarían); con `--puertos=contrato` usa los de la tabla.
+
 Cada una con su configuración de verdad: las claves compartidas **en archivos** `0600`, la `.p8` de APNs en un
 archivo, la puerta con su `origen` y sus tres apps, y la memoria con su escucha de Atenea encendida y una carpeta de
 notas de juguete. No se arranca ninguna con los juguetes de sus pruebas.
+
+La configuración es la de una instalación: la puerta declara las rutas públicas como en `puerta.ejemplo.json` (los
+enlaces compartidos de Archivos, con `PUT` para los de subida, y la vuelta del consentimiento de Correo), y la cuenta
+de Correo de juguete lleva `exigirTls: false` porque su SMTP de juguete va en claro (es el interruptor que Correo tiene
+para pruebas; por defecto un envío exige TLS).
 
 Como las passkeys no se pueden registrar sobre una dirección IP (`docs/DOMINIO.md`), el navegador entra por
 `https://atenea.ejemplo.com:<puerto>` a través de un proxy de juguete que termina TLS y pasa a la puerta en HTTP
@@ -45,7 +53,7 @@ Lo que hace falta en la máquina:
 
 - **Node 22.18 o posterior** (el comando usa el de la máquina; el resto de piezas, Node 22.5+).
 - **`git`** y **`npm`** si se va a clonar y construir.
-- **Playwright** con su Chromium (`~/.cache/ms-playwright`) para el punto 2. Se carga, por este orden, del que diga
+- **Playwright** con su Chromium (`~/.cache/ms-playwright`) para los puntos 2 y 9. Se carga, por este orden, del que diga
   `--playwright=<carpeta>`, del que ya trae la web de Archivos (`<archivos>/web/node_modules/playwright`) o de
   `playwright` del `PATH`. Si este Chromium no encuentra sus bibliotecas, se le pasan solo a él con
   `--bibliotecas=<rutas separadas por :>` o con `ATENEA_PRUEBAS_LD_LIBRARY_PATH`, igual que en el `web/README.md` de
@@ -78,8 +86,35 @@ es lo que se quiere cuando algo falla: los registros son lo que dice por qué.
    `leer` no escribe (403) ni colando las cabeceras `X-Atenea-*`, y la puerta corta con 400 las rutas raras (`%2f`,
    `%5c`, `%00`, `//`, `..`) sin mirar a qué app van.
 
+7. **Los enlaces compartidos de Archivos** (`ampliacion.mjs`): crear uno por la puerta (con el `url` del origen de la
+   instalación y un token de 32 bytes), abrirlo **sin sesión** (también por el proxy con HTTPS, con su página y su hoja),
+   que el de un solo uso no valga dos veces **ni con 2 o 12 peticiones a la vez** (y que uno de 3 usos dé justo 3),
+   que `HEAD` y la página no gasten el uso, caducado (un minuto de verdad), revocado, los topes al crear, de subida por
+   `PUT` (sin pisar nada, nombres con `..` o `/`, 26 MiB a un enlace de subida), el método tiene que ser el del enlace,
+   renombrar y papelera, y que **desde un enlace no se llegue a nada más**: ni la API de Archivos, ni Correo, ni la
+   memoria, ni la web, ni otro documento, ni con `X-Atenea-*` falsas.
+8. **Enviar correo**, contra el SMTP de juguete: la misma `Idempotency-Key` por `/enviar` y por `/acciones/enviar` (y
+   cinco a la vez) deja **un** correo; deshacer a tiempo (por la ruta y por la acción) deja ninguno, y deshacer lo que
+   ya salió da 409; **responder** y **reenviar** con el comando (cabeceras `In-Reply-To`/`References`, `RE:`/`RV:`);
+   `--clave-idempotencia` por el comando; un lector no envía; y un **envío dudoso** (el SMTP recibe el mensaje y se
+   corta antes de confirmarlo) **no sale solo**, se puede reenviar (con el mismo `Message-ID`) o descartar, y solo con
+   `enviar`.
+9. **Recuperar la passkey** con `atenea-puerta orden enlace-recuperacion` (la orden de verdad, con la configuración de
+   la puerta): enlace con el origen de la instalación, el testigo no sale en el registro, abrirlo registra una passkey
+   nueva en Chromium con un autenticador virtual (`recuperacion.mjs`) y se vuelve a entrar con ella, **el mismo enlace
+   no vale dos veces** (ni por la web ni por la API), uno nuevo quema el anterior, no hay ruta que dé un enlace, y las
+   claves de los agentes siguen valiendo.
+10. **Varios a la vez y los límites de la puerta**: cinco agentes (dos con `gestionar`, uno con `enviar`, dos con
+    `leer`) pidiendo cosas distintas en paralelo a las tres apps, sin mezclar respuestas (cada uno ve su `quien`, sus
+    enlaces y sus archivos) y con cada permiso respetado; después, el tope de cuerpo (26 MiB → 413), los cinco flujos de
+    eventos por sujeto (el sexto, 429), los 20 intentos por origen al emparejar y al entrar (el 21, 429) y una ráfaga de
+    150 peticiones a la vez (200 o el 503 `demasiadas_peticiones`, nunca otra cosa).
+
+El punto 6 se ejecuta **el último** (aunque se numerara antes): acaba parando Archivos para ver que la puerta sigue con
+las demás, y los puntos 7 a 10 la necesitan en pie.
+
 Cada comprobación sale por pantalla con `bien`, `MAL` o `no se pudo`, y al final hay un resumen con los fallos por
-punto y los commits probados.
+punto y los commits probados. Lo que falla es **un hallazgo de la pieza**, no de la prueba: esta no arregla nada.
 
 ## Opciones
 
@@ -87,7 +122,8 @@ punto y los commits probados.
 |---|---|
 | `--puerta`, `--comando`, `--correo`, `--archivos`, `--memoria` | `url#rama`, `url#commit` o una ruta local. Por defecto, los PR de la fase 1. |
 | `--trabajo=<ruta>` | El árbol de trabajo (por defecto, uno nuevo en el temporal). |
-| `--puntos=1,2,3` | Solo esos puntos (los que no se piden no se prueban). |
+| `--puntos=1,2,3` | Solo esos puntos, del 1 al 10 (los que no se piden no se prueban). |
+| `--puertos=contrato` | Los puertos del contrato (879x) en vez de unos libres. |
 | `--conservar=1` | No borra el árbol de trabajo al acabar. |
 | `--sin-construir=1` | No construye nada: da por hecho que las piezas ya están construidas. |
 | `--playwright=<carpeta>`, `--bibliotecas=<rutas>` | Dónde está Playwright y las bibliotecas de su Chromium. |
@@ -95,8 +131,8 @@ punto y los commits probados.
 | `--json=<ruta>` | Deja el resumen y los resultados en un JSON. |
 | `--ayuda` | Esto. |
 
-Los puntos 3, 4, 5 y 6 necesitan el agente del punto 3, que sale del código de emparejamiento del punto 2, así que
-`--puntos=4` sin el 2 no tiene con qué.
+Los puntos 3 a 10 necesitan el agente del punto 3, que sale del código de emparejamiento del punto 2, así que
+`--puntos=4` sin el 2 no tiene con qué (el 10, además, canjea cinco códigos más que da el punto 2).
 
 ## Lo que esta prueba no hace
 
