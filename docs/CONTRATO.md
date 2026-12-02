@@ -1,4 +1,4 @@
-# El contrato común de Atenea (v0.5)
+# El contrato común de Atenea (v0.6)
 
 Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
 versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
@@ -35,7 +35,7 @@ utilidades del contrato para Node que publica este repo.
                      │  la puerta      │  atenea (este repo): una sola dirección, TLS por el proxy de delante
                      │  /auth /disp... │  comprueba quién llama y reparte
                      └──┬──────┬──────┬┘
-          /api/v1/correo│      │/api/v1/archivos     /api/v1/memoria (solo agentes)
+          /api/v1/correo│      │/api/v1/archivos     /api/v1/memoria (sin web)
                 ┌───────▼┐  ┌──▼────────┐  ┌──────────────┐
                 │ correo │  │ archivos  │  │   memoria    │   cada uno en 127.0.0.1:<su puerto>,
                 └────────┘  └───────────┘  └──────────────┘   solo acepta peticiones firmadas por la puerta
@@ -82,6 +82,9 @@ Recuperación: una orden de la instalación que da un enlace de un solo uso (nun
 ### 4.3 Los agentes
 Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permisos, que usan el comando `atenea` y el servidor MCP.
 
+Cualquiera que llame (sesión, dispositivo o agente) puede preguntar quién es y qué puede hacer con
+`GET /api/v1/dispositivos/quien` → `{ "sujeto", "tipo", "nombre", "permisos" }`.
+
 ### 4.4 Permisos y la firma hacia las apps
 - Permisos: **`leer`**, **`enviar`** (correo: enviar, responder, reenviar; archivos: compartir) y **`gestionar`** (todo lo que cambia:
   marcar, mover, borrar, subir, carpetas, reglas…). `gestionar` incluye los otros dos; `enviar` incluye `leer`.
@@ -102,7 +105,8 @@ Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permis
 - Fechas en ISO 8601 con zona (`2026-12-01T14:05:00Z`).
 - **Idempotencia**: toda escritura acepta `Idempotency-Key`; repetir la misma clave en 24 h devuelve la misma respuesta sin repetir el
   efecto (imprescindible para enviar correo).
-- Límites de tamaño por app, documentados (413 si se pasan).
+- Límites de tamaño por app, documentados (413 si se pasan). Por encima de todos está el tope de cuerpo de la puerta (25 MiB por
+  defecto): lo grande se sube **por trozos** de 8 MiB, que caben siempre.
 
 ## 6. IDs y citas
 | Qué | ID | Cita (para la memoria) |
@@ -111,14 +115,17 @@ Igual que un dispositivo, de tipo `agente`: una clave por agente, con sus permis
 | Correo | `c_` + 12 caracteres base32 en minúscula, derivados del `Message-ID` normalizado (si no tiene, de cuenta + fecha + remitente + asunto), fijo aunque se mueva de carpeta | `[correo: c_3hq8z0v2k1ma · 2026-11-26 · «Asunto»]` |
 | Nota | su ruta en la memoria | `[[nombre-de-la-nota]]` |
 
-Cada app sabe resolver sus IDs (`GET /api/v1/<app>/resolver/<id>`) y decir qué notas los citan (`…/usos/<id>`, a partir de la memoria).
+Cada app sabe resolver sus IDs (`GET /api/v1/<app>/resolver/<id>`). **Qué notas citan algo lo dice la memoria**:
+`GET /api/v1/memoria/usos/<id>` para cualquier `f_…` o `c_…` (las apps no ven las notas: cada pieza puede ir en su máquina o su
+contenedor). Quien quiera los usos de un documento o de un correo se los pide a la memoria.
 El `id` de una nota (en `buscar`, `resolver` y `usos`) es su ruta en la memoria (`proyectos/atenea.md`), sin prefijo: quien
-compruebe IDs acepta `f_…`, `c_…` y rutas de notas.
+compruebe IDs acepta `f_…`, `c_…` y rutas de notas. En una URL, la ruta de una nota va con sus `/` tal cual
+(`/api/v1/memoria/notas/proyectos/atenea.md`), **nunca como `%2f`**, que la puerta rechaza (§3).
 
 ## 7. Búsqueda
 Cada app tiene `GET /api/v1/buscar?q=&limite=` (en su propio prefijo) que devuelve
-`{ "total": n, "resultados": [ { "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ] }`, donde `ruta_web` es la ruta en la
-web de la app (`/<app>/…`) o `null` si la app no tiene web (la memoria). La puerta junta las de todas en
+`{ "total": n, "resultados": [ { "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ] }`. Todos son cadenas (`resumen` es `""`
+si no hay extracto) salvo `ruta_web`, que es la ruta en la web de la app (`/<app>/…`) o `null` si la app no tiene web (la memoria). La puerta junta las de todas en
 `/api/v1/buscar`, por partes, con un plazo por app (una app lenta no frena a las demás), y añade `"app"` a cada resultado y
 `"caidas": ["<app>", …]` con las que no contestaron a tiempo.
 
@@ -127,7 +134,8 @@ web de la app (`/<app>/…`) o `null` si la app no tiene web (la memoria). La pu
   nada al reconectar. La puerta los junta en `/api/v1/eventos` con el id `<app>:<id>`; quien escucha la puerta le devuelve en
   `Last-Event-ID` **el id tal cual lo recibió**, y la puerta reparte a cada app el suyo.
 - **Avisos al iPhone**: la puerta guarda los tokens de APNs de cada dispositivo y la clave `.p8` de la instalación, y manda el aviso
-  cuando una app emite un evento que lo pide (correo nuevo). Ninguna app habla con Apple directamente.
+  cuando una app emite un evento que lo pide (correo nuevo). Ninguna app habla con Apple directamente. Un evento pide aviso si sus
+  `datos` traen `"aviso": { "titulo": "…", "cuerpo": "…" }` (`titulo` obligatorio, `cuerpo` opcional); sin eso, no hay aviso.
 
 ## 9. Configuración, secretos e instalación
 - Configuración por variables `ATENEA_*` y un archivo por app; **los secretos, en archivos** (credenciales de systemd o secretos de
@@ -154,6 +162,10 @@ web de la app (`/<app>/…`) o `null` si la app no tiene web (la memoria). La pu
 - Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
 
 ## Cambios
+- **v0.6** (2026-12-02): `GET /api/v1/dispositivos/quien` para saber quién llama y con qué permisos (§4.3); los usos de un `f_…` o
+  un `c_…` los da la memoria, y la memoria la puede leer cualquiera con `leer`, no solo los agentes (§3, §6); las rutas de notas van
+  con `/`, nunca `%2f` (§6); los campos de la búsqueda, cadenas salvo `ruta_web` (§7); el aviso de un evento,
+  `datos.aviso = { titulo, cuerpo }` (§8); y las subidas grandes, por trozos de 8 MiB bajo el tope de la puerta (§5).
 - **v0.5** (2026-12-01): el `id` de una nota es su ruta (§6) y `ruta_web` es `null` en una app sin web, como la memoria (§7). La
   batería de conformidad tiene que aceptar los dos.
 - **v0.4** (2026-12-01): el código de emparejamiento, en base32 de Crockford y sin sesgo, y el QR con el mismo código (§4.2); el
