@@ -90,10 +90,13 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
   herramienta del MCP, no solo el esquema JSON.
 - **Una respuesta de más de 32 MiB se corta** con un mensaje y el código 1: una puerta comprometida o un error de una app no
   se comen la memoria del agente.
-- **Una subida de más de 32 MiB no se manda** (código 2): el archivo va entero en el cuerpo de un `POST /subir`, en crudo. Si
-  la app tiene un tope menor, lo dirá con un 413 (los archivos cortan el trozo en 16 MB para caber en los 25 MB de la
-  puerta). El tamaño se mira **antes de leer**: un archivo que ya se sabe que no cabe no se trae a memoria, y por la
-  entrada estándar se lee por trozos y se corta en cuanto pasa del tope (sin esperar a que se cierre).
+- **Lo grande se sube por trozos** (contrato §5): hasta 8 MiB, un `POST /subir` en crudo; por encima, `POST /subidas`, un
+  `PUT /subidas/<id>/trozos?desde=N` por cada 8 MiB y `POST /subidas/<id>/cerrar`, porque la puerta corta el cuerpo en
+  25 MiB. Si un trozo falla, se deja la subida (`DELETE /subidas/<id>`). Con `--clave-idempotencia` cada paso lleva una
+  clave derivada de ella, y repetir la orden no sube el archivo dos veces.
+- **Una subida de más de 32 MiB no se manda** (código 2): el archivo se trae entero a memoria antes de subirlo. El tamaño se
+  mira **antes de leer**: un archivo que ya se sabe que no cabe no se trae a memoria, y por la entrada estándar se lee por
+  trozos y se corta en cuanto pasa del tope (sin esperar a que se cierre).
 - Lo que se sube por la **entrada estándar** (`archivos subir -`) viaja byte a byte, sin pasar por texto: un PNG, un zip o un
   PDF llegan igual que por archivo.
 
@@ -161,7 +164,7 @@ comando no inventa ninguna:
 | Archivos: listar | `GET /api/v1/archivos/archivos?carpeta=&limite=&despues=` | `{ "carpeta", "total", "truncado", "elementos", "siguiente" }`, con carpetas (`tipo: "carpeta"`) y archivos (`tipo: "archivo"`). |
 | Archivos: leer | `GET /api/v1/archivos/leer?id=` | `{ "id", "ruta", "texto", "total", "desde", "siguiente" }`; 422 si no hay texto que sacar. |
 | Archivos: id / ruta | `GET /api/v1/archivos/id?ruta=`, `GET /api/v1/archivos/ruta?id=` | el documento del §6. |
-| Archivos: subir | `POST /api/v1/archivos/subir?carpeta=&nombre=` con los **bytes crudos** en el cuerpo | `{ "id", "ruta", "tamano" }`. Nada de JSON con base64. 413 si la app tiene un tope menor. |
+| Archivos: subir | Hasta 8 MiB, `POST /api/v1/archivos/subir?carpeta=&nombre=` con los **bytes crudos**; más, por trozos de 8 MiB: `POST /subidas`, `PUT /subidas/<id>/trozos?desde=N`, `POST /subidas/<id>/cerrar` | `{ "id", "ruta", "tamano" }`. Nada de JSON con base64. 413 si la app tiene un tope menor. |
 | Archivos: mover / borrar | `POST /api/v1/archivos/mover` `{ "id", "carpeta"?, "nombre"? }`, `POST /api/v1/archivos/papelera` `{ "id" }` | `{ "de", "a", "ruta", "id" }` y `{ "ruta", "id", "caduca" }`. |
 | Archivos: compartir | `POST /api/v1/archivos/compartir` `{ "id", "caduca"?, "usos"? }` | `{ "id", "tipo", "documento", "ruta", "caduca", "usos", "usos_hechos", "vivo", "url" }`; `caduca` son **segundos** (7 días por defecto, máximo 30). |
 | Archivos: carpetas | `GET /api/v1/archivos/archivos?carpeta=`, `POST /api/v1/archivos/carpetas` `{ "carpeta", "nombre" }` | las carpetas se sacan de los `tipo: "carpeta"` del listado; crear devuelve `{ "ruta" }`. |

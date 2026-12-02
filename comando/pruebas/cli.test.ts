@@ -4,6 +4,7 @@
 // Nada de servicios reales ni de la configuración de nadie: cada prueba tiene su carpeta temporal.
 
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { carpetaTemporal, correr, correrConEntradaAbierta, guardarClave, type Corrida } from "./auxiliar.ts";
 import { levantarPuerta, type PuertaDeJuguete } from "./puerta-juguete.ts";
@@ -596,6 +597,109 @@ describe("seguridad: el tope de la subida, sin leer lo que no cabe", () => {
 		assert.equal(corrida.codigo, 2);
 		assert.match(corrida.error, /legible\.bin pasa de 32 MiB/);
 		assert.deepEqual(escrituras(), []);
+	});
+});
+
+describe("subir lo grande por trozos de 8 MiB (contrato §5)", () => {
+	const MIB = 1024 * 1024;
+	const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+	const sube = async (bytes: Buffer, nombre = "grande.bin") => {
+		const { writeFile } = await import("node:fs/promises");
+		const ruta = `${temporal.raiz}/${nombre}`;
+		await writeFile(ruta, bytes);
+		return { ruta, ...(await atenea(["archivos", "subir", ruta, "--a", "Notas", "--json"])) };
+	};
+
+	it("la puerta corta de verdad en 25 MiB: 26 MiB en un solo cuerpo dan 413 cuerpo_demasiado_grande", async () => {
+		// Lo que hacía el comando antes: un POST /subir con todo el archivo. Aquí se hace a mano para dejar fijo el tope.
+		const respuesta = await fetch(`${puerta.url}/api/v1/archivos/subir?carpeta=Notas&nombre=entero.bin`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${CLAVE_GESTIONAR}`, "Content-Type": "application/octet-stream" },
+			body: randomBytes(26 * MIB)
+		});
+		assert.equal(respuesta.status, 413);
+		assert.equal(((await respuesta.json()) as { error: { codigo: string } }).error.codigo, "cuerpo_demasiado_grande");
+		assert.equal(puerta.subidos.size, 0, "no se puede haber quedado con nada");
+	});
+
+	it("26 MiB suben por trozos de 8 MiB y llegan íntegros", async () => {
+		const bytes = randomBytes(26 * MIB);
+		const corrida = await sube(bytes);
+		assert.equal(corrida.codigo, 0, `salió ${corrida.codigo}: ${corrida.error}`);
+
+		const pasos = escrituras().map((peticion) => `${peticion.metodo} ${peticion.ruta.replace(/\/s_[^/]+/, "/s_…")}`);
+		assert.deepEqual(pasos, [
+			"POST /api/v1/archivos/subidas",
+			...Array(4).fill("PUT /api/v1/archivos/subidas/s_…/trozos"),
+			"POST /api/v1/archivos/subidas/s_…/cerrar"
+		]);
+		assert.ok(!puerta.peticiones.some((peticion) => peticion.ruta === "/api/v1/archivos/subir"), "no puede haber hecho un POST /subir entero");
+		const preparar = escrituras()[0]?.cuerpo as Record<string, unknown>;
+		assert.deepEqual(preparar, { carpeta: "Notas", nombre: "grande.bin", bytes: 26 * MIB });
+		const trozos = escrituras().filter((peticion) => peticion.metodo === "PUT");
+		assert.deepEqual(trozos.map((peticion) => peticion.consulta.desde), ["0", String(8 * MIB), String(16 * MIB), String(24 * MIB)]);
+		assert.deepEqual(trozos.map((peticion) => peticion.cuerpoCrudo?.byteLength), [8 * MIB, 8 * MIB, 8 * MIB, 2 * MIB]);
+
+		const respuesta = JSON.parse(corrida.salida) as { datos?: { id?: string }; id?: string };
+		const id = respuesta.datos?.id ?? respuesta.id ?? [...puerta.subidos.keys()][0];
+		assert.match(String(id), /^f_/);
+		assert.equal(sha(puerta.subidos.get(String(id)) ?? Buffer.alloc(0)), sha(bytes), "lo que llegó tiene que ser idéntico");
+		assert.ok(puerta.datos.archivos.some((documento) => documento.nombre === "grande.bin" && documento.tamano === 26 * MIB));
+	});
+
+	it("hasta 8 MiB sigue siendo un POST /subir y por encima de 8 MiB va por trozos", async () => {
+		const justo = await sube(randomBytes(8 * MIB), "justo.bin");
+		assert.equal(justo.codigo, 0, justo.error);
+		assert.deepEqual(escrituras().map((peticion) => peticion.ruta), ["/api/v1/archivos/subir"]);
+
+		puerta.peticiones.length = 0;
+		const pasado = await sube(randomBytes(8 * MIB + 1), "pasado.bin");
+		assert.equal(pasado.codigo, 0, pasado.error);
+		assert.deepEqual(escrituras().map((peticion) => peticion.metodo), ["POST", "PUT", "PUT", "POST"]);
+	});
+
+	it("por la entrada estándar también: 20 MiB por trozos e idénticos", async () => {
+		const bytes = randomBytes(20 * MIB);
+		const corrida = await atenea(["archivos", "subir", "-", "--a", "Notas", "--nombre", "tuberia.bin"], { entrada: bytes });
+		assert.equal(corrida.codigo, 0, corrida.error);
+		assert.equal(escrituras().filter((peticion) => peticion.metodo === "PUT").length, 3);
+		assert.equal(sha([...puerta.subidos.values()][0] ?? Buffer.alloc(0)), sha(bytes));
+	});
+
+	it("--simular enseña los pasos por trozos sin leer ni mandar nada", async () => {
+		const { truncate, writeFile } = await import("node:fs/promises");
+		const ruta = `${temporal.raiz}/simulado.bin`;
+		await writeFile(ruta, "");
+		await truncate(ruta, 20 * MIB);
+		const simulado = await atenea(["archivos", "subir", ruta, "--a", "Notas", "--simular", "--json"]);
+		assert.equal(simulado.codigo, 0, simulado.error);
+		const { peticiones } = JSON.parse(simulado.salida) as { peticiones: { metodo: string; url: string }[] };
+		assert.deepEqual(peticiones.map((peticion) => peticion.metodo), ["POST", "PUT", "PUT", "PUT", "POST"]);
+		assert.deepEqual(puerta.peticiones.filter((peticion) => peticion.ruta.includes("/archivos/")), [], "no se puede haber mandado nada");
+	});
+
+	it("con --clave-idempotencia, repetir la orden no sube el archivo dos veces", async () => {
+		const bytes = randomBytes(10 * MIB);
+		const { writeFile } = await import("node:fs/promises");
+		const ruta = `${temporal.raiz}/repetido.bin`;
+		await writeFile(ruta, bytes);
+		const args = ["archivos", "subir", ruta, "--a", "Notas", "--clave-idempotencia", "subida-1"];
+		const primera = await atenea(args);
+		assert.equal(primera.codigo, 0, primera.error);
+		const claves = escrituras().map((peticion) => peticion.idempotencia);
+		assert.equal(new Set(claves).size, claves.length, "cada paso lleva su propia clave");
+		assert.ok(claves.every((clave) => clave?.startsWith("subida-1:")), `claves: ${claves.join(", ")}`);
+	});
+
+	it("si un trozo falla, la subida a medias se deja y sale el fallo", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ tamanoMaximo: 4 * MIB });
+		const corrida = await sube(randomBytes(10 * MIB));
+		assert.notEqual(corrida.codigo, 0);
+		assert.match(corrida.error, /cuerpo_demasiado_grande/);
+		assert.equal(escrituras().at(-1)?.metodo, "DELETE", "tiene que dejar la subida");
+		assert.equal(puerta.subidos.size, 0);
+		assert.ok(!puerta.datos.archivos.some((documento) => documento.nombre === "grande.bin"));
 	});
 });
 

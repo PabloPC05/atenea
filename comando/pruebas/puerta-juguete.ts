@@ -7,7 +7,7 @@
 // Lo que imita, palabra por palabra de la documentación de cada repo:
 //   la puerta   `/api/v1/buscar` (§7, con `app` y `caidas`), `/api/v1/dispositivos/quien` (§4.3, v0.6) y `/salud`
 //   correo      `GET /correos`, `GET /correos/<id>`, `POST /preparar | /enviar | /responder | /reenviar | /marcar | /mover`
-//   archivos    `GET /archivos | /leer | /id | /ruta | /resolver`, `POST /subir | /mover | /papelera | /compartir | /carpetas`
+//   archivos    `GET /archivos | /leer | /id | /ruta | /resolver`, `POST /subir | /subidas (+ PUT /subidas/<id>/trozos, POST …/cerrar) | /mover | /papelera | /compartir | /carpetas`
 //   memoria     `GET|POST /notas`, `GET|PUT|DELETE /notas/<ruta>`, `POST /notas/mover | /notas/<ruta>/editar`, `/resolver`, `/usos`
 //
 // No es la puerta de verdad: no hay passkeys, ni dispositivos, ni firma hacia las apps. Aquí la puerta *es* las apps.
@@ -88,6 +88,8 @@ export type PuertaDeJuguete = {
 	peticiones: PeticionRegistrada[];
 	datos: Datos;
 	agentes: Agente[];
+	/** Los bytes de lo subido (`POST /subir` o por trozos), por el `f_…` que se le dio. */
+	subidos: Map<string, Buffer>;
 	cerrar: () => Promise<void>;
 };
 
@@ -283,6 +285,9 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 	const datos: Datos = { ...datosDeJuguete(), ...opciones.datos };
 	const idempotencias = new Map<string, { estado: number; cuerpo: unknown }>();
 	let contador = 0;
+	const subidos = new Map<string, Buffer>();
+	/** Las subidas por trozos a medias: lo recibido hasta ahora. */
+	const subidas = new Map<string, { carpeta: string; nombre: string; bytes: number; recibido: Buffer[]; recibidos: number }>();
 
 	function responderJson(respuesta: ServerResponse, estado: number, cuerpo: unknown): void {
 		const texto = JSON.stringify(cuerpo);
@@ -324,16 +329,12 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		return new Promise((resolver, rechazar) => {
 			const trozos: Buffer[] = [];
 			let tamano = 0;
+			// Como la puerta de verdad: al pasarse se sigue leyendo (sin guardar nada) y se contesta 413, no se corta la conexión.
 			peticion.on("data", (trozo: Buffer) => {
 				tamano += trozo.byteLength;
-				if (tamano > maximo) {
-					rechazar(Object.assign(new Error("cuerpo_enorme"), { codigo: 413 }));
-					peticion.destroy();
-					return;
-				}
-				trozos.push(trozo);
+				if (tamano <= maximo) trozos.push(trozo);
 			});
-			peticion.on("end", () => resolver(Buffer.concat(trozos)));
+			peticion.on("end", () => (tamano > maximo ? rechazar(Object.assign(new Error("cuerpo_demasiado_grande"), { codigo: 413 })) : resolver(Buffer.concat(trozos))));
 			peticion.on("error", rechazar);
 		});
 	}
@@ -420,7 +421,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		try {
 			crudo = await leerCuerpo(peticion, opciones.tamanoMaximo ?? 25 * 1024 * 1024);
 		} catch {
-			responderError(respuesta, 413, "cuerpo_enorme", "el cuerpo pasa del límite de esta app");
+			responderError(respuesta, 413, "cuerpo_demasiado_grande", "El cuerpo pasa del límite de esta ruta.");
 			return;
 		}
 		const esJson = (peticion.headers["content-type"] ?? "").includes("application/json");
@@ -770,8 +771,74 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				const id = `f_sub${String(contador).padStart(5, "0")}`;
 				const bytes = crudo.byteLength;
 				datos.archivos.push({ id, carpeta, nombre, fecha: DIA, tamano: bytes, texto: bytes < 4096 ? crudo.toString("utf8") : undefined });
+				subidos.set(id, crudo);
 				contestar(201, { id, ruta: [carpeta, nombre].filter(Boolean).join("/"), tamano: bytes });
 				return;
+			}
+			// Subir por trozos (contrato §5, docs/API.md de archivos): preparar, trozos que empiezan donde va la subida, cerrar.
+			if (resto === "/subidas" && metodo === "POST") {
+				const carpeta = texto("carpeta") ?? "";
+				const nombre = texto("nombre") ?? "";
+				const bytes = cuerpo && typeof (cuerpo as Record<string, unknown>).bytes === "number" ? ((cuerpo as Record<string, unknown>).bytes as number) : -1;
+				if (!nombre || bytes < 0) {
+					responderError(respuesta, 422, "peticion_invalida", "Hacen falta carpeta, nombre y bytes.");
+					return;
+				}
+				if (carpeta && !datos.carpetas.includes(carpeta)) {
+					responderError(respuesta, 404, "no_encontrado", "No existe esa carpeta.");
+					return;
+				}
+				contador += 1;
+				const id = `s_sub${String(contador).padStart(5, "0")}`;
+				subidas.set(id, { carpeta, nombre, bytes, recibido: [], recibidos: 0 });
+				contestar(201, { id, carpeta, nombre, bytes, recibidos: 0, caduca: "2026-12-03T00:00:00Z" });
+				return;
+			}
+			const porTrozos = /^\/subidas\/([^/]+)(\/trozos|\/cerrar)?$/.exec(resto);
+			if (porTrozos) {
+				const idSubida = decodeURIComponent(porTrozos[1] as string);
+				const subida = subidas.get(idSubida);
+				if (!subida) {
+					responderError(respuesta, 404, "no_encontrado", `No existe la subida ${idSubida}.`);
+					return;
+				}
+				if (porTrozos[2] === "/trozos" && metodo === "PUT") {
+					const desde = Number(consulta.desde);
+					if (!Number.isInteger(desde) || desde < 0 || desde > subida.recibidos) {
+						responderError(respuesta, 409, "conflicto", `El trozo tiene que empezar donde va la subida (${subida.recibidos}).`);
+						return;
+					}
+					if (desde < subida.recibidos) {
+						responderError(respuesta, 409, "conflicto", "Ese trozo ya estaba.");
+						return;
+					}
+					if (subida.recibidos + crudo.byteLength > subida.bytes) {
+						responderError(respuesta, 409, "conflicto", "El trozo pasa de los bytes anunciados.");
+						return;
+					}
+					subida.recibido.push(crudo);
+					subida.recibidos += crudo.byteLength;
+					contestar(200, { id: idSubida, bytes: subida.bytes, recibidos: subida.recibidos });
+					return;
+				}
+				if (porTrozos[2] === "/cerrar" && metodo === "POST") {
+					if (subida.recibidos !== subida.bytes) {
+						responderError(respuesta, 409, "conflicto", `Faltan bytes: van ${subida.recibidos} de ${subida.bytes}.`);
+						return;
+					}
+					contador += 1;
+					const id = `f_sub${String(contador).padStart(5, "0")}`;
+					subidos.set(id, Buffer.concat(subida.recibido));
+					datos.archivos.push({ id, carpeta: subida.carpeta, nombre: subida.nombre, fecha: DIA, tamano: subida.bytes });
+					subidas.delete(idSubida);
+					contestar(201, { id, ruta: [subida.carpeta, subida.nombre].filter(Boolean).join("/"), tamano: subida.bytes });
+					return;
+				}
+				if (!porTrozos[2] && metodo === "DELETE") {
+					subidas.delete(idSubida);
+					contestar(200, { id: idSubida });
+					return;
+				}
 			}
 			if (resto === "/mover" && metodo === "POST") {
 				const id = texto("id");
@@ -1013,6 +1080,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				peticiones,
 				datos,
 				agentes,
+				subidos,
 				cerrar: () =>
 					new Promise((cerrado) => {
 						servidor.close(() => cerrado());

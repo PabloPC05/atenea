@@ -56,6 +56,8 @@ export type PeticionDeAccion = {
 	ruta: string;
 	consulta?: Record<string, string | number | undefined>;
 	cuerpo?: (entrada: Entrada, contexto: Contexto) => unknown;
+	/** La `Idempotency-Key` de este paso, si no es la de `--clave-idempotencia` tal cual (las subidas por trozos la derivan). */
+	claveIdempotencia?: string;
 };
 
 export type Accion = {
@@ -169,7 +171,7 @@ function leerEntradaEstandar(): string {
 	}
 }
 
-/** Tope de lo que se sube en una petición: el cuerpo va entero en memoria antes de mandarlo. */
+/** Tope de lo que se sube (por trozos o de una vez): el archivo entero se lee en memoria antes de mandarlo. */
 export const MAXIMO_SUBIDA = 32 * 1024 * 1024;
 
 /** El trozo con el que se lee la entrada estándar: así una de 2 GiB se corta sin meterla en memoria. */
@@ -178,7 +180,7 @@ const TROZO_DE_LECTURA = 64 * 1024;
 /** El fallo de una subida que pasa del tope, el mismo para el archivo y para la entrada estándar. */
 function demasiadoGrande(nombre: string): Fallo {
 	return new Fallo(
-		`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando sube el archivo en una sola petición y no lo mando (la puerta corta en 25 MB por defecto y la app puede tener un tope menor)`,
+		`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando lo trae entero a memoria para subirlo (por trozos de 8 MiB) y no lo mando (la app puede tener un tope menor)`,
 		CODIGOS.uso
 	);
 }
@@ -846,32 +848,107 @@ registrar({
 		{ nombre: "a", tipo: "texto", descripcion: "la carpeta de destino", requerido: true },
 		{ nombre: "nombre", tipo: "texto", descripcion: "el nombre en el servidor (por defecto, el del archivo)" }
 	],
-	// `POST /subir?carpeta=&nombre=` con los bytes en el cuerpo (no JSON ni base64: la app los escribe según llegan).
-	peticiones: (entrada) => [
-		{
+	// Hasta 8 MiB: `POST /subir?carpeta=&nombre=` con los bytes en el cuerpo (no JSON ni base64: la app los escribe según
+	// llegan). Por encima, por trozos de 8 MiB (contrato §5): la puerta corta el cuerpo en 25 MiB y los trozos caben siempre.
+	peticiones: async (entrada, contexto) => {
+		const carpeta = texto(entrada.op, "a");
+		const nombre = nombreDeSubida(entrada);
+		const cual = entrada.pos;
+		const directa = (contenido: (entrada: Entrada, contexto: Contexto) => unknown): PeticionDeAccion => ({
 			metodo: "POST",
 			ruta: `${ARCHIVOS}/subir`,
-			consulta: { carpeta: texto(entrada.op, "a"), nombre: nombreDeSubida(entrada) },
-			cuerpo: (entrada: Entrada, contexto: Contexto) => {
-				const cual = entrada.pos;
-				const nombre = nombreDeSubida(entrada);
-				if (contexto.simular) {
-					let tamano = "la entrada estándar";
-					if (cual !== "-") {
-						try {
-							tamano = `${statSync(cual).size} bytes`;
-						} catch {
-							throw new Fallo(`no pude leer ${cual}`, CODIGOS.uso);
-						}
-					}
-					return { carpeta: texto(entrada.op, "a"), nombre, contenido: `<${tamano}>` };
+			consulta: { carpeta, nombre },
+			cuerpo: contenido
+		});
+
+		if (contexto.simular) {
+			let bytes: number | undefined;
+			if (cual !== "-") {
+				try {
+					bytes = statSync(cual).size;
+				} catch {
+					throw new Fallo(`no pude leer ${cual}`, CODIGOS.uso);
 				}
-				return cual === "-" ? leerEntradaEstandarBinaria(nombre) : leerArchivoConTope(cual, nombre);
 			}
+			if (bytes !== undefined && bytes > TROZO_DE_SUBIDA) return subidaPorTrozos(carpeta, nombre, bytes, undefined, contexto);
+			const tamano = bytes === undefined ? "la entrada estándar" : `${bytes} bytes`;
+			return [directa(() => ({ carpeta, nombre, contenido: `<${tamano}>` }))];
 		}
-	],
+
+		const contenido = cual === "-" ? leerEntradaEstandarBinaria(nombre) : leerArchivoConTope(cual, nombre);
+		if (contenido.byteLength <= TROZO_DE_SUBIDA) return [directa(() => contenido)];
+		return subidaPorTrozos(carpeta, nombre, contenido.byteLength, contenido, contexto);
+	},
 	formatear: (respuestas) => confirmacion(respuestas, "subido")
 });
+
+/** Lo que se manda de una vez al subir por trozos, y el tamaño por encima del cual se sube así (contrato §5). */
+const TROZO_DE_SUBIDA = 8 * 1024 * 1024;
+
+/**
+ * Subir por trozos (`POST /subidas`, `PUT /subidas/<id>/trozos?desde=N` y `POST /subidas/<id>/cerrar`): la puerta corta el
+ * cuerpo en 25 MiB y lo grande tiene que ir así. Preparar y los trozos se mandan aquí mismo (el `id` de la subida sale de la
+ * primera respuesta) y se devuelve la última petición, `cerrar`, cuya respuesta (`{ id, ruta, tamano }`) es la de la orden. Si
+ * algo falla a medias se deja la subida (`DELETE /subidas/<id>`) y sale el fallo tal cual.
+ *
+ * Con `--clave-idempotencia` cada paso lleva su propia clave derivada de ella: repetir la orden no sube dos veces el archivo.
+ * Sin `contenido` (en `--simular`) se enseñan los pasos sin mandar nada.
+ */
+async function subidaPorTrozos(
+	carpeta: string | undefined,
+	nombre: string,
+	bytes: number,
+	contenido: Buffer | undefined,
+	contexto: Contexto
+): Promise<PeticionDeAccion[]> {
+	const clave = (paso: string): { claveIdempotencia?: string } =>
+		contexto.claveIdempotencia ? { claveIdempotencia: `${contexto.claveIdempotencia}:${paso}` } : {};
+	const preparar: PeticionDeAccion = {
+		metodo: "POST",
+		ruta: `${ARCHIVOS}/subidas`,
+		cuerpo: () => ({ carpeta, nombre, bytes }),
+		...clave("preparar")
+	};
+	const trozos: number[] = [];
+	for (let desde = 0; desde < bytes; desde += TROZO_DE_SUBIDA) trozos.push(desde);
+
+	if (!contenido || !contexto.pedir) {
+		const por = "<id de la subida>";
+		return [
+			preparar,
+			...trozos.map(
+				(desde): PeticionDeAccion => ({
+					metodo: "PUT",
+					ruta: `${ARCHIVOS}/subidas/${por}/trozos`,
+					consulta: { desde },
+					cuerpo: () => ({ contenido: `<${Math.min(TROZO_DE_SUBIDA, bytes - desde)} bytes>` })
+				})
+			),
+			{ metodo: "POST", ruta: `${ARCHIVOS}/subidas/${por}/cerrar`, cuerpo: () => ({}) }
+		];
+	}
+
+	const datos = comoObjeto(await contexto.pedir(preparar));
+	const subida = textoSimple(datos.id);
+	if (!subida) throw new Fallo("la app no dijo el id de la subida por trozos", CODIGOS.fallo);
+	const base = `${ARCHIVOS}/subidas/${encodeURIComponent(subida)}`;
+	try {
+		for (const desde of trozos) {
+			await contexto.pedir({
+				metodo: "PUT",
+				ruta: `${base}/trozos`,
+				consulta: { desde },
+				cuerpo: () => contenido.subarray(desde, Math.min(desde + TROZO_DE_SUBIDA, bytes)),
+				...clave(`trozo-${desde}`)
+			});
+		}
+	} catch (error) {
+		// Se deja la subida a medias para que no ocupe sitio; si esto también falla, lo que importa es el primer fallo.
+		await contexto.pedir({ metodo: "DELETE", ruta: base }).catch(() => undefined);
+		throw error;
+	}
+	return [{ metodo: "POST", ruta: `${base}/cerrar`, cuerpo: () => ({}), ...clave("cerrar") }];
+}
 
 /** El nombre con el que se sube: `--nombre` o el del archivo (con `-` hace falta decirlo). */
 function nombreDeSubida(entrada: Entrada): string {
@@ -1314,7 +1391,8 @@ export async function ejecutarAccion(
 							metodo: peticion.metodo,
 							ruta: peticion.ruta,
 							...(peticion.consulta ? { consulta: peticion.consulta } : {}),
-							...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, contexto) } : {})
+							...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, contexto) } : {}),
+							...(peticion.claveIdempotencia ? { claveIdempotencia: peticion.claveIdempotencia } : {})
 						})
 				})
 	};
@@ -1338,7 +1416,11 @@ export async function ejecutarAccion(
 					ruta: peticion.ruta,
 					...(peticion.consulta ? { consulta: peticion.consulta } : {}),
 					...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, contexto) } : {}),
-					...(accion.escritura && contexto.claveIdempotencia ? { claveIdempotencia: contexto.claveIdempotencia } : {})
+					...(peticion.claveIdempotencia
+						? { claveIdempotencia: peticion.claveIdempotencia }
+						: accion.escritura && contexto.claveIdempotencia
+							? { claveIdempotencia: contexto.claveIdempotencia }
+							: {})
 				});
 				return { ok: true as const, datos };
 			} catch (error) {
