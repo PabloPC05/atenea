@@ -10,7 +10,7 @@ import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ahoraIso, msAIso } from "../src/tiempo.mjs";
-import { cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto } from "./apoyo.mjs";
+import { cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto, zipConEntradas } from "./apoyo.mjs";
 
 test("sin la firma de la puerta no se hace nada: 401 con el error del contrato", async () => {
   await conServidor(async ({ base, pedir }) => {
@@ -615,6 +615,25 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y comp
     assert.equal(publico.status, 200, "y el enlace público, que es lo que más duele si no");
     assert.equal(await publico.text(), contenido);
 
+    // Compartir también por la ruta, y con cualquiera de las dos formas del nombre: era la única ruta que se había
+    // quedado sin resolver la del disco, y `docs/API.md` ya decía que pedir en NFC «también vale».
+    for (const ruta of [enNfd, enNfc]) {
+      const porRuta = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { ruta, usos: 1, caduca: 3600 } });
+      assert.equal(porRuta.estado, 200, `compartir por «${ruta}»`);
+      assert.equal(porRuta.datos.ruta, enNfd, "el enlace apunta al nombre del disco");
+      const publicado = await fetch(`${base}/compartido/${porRuta.datos.token}`);
+      assert.equal(publicado.status, 200, `y su enlace público, pedido por «${ruta}»`);
+      assert.equal(await publicado.text(), contenido);
+    }
+
+    // Y subir con el nombre en la otra forma no crea un gemelo que se ve igual: se le pone «(1)», como a cualquier
+    // nombre ocupado (el residuo 2.5: dos nombres indistinguibles a la vista en la misma carpeta).
+    const gemelo = `${enNfc.replace(/\.txt$/, "")} (1).txt`;
+    const subida = await pedir({ metodo: "POST", ruta: `/subir?nombre=${encodeURIComponent(enNfc)}`, cuerpo: Buffer.from("otra cosa") });
+    assert.equal(subida.estado, 200);
+    assert.equal(subida.datos.ruta, gemelo, "no se crea un segundo nombre que se ve igual que el del disco");
+    assert.equal(readFileSync(join(config.raiz, enNfd), "utf8"), contenido, "y el del disco no se toca");
+
     // La carpeta en NFD también se lista y se entra con su nombre en NFC.
     const carpeta = await pedir({ ruta: `/archivos?carpeta=${encodeURIComponent(`${enNfc}-carpeta`)}` });
     assert.equal(carpeta.estado, 200);
@@ -623,6 +642,20 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y comp
     const dentro = await pedir({ ruta: `/leer?ruta=${encodeURIComponent(`${enNfc}-carpeta/dentro.txt`)}` });
     assert.equal(dentro.estado, 200, "un tramo en NFC y otro en NFD se resuelven por separado");
     assert.equal(dentro.datos.texto, "lo de dentro");
+  });
+});
+
+test("el listado de un zip dice la ruta del documento, no la de la copia temporal", async () => {
+  // Para pasárselo a `unzip`, un zip se leía de una copia en `.atenea/lectura/lectura-…` hecha del descriptor. Su listado
+  // enseñaba esa ruta, que además desaparece: lo que se enseña es el documento (el residuo 2.5).
+  await conServidor(async ({ pedir }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=paquete.zip", cuerpo: zipConEntradas({ "uno.txt": "uno" }) });
+    assert.equal(subida.estado, 200);
+    const leido = await pedir({ ruta: `/leer?id=${subida.datos.id}` });
+    assert.equal(leido.estado, 200);
+    assert.match(leido.datos.texto, /paquete\.zip/, "el listado dice cómo se llama el documento");
+    assert.ok(!leido.datos.texto.includes(".atenea"), "y no la carpeta de los metadatos");
+    assert.ok(!leido.datos.texto.includes("lectura-"), "ni la copia temporal");
   });
 });
 

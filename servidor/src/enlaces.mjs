@@ -12,6 +12,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { conflicto, malPeticion, noEsta } from "./errores.mjs";
 import { nuevoId } from "./ids.mjs";
+import { rutaEnDisco } from "./rutas.mjs";
 import { ahoraIso, isoAMs, msAIso } from "./tiempo.mjs";
 
 const MINUTO = 60 * 1000;
@@ -84,7 +85,9 @@ export function crearEnlaces({ indice, config }) {
 
     if (tipo === "descarga") {
       if (!archivoId && !ruta) throw malPeticion("Un enlace de descarga necesita el documento (su ID o su ruta).");
-      const fila = archivoId ? indice.porId(archivoId) : indice.porRuta(ruta);
+      // Por `ruta` se busca con el nombre que hay en el disco, como en `/leer` y `/descargar`: pedir `café` en NFC tiene
+      // que encontrar el archivo que está en NFD. Era la única ruta que se había quedado sin resolver la otra forma.
+      const fila = archivoId ? indice.porId(archivoId) : indice.porRuta(rutaEnDisco(indice.raiz, ruta)?.relativa ?? ruta);
       if (!fila) throw noEsta("No existe ese documento para compartirlo.");
       if (fila.borrado !== null) throw conflicto("Ese documento está en la papelera: no se comparte.");
       archivoId = fila.id;

@@ -5,11 +5,12 @@
 // Es el fallo que se colaba con `copyFileSync` en el sistema anterior.
 
 import assert from "node:assert/strict";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { abrirIndice } from "../src/indice/indice.mjs";
 import { crearOperaciones, MODO_ARCHIVO, MODO_CARPETA, nombreLibre } from "../src/operaciones.mjs";
+import { abrirCarpetaDentro } from "../src/rutas.mjs";
 import { borrarCarpeta, carpetaTemporal, escribir } from "./apoyo.mjs";
 
 async function conOperaciones(cuerpo) {
@@ -52,12 +53,14 @@ test("lo que se crea hereda el grupo de su carpeta, no el del proceso", async (t
     assert.equal(gid(join(raiz, copia.ruta)), otro, "el archivo copiado tiene que ser del grupo de su carpeta");
     assert.equal(modo(join(raiz, copia.ruta)), MODO_ARCHIVO);
 
-    // 2. Un archivo que se sube.
-    const destino = operaciones.prepararDestino("Compartida", "subido.txt");
-    escribir(destino.carpetaAbs, destino.nombre, "recién subido");
-    const subido = operaciones.terminarArchivo(destino);
-    assert.equal(gid(join(raiz, subido.relativa)), otro);
+    // 2. Un archivo que se sube: llega en un temporal del servidor y `guardar` lo pone en su sitio.
+    const temporal = join(indice.carpetaSubidas, "subiendo-de-prueba");
+    mkdirSync(indice.carpetaSubidas, { recursive: true });
+    writeFileSync(temporal, "recién subido");
+    const subido = operaciones.guardar("Compartida", "subido.txt", temporal);
+    assert.equal(gid(join(raiz, subido.ruta)), otro);
     assert.match(subido.id, /^f_/);
+    assert.equal(existsSync(temporal), false, "el temporal no se queda por ahí");
 
     // 3. Una carpeta nueva: con setgid, para que lo que se cree dentro sea del mismo grupo sin depender del proceso.
     operaciones.crearCarpeta("Compartida", "Nueva");
@@ -112,7 +115,16 @@ test("no se pisa nada: un nombre ocupado no se sobrescribe", async () => {
 
     const destino = operaciones.prepararDestino("otro", "informe.pdf");
     assert.equal(destino.nombre, "informe (1).pdf", "subir con un nombre que ya está pone «(1)», no pisa");
-    assert.equal(nombreLibre(join(raiz, "otro"), "informe.pdf"), "informe (1).pdf");
+
+    // `nombreLibre` pregunta a la carpeta abierta (por su descriptor), no a una ruta.
+    const carpeta = abrirCarpetaDentro(raiz, "otro");
+    try {
+      assert.equal(nombreLibre(carpeta, "informe.pdf"), "informe (1).pdf");
+      assert.equal(nombreLibre(carpeta, "otra-cosa.pdf"), "otra-cosa.pdf");
+    } finally {
+      closeSync(carpeta.fd);
+    }
+    assert.equal(readFileSync(join(raiz, "otro", "informe.pdf"), "utf8"), "el de otro", "lo que había no se toca");
   });
 });
 

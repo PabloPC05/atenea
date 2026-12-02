@@ -8,6 +8,7 @@ import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, r
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { caminoRealDe } from "./rutas.mjs";
 import { plano } from "./tiempo.mjs";
 
 /** Cuando un archivo no da texto: es binario, es un escaneo sin capa de texto o no hay con qué leerlo. */
@@ -214,7 +215,9 @@ const tamanoDe = (fuente) => (typeof fuente === "number" ? Number(fstatSync(fuen
 function copiaDelDescriptor(fd, extension, carpetaBase = null) {
   if (carpetaBase !== null) mkdirSync(carpetaBase, { recursive: true });
   const carpeta = carpetaBase === null ? mkdtempSync(join(tmpdir(), "atenea-lectura-")) : mkdtempSync(join(carpetaBase, "lectura-"));
-  const ruta = join(carpeta, `documento${extension}`);
+  // La carpeta se ha creado por donde se dijo (que puede ser el descriptor de la de los metadatos); los programas de
+  // fuera no ven nuestros descriptores, así que a ellos se les da el camino real de lo que se acaba de crear.
+  const ruta = join(caminoRealDe(carpeta), `documento${extension}`);
   try {
     const salida = openSync(ruta, "wx");
     try {
@@ -247,7 +250,10 @@ export function extraerTexto(absoluta, { paginas = null, fd = null, carpetaCopia
   if (fd !== null && dePrograma) {
     const copia = copiaDelDescriptor(fd, ext, carpetaCopias);
     try {
-      return extraerTexto(copia.ruta, { paginas });
+      const texto = extraerTexto(copia.ruta, { paginas });
+      // El listado de un zip (`unzip -l`) lleva la ruta del archivo que se le da, que aquí es la de la copia temporal:
+      // se cambia por la del documento, que es lo que quien llama quiere enseñar.
+      return ZIP.includes(ext) ? texto.split(copia.ruta).join(absoluta) : texto;
     } finally {
       rmSync(copia.carpeta, { recursive: true, force: true });
     }

@@ -209,8 +209,9 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 }
 ```
 
-No se listan los archivos ocultos (los que empiezan por `.`) ni la carpeta de los metadatos del servidor. De una carpeta
-se leen como mucho **20 000** entradas de una vez; si hay más, `truncado` lo dice en vez de callarse.
+No se listan los archivos ocultos (los que empiezan por `.`), ni la carpeta de los metadatos del servidor, ni los enlaces
+simbólicos: un enlace no es un documento (y su tamaño y su fecha serían los de fuera). De una carpeta se leen como mucho
+**20 000** entradas de una vez; si hay más, `truncado` lo dice en vez de callarse.
 
 **Los nombres son los bytes del disco.** El nombre de un archivo no se normaliza: si en el disco está en NFD (`café`
 con la `e` y el acento sueltos, lo que dejan macOS, `rsync` y Syncthing), la `ruta` que dan `/archivos`, `/ruta`,
@@ -221,6 +222,15 @@ con la `e` y el acento sueltos, lo que dejan macOS, `rsync` y Syncthing), la `ru
 descriptor comprobado contra la raíz) y se sirve de ahí, así que cambiar el archivo por un enlace simbólico entre la
 comprobación y la lectura no sirve de nada: sale 404. Un archivo que ya no está es un **404** `no_encontrado`, no un
 500.
+
+**Y vale para todo lo que toca el disco**, no solo para servir: una carpeta se abre tramo a tramo, cada uno desde el
+descriptor de la de su padre (`O_NOFOLLOW` y `O_DIRECTORY`, y el camino real del descriptor comprobado contra la raíz), y
+lo de dentro se nombra **por el descriptor** (`/proc/self/fd/<fd>`) y no por su ruta: lo que se copia, se mueve, se tira a
+la papelera, se recupera, se sube o se crea es lo que se abrió, aunque el nombre pase a ser un enlace a mitad de la
+operación. Los metadatos también se leen así (`lstat` por el descriptor de la carpeta), así que listar o pedir el ID de
+algo no puede dar el tamaño ni la fecha de un archivo de fuera. Un enlace simbólico no es un documento: no se lista, no se
+copia, ni se le da ID, y una ruta que pase por uno es un **400**. (En un sistema sin `/proc/self/fd` ni `/dev/fd` se opera
+por la ruta ya comprobada, que es lo que había antes de esto; en Linux —lo que se despliega— siempre está.)
 
 **`/leer`** devuelve `{ id, ruta, texto, total, desde, siguiente }`; si `siguiente` no es `null`, se sigue con
 `?desde=<ese número>`. Formatos: PDF (con `pdftotext`), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
@@ -544,7 +554,7 @@ llegue, no se habrá perdido nada.
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (125 pruebas)
+npm run pruebas            # node --test (138 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -564,6 +574,8 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
+| `pruebas/carrera-operaciones.test.mjs` | La misma carrera, en las operaciones que escriben: copiar (un archivo y una carpeta), mover, la papelera, recuperar, subir, crear una carpeta, adoptar y escanear, y `/id`. Cada una, una vez sin atacante (tiene que funcionar) y luego muchas con el atacante girando: ni lo de fuera entra en la raíz, ni se escribe o se borra nada fuera, ni el índice se queda con sus datos. |
+| `pruebas/rutas.test.mjs` | Que `lstatDentro` no siga un enlace (ni dé el tamaño de lo que hay detrás), que un enlace en un tramo de en medio no se abra ni se mire, que dos formas del mismo nombre en una carpeta den siempre la misma respuesta, y que abrir y cerrar carpetas mil veces no deje descriptores abiertos. |
 | `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |
 
