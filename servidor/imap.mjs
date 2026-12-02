@@ -510,6 +510,9 @@ export class ClienteImap {
             : conectarTcp({ host: this.host, port: this.port });
         this.socket = socket;
         socket.setNoDelay(true);
+        // Una conexión que se muere sin avisar (el router, un NAT que olvida la sesión) no tiene por qué cerrarse nunca: el
+        // sistema la sondea y, si nadie contesta, la cierra, y la vigilancia (IDLE) se entera.
+        socket.setKeepAlive(true, 30_000);
         const saludo = new Promise((resolver, rechazar) => {
             this.saludo = { resolver, rechazar };
         });
@@ -1051,26 +1054,35 @@ export class ClienteImap {
 
     /**
      * IDLE (RFC 2177). Resuelve con lo que haya pasado hasta que el servidor corte o se acabe `duranteMs`:
-     * `[{ tipo: "existe", n }, { tipo: "expunge", uids }]`. `alEmpezar` se llama cuando el servidor ha reconocido
-     * el IDLE, que es el momento de llamar a `pararVigilancia()` desde fuera.
+     * `[{ tipo: "existe", n }, { tipo: "expunge", uids }, { tipo: "banderas", secuencia, uid }]`. `alEmpezar` se llama cuando el
+     * servidor ha reconocido el IDLE, que es el momento de llamar a `pararVigilancia()` desde fuera.
+     *
+     * **`alEvento(evento)` se llama en cuanto llega cada cosa**, sin esperar a que acabe el IDLE: quien vigila para sincronizar no
+     * puede esperar a la ventana entera (25 min) para enterarse de que ha llegado correo. El IDLE sigue en marcha.
      *
      * Los `expunge` llevan los UID cuando se saben (VANISHED con QRESYNC, o el mapa secuencia→UID que se levanta antes
      * de entrar). Si no se saben, `uids` va vacío y el número de secuencia del servidor viene en `secuencias`, que es
-     * lo único que ha mandado.
+     * lo único que ha mandado. **`conMapa: false`** no levanta el mapa (un `FETCH 1:*` por cada entrada en IDLE, caro en un
+     * buzón grande): para quien solo quiere saber *que* algo pasó, no *a cuál*.
+     *
+     * **`plazoDoneMs`**: tras mandar `DONE`, el servidor tiene este plazo para cerrar el IDLE. Una red que se ha quedado muda
+     * sin cerrar la conexión no contesta nunca, y sin esto `vigilar` se quedaba colgado para siempre: pasado el plazo se corta
+     * la conexión y se resuelve como en una caída.
      *
      * Si el servidor se despide o la conexión se cae, devuelve los eventos que tuviera (posiblemente `[]`) y deja el
      * cliente marcado como desconectado: el siguiente comando falla y el que llama sabe que toca reconectar.
      */
-    async vigilar({ duranteMs = 60_000, alEmpezar } = {}) {
+    async vigilar({ duranteMs = 60_000, alEmpezar, alEvento, conMapa = true, plazoDoneMs = 30_000 } = {}) {
         if (!this.autenticado) throw new Error("El cliente IMAP no ha iniciado sesión");
         if (this.idle && this.idle.activo) throw new Error("Ya hay una vigilancia en marcha");
         if (!this.carpeta) throw new Error("Hay que abrir una carpeta antes de vigilar");
         if (!this.capacidades.has("IDLE")) throw new Error("El servidor IMAP no anuncia IDLE");
 
-        await this.prepararMapa();
+        if (conMapa) await this.prepararMapa();
+        else this.uidsSecuencia = null;
 
         const eventos = [];
-        this.idle = { activo: true, reconocido: false, parando: false, eventos };
+        this.idle = { activo: true, reconocido: false, parando: false, eventos, alEvento, plazoDoneMs, plazo: null };
         let temporizador = null;
         try {
             await this.pedir("IDLE", {
@@ -1096,11 +1108,12 @@ export class ClienteImap {
             throw error;
         } finally {
             if (temporizador) clearTimeout(temporizador);
+            if (this.idle?.plazo) clearTimeout(this.idle.plazo);
             this.idle = null;
         }
     }
 
-    /** Manda `DONE` al IDLE en curso. Sin vigilancia, no hace nada. */
+    /** Manda `DONE` al IDLE en curso (y, si el servidor no contesta en `plazoDoneMs`, corta la conexión). Sin vigilancia, no hace nada. */
     pararVigilancia() {
         const idle = this.idle;
         if (!idle || !idle.activo) return;
@@ -1113,6 +1126,14 @@ export class ClienteImap {
         } catch {
             // la conexión ya no está: `vigilar` se entera por el cierre
         }
+        if (idle.plazoDoneMs > 0) {
+            idle.plazo = setTimeout(() => {
+                if (this.idle !== idle) return;
+                this.log(`(el servidor no cerró el IDLE en ${idle.plazoDoneMs} ms: se corta la conexión)`);
+                this.romper();
+            }, idle.plazoDoneMs);
+            if (typeof idle.plazo.unref === "function") idle.plazo.unref();
+        }
     }
 
     /** Una respuesta suelta mientras se está en IDLE. */
@@ -1120,12 +1141,20 @@ export class ClienteImap {
         const idle = this.idle;
         if (!idle) return;
         const texto = respuesta.texto;
+        const apuntar = evento => {
+            idle.eventos.push(evento);
+            try {
+                idle.alEvento?.(evento);
+            } catch (error) {
+                this.log(`(el que vigila falló con un evento: ${error.message})`);
+            }
+        };
         let encontrado;
         if ((encontrado = /^\*\s+(\d+)\s+EXISTS\b/i.exec(texto))) {
             const n = Number(encontrado[1]);
             this.existencia = n;
             if (this.uidsSecuencia) while (this.uidsSecuencia.length < n) this.uidsSecuencia.push(null);
-            idle.eventos.push({ tipo: "existe", n });
+            apuntar({ tipo: "existe", n });
             return;
         }
         if ((encontrado = /^\*\s+(\d+)\s+EXPUNGE\b/i.exec(texto))) {
@@ -1136,14 +1165,20 @@ export class ClienteImap {
                 this.uidsSecuencia.splice(secuencia - 1, 1);
             }
             if (this.existencia > 0) this.existencia -= 1;
-            idle.eventos.push(uid ? { tipo: "expunge", uids: [uid] } : { tipo: "expunge", uids: [], secuencias: [secuencia] });
+            apuntar(uid ? { tipo: "expunge", uids: [uid] } : { tipo: "expunge", uids: [], secuencias: [secuencia] });
             return;
         }
         if ((encontrado = /^\*\s+VANISHED(?:\s+\(EARLIER\))?\s+([\d,:]+)\s*$/i.exec(texto))) {
-            idle.eventos.push({ tipo: "expunge", uids: expandirConjunto(encontrado[1]) });
+            apuntar({ tipo: "expunge", uids: expandirConjunto(encontrado[1]) });
             return;
         }
-        // RECENT, FETCH de flags y OK de aviso no son eventos de la sincronización.
+        // Un mensaje cuyas banderas han cambiado (leído, destacado… desde otro cliente): `* n FETCH (UID u FLAGS (…))`.
+        if ((encontrado = /^\*\s+(\d+)\s+FETCH\b/i.exec(texto))) {
+            const uid = /\bUID\s+(\d+)/i.exec(texto)?.[1];
+            apuntar({ tipo: "banderas", secuencia: Number(encontrado[1]), ...(uid ? { uid: Number(uid) } : {}) });
+            return;
+        }
+        // RECENT y OK de aviso no son eventos de la sincronización.
     }
 
     /* -------------------------------------------------- cierre --------------------------------------------------- */

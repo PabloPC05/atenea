@@ -207,7 +207,7 @@ test("lo marcado como leído o destacado en otro sitio (FETCH) se ve en segundos
         assert.ok(await hasta(() => Boolean(fila(1).destacado) && !fila(2).leido, 3_000), "las banderas no cambiaron en la copia");
         assert.ok(await hasta(() => s.eventos("correo_cambiado").length >= 1, 2_000));
         await esperar(300);
-        const total = s.eventos("correo_cambiado").reduce((n, e) => n + e.datos.banderas, 0);
+        const total = s.eventos("correo_cambiado").reduce((n, e) => n + e.datos.cambiados, 0);
         assert.equal(total, 2, JSON.stringify(s.eventos("correo_cambiado").map(e => e.datos)));
         assert.equal(s.nuevos().length, 0);
     } finally {
@@ -237,15 +237,19 @@ test("si la red se cae, reconecta solo y lo que llegó mientras tanto se ve", as
 });
 
 test("si el servidor no contesta (red muda, sin cerrar), la vigilancia lo nota y reconecta", async () => {
-    // IDLE de 200 ms y plazo de 150 ms para el DONE: la red muda se descubre a los ~350 ms.
-    const s = await montar({ extra: { vigilarMs: 200, plazoDoneMs: 150 } });
+    // IDLE de 1 s y plazo de 150 ms para el DONE: con la red muda desde que empieza el IDLE, se descubre a los ~1,2 s.
+    const s = await montar({ extra: { vigilarMs: 1_000, plazoDoneMs: 150 } });
     try {
         const antes = s.imap.estado.conexiones;
         s.imap.silenciar(true);
-        await esperar(700);
+        // Sin el plazo del DONE, la sesión muerta se quedaba esperando para siempre y no había ninguna conexión nueva: aquí se ve
+        // que la vigilancia la dio por muerta sola (el intento nuevo se queda sin saludo, que para eso está mudo el juguete).
+        assert.ok(await hasta(() => s.imap.estado.conexiones > antes, 4_000), "la vigilancia no dio por muerta la conexión muda");
+        // Vuelve la red: las conexiones a medias se cortan y el servidor contesta otra vez.
         s.imap.silenciar(false);
+        s.imap.soltarSesiones();
         s.imap.nuevo({ cuenta: USUARIO, carpeta: "INBOX", fuente: mensaje({ n: 3 }), flags: [] });
-        assert.ok(await hasta(() => s.nuevos().length >= 1, 4_000), "la vigilancia se quedó colgada en una conexión muerta");
+        assert.ok(await hasta(() => s.nuevos().length >= 1, 4_000), "la vigilancia no se recuperó al volver la red");
         assert.ok(s.imap.estado.conexiones > antes, "no reconectó");
     } finally {
         s.imap.silenciar(false);

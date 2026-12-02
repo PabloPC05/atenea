@@ -17,7 +17,16 @@
 //   Con `CONDSTORE`/`QRESYNC` se pregunta solo por lo que cambió desde el `MODSEQ` guardado.
 // - Los cuerpos se bajan en una cola aparte, de los nuevos a los viejos: lo que se ve en una búsqueda se puede leer sin esperar al
 //   proveedor, y un buzón enorme no bloquea la llegada de lo de hoy. Los adjuntos se bajan al pedirlos, no antes.
-// - `IDLE` da el «llega ahora mismo»: cuando el servidor dice que hay correo nuevo, se hace una pasada de esa cuenta.
+// - `IDLE` da el «llega ahora mismo»: una sesión por cuenta IMAP vigila la entrada y, **en cuanto el servidor dice algo** (correo
+//   nuevo, uno borrado o uno marcado en otro cliente: `EXISTS`, `EXPUNGE`, `FETCH`), se hace una pasada de la entrada (sin esperar
+//   a que acabe la ventana del IDLE) en una conexión aparte. Los avisos juntan las ráfagas (`agruparMs`) y las pasadas nunca se
+//   solapan: lo que llega durante una pasada pide otra después. Al (re)entrar en IDLE se hace una pasada también: lo que llegó
+//   mientras la sesión no estaba se ve igual. Si la conexión se cae o se queda muda, se reconecta con una espera creciente (nada de
+//   martillear al servidor); y un servidor que no anuncia IDLE se sincroniza con un reloj corto de la entrada (`cadaSinIdleMs`).
+//   Lo que no está en la entrada (otras carpetas) lo ve la pasada entera del reloj (`cadaMs`).
+// - Gmail por API se entera preguntando por el historial (`cadaGmailMs`): tarda lo que dure ese reloj (15 s), no más.
+// - Cada pasada que encuentra correo nuevo emite `correo_nuevo` (con su aviso); si encuentra lo que **cambió o se borró** en otro
+//   sitio, emite `correo_cambiado` (sin aviso: un borrado no es una noticia para el iPhone). Cada cosa, una sola vez.
 //
 // Sin dependencias.
 
@@ -57,7 +66,15 @@ const trozos = (lista, n) => {
 export function crearSincronizador({
     almacen, conectores, log = () => {},
     ventanaDias = 180, maxInicial = 3000, maxCarpetas = 40,
-    cadaMs = 5 * 60_000, cadaGmailMs = 15_000, vigilarMs = 25 * 60_000,
+    cadaMs = 5 * 60_000, cadaGmailMs = 15_000,
+    // La vigilancia (IDLE): cuánto dura cada sesión antes de renovarla (menos que los 29 min del RFC: así una conexión muerta
+    // sin avisar cuesta como mucho esto), cuánto se junta una ráfaga de avisos en una sola pasada, cuánto espera el servidor
+    // para contestar al `DONE` (pasado el plazo se corta la conexión) y la espera de las reconexiones (creciente, con azar: base y
+    // tope; una sesión que dura `sesionEstableMs` empieza de cero).
+    vigilarMs = 10 * 60_000, agruparMs = 300, plazoDoneMs = 30_000,
+    reintentoBaseMs = 15_000, reintentoMaxMs = 5 * 60_000, sesionEstableMs = 60_000,
+    // Sin IDLE en el servidor, la entrada se mira con este reloj (la pasada entera sigue con el suyo, `cadaMs`).
+    cadaSinIdleMs = 60_000,
     conIdle = true, lote = 50, cuerpoLote = 25, cuerpoTope = 1024 * 1024,
     // Gmail: pocas peticiones a la vez (el cupo de `cuota.mjs` ya las separa en el tiempo) y los cuerpos poco a poco. La cuota es
     // por usuario y la comparten la web del correo, el avisador y los agentes: la primera sincronización de verdad hizo 155 rechazos en 5
@@ -352,6 +369,7 @@ export function crearSincronizador({
         let desde = almacen.estado(`gmail:historial:${cuenta.id}`);
         if (!desde) return inicialGmail(cuenta);
         const nuevos = [];
+        const cambios = { borrados: 0, cambiados: 0 };
         await recuperarPendientes(cuenta, gmail, nuevos);
         let pagina;
         let ultimo = desde;
@@ -373,7 +391,7 @@ export function crearSincronizador({
             for (const h of r?.history ?? []) {
                 for (const x of h.messagesAdded ?? []) añadidos.add(x.message.id);
                 for (const x of h.messagesDeleted ?? []) {
-                    almacen.borrarMensaje(`${cuenta.id}.g.${x.message.id}`);
+                    if (almacen.borrarMensaje(`${cuenta.id}.g.${x.message.id}`)) cambios.borrados += 1;
                 }
                 for (const x of h.labelsAdded ?? []) añadidos.add(x.message.id);
                 for (const x of h.labelsRemoved ?? []) añadidos.add(x.message.id);
@@ -387,8 +405,13 @@ export function crearSincronizador({
                     }
                     if (!meta.mensaje) return;
                     const id = `${cuenta.id}.g.${meta.mensaje.id}`;
-                    const r2 = almacen.guardarMensaje(filaDeGmail(cuenta, meta.mensaje));
+                    const antes = almacen.mensaje(id);
+                    const fila = filaDeGmail(cuenta, meta.mensaje);
+                    const r2 = almacen.guardarMensaje(fila);
                     if (r2.nuevo) nuevos.push(id);
+                    // Lo que ya estaba y ha cambiado de leído, destacado o etiquetas (en el móvil, en la web de Gmail…).
+                    else if (antes && (Boolean(antes.leido) !== fila.leido || Boolean(antes.destacado) !== fila.destacado ||
+                        [...(antes.carpetas ?? [])].sort().join("\n") !== [...fila.carpetas].sort().join("\n"))) cambios.cambiados += 1;
                 });
             }
             ultimo = r?.historyId ?? ultimo;
@@ -396,7 +419,7 @@ export function crearSincronizador({
             if (!pagina) quedan = false;
         }
         almacen.ponerEstado(`gmail:historial:${cuenta.id}`, ultimo);
-        return { nuevos, inicial: false };
+        return { nuevos, cambios, inicial: false };
     }
 
     // --- IMAP --------------------------------------------------------------------------------------------------------
@@ -489,7 +512,7 @@ export function crearSincronizador({
     }
 
     /** Una carpeta de una cuenta IMAP: lo nuevo, las banderas y lo borrado. */
-    async function pasadaCarpeta(cuenta, cli, ficha, { nuevos }) {
+    async function pasadaCarpeta(cuenta, cli, ficha, { nuevos, cambios }) {
         const guardada = almacen.carpetas(cuenta.id).find(c => c.ruta === ficha.ruta) ?? {};
         const sel = await cli.abrir(ficha.ruta, { escritura: false });
         const cabeceras = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References", "In-Reply-To"];
@@ -544,12 +567,15 @@ export function crearSincronizador({
                 if (!previo) continue;
                 const leido = (m.flags ?? []).includes("\\Seen");
                 const destacado = (m.flags ?? []).includes("\\Flagged");
-                if (leido !== previo.leido || destacado !== previo.destacado) almacen.actualizarMensaje(previo.id, { leido, destacado });
+                if (leido !== previo.leido || destacado !== previo.destacado) {
+                    almacen.actualizarMensaje(previo.id, { leido, destacado });
+                    cambios.cambiados += 1;
+                }
             }
         }
         // Lo que ya no está en el servidor (borrado desde otro cliente).
         for (const nuestro of nuestros) {
-            if (!vivos.has(nuestro.uid) && nuestro.uid !== null) almacen.borrarMensaje(nuestro.id);
+            if (!vivos.has(nuestro.uid) && nuestro.uid !== null && almacen.borrarMensaje(nuestro.id)) cambios.borrados += 1;
         }
         almacen.guardarCarpeta(cuenta.id, {
             ruta: ficha.ruta, uid_validez: sel.uidValidez, uid_next: sel.uidNext, mod_seq: sel.modseq ?? null,
@@ -558,14 +584,17 @@ export function crearSincronizador({
     }
 
     /** Una pasada de una cuenta IMAP: abrir, carpetas, lo nuevo y lo borrado. */
-    async function pasadaImap(cuenta) {
+    async function pasadaImap(cuenta, { soloEntrada = false } = {}) {
         const cli = await conectores.imap(cuenta);
         const nuevos = [];
+        const cambios = { borrados: 0, cambiados: 0 };
         try {
             const carpetas = await prepararCarpetas(cuenta, cli);
             for (const f of carpetas) {
+                // `soloEntrada`: lo que pide la vigilancia (que solo mira la entrada); el reloj de 5 min hace las demás.
+                if (soloEntrada && f.uso !== "entrada") continue;
                 try {
-                    await pasadaCarpeta(cuenta, cli, f, { nuevos });
+                    await pasadaCarpeta(cuenta, cli, f, { nuevos, cambios });
                 } catch (e) {
                     log("no pude sincronizar una carpeta", { cuenta: cuenta.id, carpeta: f.ruta, error: e.message });
                 }
@@ -573,7 +602,7 @@ export function crearSincronizador({
         } finally {
             await cli.cerrar();
         }
-        return { nuevos, inicial: false };
+        return { nuevos, cambios, inicial: false };
     }
 
     // --- cuerpos -----------------------------------------------------------------------------------------------------
@@ -637,12 +666,12 @@ export function crearSincronizador({
     // --- la pasada de una cuenta -------------------------------------------------------------------------------------
 
     /** Una pasada completa de una cuenta: lo nuevo del proveedor, los eventos y los cuerpos que falten. */
-    async function pasadaCuenta(cuenta) {
+    async function pasadaCuenta(cuenta, { soloEntrada = false } = {}) {
         if (cuenta.tipo !== "gmail" && cuenta.tipo !== "imap") {
             log("cuenta de un tipo que este servidor no sabe sincronizar", { cuenta: cuenta.id, tipo: cuenta.tipo });
             return { nuevos: [] };
         }
-        const { nuevos: internos } = cuenta.tipo === "gmail" ? await incrementalGmail(cuenta) : await pasadaImap(cuenta);
+        const { nuevos: internos, cambios } = cuenta.tipo === "gmail" ? await incrementalGmail(cuenta) : await pasadaImap(cuenta, { soloEntrada });
         // Lo que sale de aquí habla ya en los ids del contrato (§6): el de dentro no sale del servidor. Un id que ya no está en la
         // copia (lo adoptó la fila del mismo correo al volver de otra carpeta) no se puede traducir, así que se calla: antes se
         // colaba tal cual y el aviso llevaba un id interno que ya no existía (comprobación del PR #2, 2.8). Y dos copias del mismo
@@ -668,6 +697,14 @@ export function crearSincronizador({
                 log("las reglas de correo nuevo fallaron", { cuenta: cuenta.id, error: e.message });
             }
         }
+        // Lo que cambió o se borró en otro sitio: las ventanas lo ven al momento. Es el estado el que cambia, no un reloj, así que
+        // cada cambio sale en un solo evento; y no pide aviso (no es una noticia).
+        if (cambios && (cambios.borrados || cambios.cambiados)) {
+            almacen.anotarEvento({
+                tipo: "correo_cambiado", cuenta: cuenta.id,
+                datos: { cuantos: cambios.borrados + cambios.cambiados, borrados: cambios.borrados, cambiados: cambios.cambiados }
+            });
+        }
         await bajarCuerpos(cuenta);
         return { nuevos: todos };
     }
@@ -680,16 +717,21 @@ export function crearSincronizador({
      * lo que queda de espera. Así el reloj de 15 s no vuelve a insistir: la cuota es por usuario y la comparten la web del correo, el
      * avisador y los agentes.
      */
-    async function sincronizar(cuentaId) {
+    async function sincronizar(cuentaId, { soloEntrada = false } = {}) {
         const cuenta = almacen.cuentas().find(c => c.id === cuentaId);
         if (!cuenta) throw new Error(`no hay la cuenta ${cuentaId}`);
         const enCurso = estado.get(cuentaId)?.corriendo;
-        if (enCurso) return enCurso;
+        if (enCurso) {
+            // Una pasada que solo mira la entrada no vale para quien pide la entera: espera a que acabe y hace la suya.
+            if (!(estado.get(cuentaId).soloEntrada && !soloEntrada)) return enCurso;
+            await enCurso.catch(() => {});
+            return sincronizar(cuentaId, { soloEntrada });
+        }
         const hasta = estado.get(cuentaId)?.cuotaHasta ?? 0;
         if (hasta > ahora()) return { nuevos: [], esperando: true, esperaMs: hasta - ahora() };
         const tarea = (async () => {
-            const r = await pasadaCuenta(cuenta);
-            anotar(cuentaId, { ultimo: ahora(), error: null, corriendo: null, cuotaHasta: 0, intentosCuota: 0 });
+            const r = await pasadaCuenta(cuenta, { soloEntrada });
+            anotar(cuentaId, { ultimo: ahora(), error: null, corriendo: null, soloEntrada: false, cuotaHasta: 0, intentosCuota: 0 });
             return r;
         })().catch(e => {
             const previo = estado.get(cuentaId)?.intentosCuota ?? 0;
@@ -697,17 +739,17 @@ export function crearSincronizador({
                 // 403 de cuota o 429: espera creciente con azar (y la de Google, si la dice). Nada de volver a los 15 s.
                 const espera = e.reintentarDespues
                     ?? esperaCreciente({ intento: previo, baseMs: cuotaBaseMs, maxMs: cuotaMaxMs, minimoMs: cuotaBaseMs, azar });
-                anotar(cuentaId, { ultimo: ahora(), error: e.message, corriendo: null, cuotaHasta: ahora() + espera, intentosCuota: previo + 1 });
+                anotar(cuentaId, { ultimo: ahora(), error: e.message, corriendo: null, soloEntrada: false, cuotaHasta: ahora() + espera, intentosCuota: previo + 1 });
                 log("Gmail pide esperar por cuota: la cuenta se para un rato", {
                     cuenta: cuentaId, esperaMs: espera, intento: previo + 1, error: e.message
                 });
             } else {
-                anotar(cuentaId, { ultimo: ahora(), error: e.message, corriendo: null });
+                anotar(cuentaId, { ultimo: ahora(), error: e.message, corriendo: null, soloEntrada: false });
             }
             log("falló la sincronización de una cuenta", { cuenta: cuentaId, error: e.message });
             throw e;
         });
-        anotar(cuentaId, { corriendo: tarea });
+        anotar(cuentaId, { corriendo: tarea, soloEntrada });
         return tarea;
     }
 
@@ -728,58 +770,131 @@ export function crearSincronizador({
 
     // --- el bucle de IMAP IDLE ---------------------------------------------------------------------------------------
 
-    /** Mantiene un IDLE por cuenta IMAP: el correo nuevo llega al momento en vez de esperar a la pasada. */
+    /**
+     * Mantiene un IDLE por cuenta IMAP: el correo nuevo (y lo borrado o marcado en otro sitio) llega al momento en vez de esperar al
+     * reloj. La sesión en IDLE solo escucha; lo que oye pide una pasada de la entrada, que corre en otra conexión mientras el IDLE
+     * sigue en marcha, así que no hay un hueco entre «terminé de mirar» y «vuelvo a escuchar» por donde se cuele un correo.
+     */
     function vigilarCuenta(cuenta) {
         let vivo = true;
         let cli = null;
         let hecho = null;
+        /** Caídas seguidas sin que la sesión llegara a ser estable: de ahí sale la espera de la reconexión. */
+        let fallos = 0;
+        let despertar = null;
+        const dormir = ms => new Promise(resolver => {
+            const reloj = setTimeout(() => {
+                despertar = null;
+                resolver();
+            }, ms);
+            despertar = () => {
+                clearTimeout(reloj);
+                despertar = null;
+                resolver();
+            };
+        });
+
+        // --- lo que pide el IDLE: una pasada de la entrada, con las ráfagas juntas y sin solaparse ---
+        let agrupando = null;
+        let enMarcha = false;
+        let repetir = false;
+        const correrPasadas = async () => {
+            if (enMarcha) {
+                repetir = true;
+                return;
+            }
+            enMarcha = true;
+            try {
+                do {
+                    repetir = false;
+                    // Si hay una pasada en curso (el reloj, o la anterior) puede que ya haya mirado la entrada: se espera a que acabe y
+                    // se hace otra, que empieza después del aviso.
+                    const enCurso = estado.get(cuenta.id)?.corriendo;
+                    if (enCurso) await enCurso.catch(() => {});
+                    if (!vivo) return;
+                    try {
+                        await sincronizar(cuenta.id, { soloEntrada: true });
+                    } catch (e) {
+                        log("la pasada que pidió la vigilancia falló; el reloj la repetirá", { cuenta: cuenta.id, error: e.message });
+                    }
+                    if (repetir && vivo) await dormir(agruparMs);
+                } while (repetir && vivo);
+            } finally {
+                enMarcha = false;
+            }
+        };
+        const pedirPasada = () => {
+            if (!vivo || agrupando) return;
+            agrupando = setTimeout(() => {
+                agrupando = null;
+                correrPasadas();
+            }, agruparMs);
+        };
+
+        const cerrarSesion = async () => {
+            const sesion = cli;
+            cli = null;
+            try {
+                await sesion?.cerrar();
+            } catch {
+                /* ya estaba */
+            }
+        };
+
         const ciclo = async () => {
             while (vivo) {
+                const inicio = ahora();
                 try {
                     cli = await conectores.imap(cuenta);
-                    // Si han pedido parar mientras se conectaba: se suelta la sesión (LOGOUT) en vez de quedarse 25 minutos en
-                    // IDLE con el servicio parado.
-                    if (!vivo) {
-                        await cli.cerrar().catch(() => {});
-                        return;
-                    }
+                    // Si han pedido parar mientras se conectaba: se suelta la sesión (LOGOUT) en vez de quedarse en IDLE con el
+                    // servicio parado.
+                    if (!vivo) return await cerrarSesion();
                     if (cli.capacidades && !cli.capacidades.has("IDLE")) {
-                        // Sin IDLE no hay nada que esperar: se deja la pasada normal y no se reintenta cada 15 s.
-                        log("el servidor IMAP no anuncia IDLE: se sincroniza con el reloj", { cuenta: cuenta.id });
-                        await cli.cerrar().catch(() => {});
+                        // Sin IDLE no hay nada que esperar: la entrada se mira con un reloj corto (no con el de 5 min), y no se reintenta.
+                        log("el servidor IMAP no anuncia IDLE: se mira la entrada con el reloj", { cuenta: cuenta.id, cadaMs: cadaSinIdleMs });
+                        await cerrarSesion();
+                        sinIdle(cuenta);
                         return;
                     }
                     const entrada = almacen.rutaDeUso(cuenta.id, "entrada") ?? "INBOX";
                     await cli.abrir(entrada, { escritura: false });
-                    if (!vivo) {
-                        await cli.cerrar().catch(() => {});
-                        return;
-                    }
-                    const eventos = await cli.vigilar({ duranteMs: vigilarMs });
-                    await cli.cerrar();
-                    cli = null;
+                    if (!vivo) return await cerrarSesion();
+                    await cli.vigilar({
+                        duranteMs: vigilarMs, plazoDoneMs, conMapa: false,
+                        // Al entrar (y al reentrar tras una caída o al renovar la ventana) se mira la entrada: lo que llegó mientras no
+                        // se escuchaba se ve igual. Y cada cosa que diga el servidor, también.
+                        alEmpezar: () => {
+                            anotar(cuenta.id, { vigilancia: "idle" });
+                            pedirPasada();
+                        },
+                        alEvento: pedirPasada
+                    });
+                    const seguia = cli?.conectado === true;
+                    await cerrarSesion();
                     if (!vivo) return;
-                    if (eventos?.length) await sincronizar(cuenta.id).catch(() => {});
+                    // Se acabó la ventana y la conexión estaba bien: se vuelve a entrar sin más. Si el servidor se despidió o la
+                    // conexión se cayó, es una caída como cualquier otra.
+                    if (seguia) {
+                        fallos = 0;
+                        continue;
+                    }
+                    log("el servidor cerró la vigilancia; se reconecta", { cuenta: cuenta.id });
                 } catch (e) {
                     if (!vivo) return;
                     if (/IDLE/i.test(String(e.message))) {
-                        log("esta cuenta no puede vigilarse (IDLE): se sincroniza con el reloj", { cuenta: cuenta.id, error: e.message });
-                        try {
-                            await cli?.cerrar();
-                        } catch {
-                            /* ya estaba */
-                        }
+                        log("esta cuenta no puede vigilarse (IDLE): se mira la entrada con el reloj", { cuenta: cuenta.id, error: e.message });
+                        await cerrarSesion();
+                        sinIdle(cuenta);
                         return;
                     }
                     log("se cortó la vigilancia de una cuenta; se reintenta", { cuenta: cuenta.id, error: e.message });
-                    try {
-                        await cli?.cerrar();
-                    } catch {
-                        /* ya estaba */
-                    }
-                    cli = null;
-                    await new Promise(r => setTimeout(r, 15_000));
+                    await cerrarSesion();
                 }
+                // Caída: espera creciente con azar. Una sesión que aguantó (`sesionEstableMs`) no cuenta como fallo seguido.
+                fallos = ahora() - inicio >= sesionEstableMs ? 1 : fallos + 1;
+                const espera = esperaCreciente({ intento: fallos - 1, baseMs: reintentoBaseMs, maxMs: reintentoMaxMs, minimoMs: 1, azar });
+                anotar(cuenta.id, { vigilancia: "reconectando" });
+                await dormir(espera);
             }
         };
         // Al parar: `vivo = false` y se suelta el IDLE (`DONE`), para que `vigilar` vuelva y el propio bucle haga el LOGOUT
@@ -788,6 +903,9 @@ export function crearSincronizador({
         idle.set(cuenta.id, {
             parar: () => {
                 vivo = false;
+                if (agrupando) clearTimeout(agrupando);
+                agrupando = null;
+                despertar?.();
                 try {
                     cli?.pararVigilancia?.();
                 } catch {
@@ -797,6 +915,21 @@ export function crearSincronizador({
             }
         });
         hecho = ciclo().catch(() => {});
+    }
+
+    /**
+     * Una cuenta cuyo servidor no da IDLE: la pasada entera sigue con su reloj de siempre y la entrada se mira, además, con uno mucho
+     * más corto. (La vigilancia lo avisó una vez y no vuelve a intentarlo.)
+     */
+    function sinIdle(cuenta) {
+        anotar(cuenta.id, { vigilancia: "reloj" });
+        const pararEntera = seguidas.get(cuenta.id);
+        if (parado || !pararEntera) return;
+        const pararEntrada = unReloj(cadaSinIdleMs, () => sincronizar(cuenta.id, { soloEntrada: true }));
+        seguidas.set(cuenta.id, () => {
+            pararEntera();
+            pararEntrada();
+        });
     }
 
     /**
@@ -887,7 +1020,10 @@ export function crearSincronizador({
                 ...(almacen.estado(`gmail:inicial-cortada:${c.id}`) ? { inicialCortada: almacen.estado(`gmail:inicial-cortada:${c.id}`) } : {}),
                 // Los metadatos que quedaron pendientes: antes no se veían y se tiraban sin aviso al pasar de 500.
                 ...(c.tipo === "gmail" ? { pendientes: pendientesDe(c) } : {}),
-                carpeta: c.tipo === "gmail" ? null : almacen.rutaDeUso(c.id, "entrada")
+                carpeta: c.tipo === "gmail" ? null : almacen.rutaDeUso(c.id, "entrada"),
+                // Cómo se entera del correo nuevo una cuenta IMAP: `idle` (al momento), `reloj` (su servidor no da IDLE) o
+                // `reconectando` (la vigilancia se cayó y vuelve con una espera creciente). En Gmail, el reloj del historial.
+                ...(c.tipo === "imap" && e.vigilancia ? { vigilancia: e.vigilancia } : {})
             }];
         }));
 

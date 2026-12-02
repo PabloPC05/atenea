@@ -137,10 +137,10 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `cuentas` | `leer` | — | la lista de cuentas |
 | `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos, siguiente }` con `con_total` (`despues` para la página siguiente) |
 | `correos` | `leer` | — | `{ correos, siguiente }` |
-| `leer` | `leer`¹ | `id` (o `ids`) | el correo entero, o una lista con el error de cada uno (hasta 20); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados»), `html` y, si su `c_` está repetido en la cuenta, `copia` |
-| `hilo` | `leer` | `id` | `[ { id, id_c, fecha, de, para, asunto, texto } ]` |
-| `adjunto` | `leer` | `id`, `indice` | `{ nombre, tipo, tamano, contenido (base64) }` |
-| `guardar_adjunto` | `gestionar` | `id`, `indice` | `{ guardado, ruta, tamano }` |
+| `leer` | `leer`¹ | `id` (o `ids`) | el correo entero (`{ id, id_c, cuenta, fecha, de, para, cc, asunto, texto, html, adjuntos, carpetas, destacado, mensajes_en_hilo, cita }`), o una lista con el de cada uno (hasta 20, con su error si falla); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados»), `html` y, si su `c_` está repetido en la cuenta, `copia` |
+| `hilo` | `leer` | `id` | `[ { id, id_c, cuenta, fecha, de, para, asunto, texto } ]` |
+| `adjunto` | `leer` | `id`, `indice` | un adjunto de texto (`text/*`, JSON, XML, CSV, calendario): `{ nombre, tipo, texto }`; cualquier otro: `{ nombre, tipo, tamano, base64 }` |
+| `guardar_adjunto` | `gestionar` | `id`, `indice` | **no escribe nada**: da los bytes y dónde dejarlos, `{ nombre, tipo, tamano, base64, carpeta, para: "archivos" }`, y quien llama (la CLI) los guarda en Archivos |
 | `mover` | `gestionar` | `ids`, `destino` | `{ hechos, errores }`; si no se hizo ninguno, un error (ver [Una escritura que no hizo nada](#una-escritura-que-no-hizo-nada)) |
 | `etiquetar` | `gestionar` | `ids`, `carpeta` | igual que `mover` |
 | `marcar` | `gestionar` | `ids` | igual que `mover`; un id que no está va en `errores` y no tira los demás |
@@ -148,31 +148,31 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `crear_carpeta` | `gestionar` | `nombre` | `{ hechos, errores }` |
 | `renombrar_carpeta` | `gestionar` | `carpeta`, `nombre` | `{ hechos, errores }` |
 | `borrar_carpeta` | `gestionar` | `carpeta` | `{ hechos, errores }` |
-| `enviar` | `enviar` | `para`, `asunto` | `{ id, id_c, envio, estado, de, para, retiene_hasta, deshacer }` (ver [Envíos](#envíos)) |
+| `enviar` | `enviar` | `para`, `asunto` | `{ id, id_c, envio, estado, de, para }`, y `retiene_hasta` y `deshacer` si queda retenido, y un `aviso` en español si hay algo que decir (ver [Envíos](#envíos)) |
 | `guardar_borrador` | `enviar` | — | `{ id, id_c, version, borrador, de, para }` |
 | `leer_borrador` | `leer` | `id` | el borrador entero, con `cco` y `version` |
 | `enviar_borrador` | `enviar` | `id` | `{ id, id_c, estado: "enviado" }` (Gmail; por IMAP todavía no) |
-| `borrar_borrador` | `enviar` | `id` | `{ id, id_c, estado: "borrado" }` |
-| `preparar` | `leer` | `id` | la respuesta o el reenvío montados: `para`, `cc`, `asunto`, `citado`, `enRespuestaA`, `referencias` |
+| `borrar_borrador` | `enviar` | `id` | `{ hechos: [id_c], errores: [] }` |
+| `preparar` | `leer` | `id` | la respuesta o el reenvío montados: `{ modo, para, cc, asunto, citado, enRespuestaA, referencias, hilo, deSugerido, adjuntos }` |
 | `sin_confirmar` | `leer` | — | `{ cuantos, envios }` |
 | `descartar_sin_confirmar` | `gestionar` | — | `{ descartados }` |
 | `reglas` | `leer` | — | la lista de reglas |
 | `crear_regla` | `gestionar` | — | la regla creada |
 | `editar_regla` | `gestionar` | `id` | la regla editada |
 | `borrar_regla` | `gestionar` | `id` | `{ borrada }` |
-| `aplicar_regla` | `gestionar` | `id` | `{ aplicada, hechos, errores }` |
+| `aplicar_regla` | `gestionar` | `id` (y `limite`: cuántos correos de Recibidos mira por cuenta, 300 por defecto y 2000 como mucho) | `{ revisados, aplicada_a, mirados, aplicados, errores? }`: `revisados` = `mirados` (los que ha mirado) y `aplicada_a` = `aplicados` (a cuántos se la aplicó de verdad; los dos nombres valen lo mismo). Lo que no se pudo (modo solo lectura, un rechazo del proveedor, una escritura que quedó en la cola) va en `errores: [ { id, error } ]`, que solo está si hay alguno |
 | `responder` | `enviar` | `id` | como `enviar` (no rellena nada: los datos se sacan antes con `preparar`) |
 | `reenviar` | `enviar` | `id`, `para` | como `enviar` |
 | `resolver` | `leer` | `id` | la ficha para citar |
-| `usos` | `leer` | `id` | `{ id, cita, usos }` |
-| `envios` | `leer` | — | la lista de envíos |
+| `usos` | `leer` | `id` | `{ id, cita, usos }`, y un `aviso` si esta instalación no tiene la memoria conectada |
+| `envios` | `leer` | — | la lista de envíos (`[ { envio, id, estado, cuenta, creado, retiene_hasta?, de, para, asunto, intentos } ]`; por `GET /envios`, la misma lista dentro de `{ envios }`) |
 | `deshacer_envio` | `enviar` | `id` | `{ deshecho, envio, id, estado }` |
 | `reenviar_envio` | `enviar` | `id` | `{ envio, id, estado }`: manda otra vez un envío **dudoso** (lo decide el dueño) |
 | `descartar_envio` | `enviar` | `id` | `{ descartado, envio, id, estado: "descartado" }` |
 | `borradores` | `leer` | — | la lista de borradores |
 | `al_dia` | `gestionar` | — | `{ [cuenta]: { nuevos, error?, esperaMs? } }`: con `cuenta`, solo esa (si no existe, `404 no_esta` y no se sincroniza ninguna); sin ella, todas |
 | `salud` | `leer` | — | como `GET /salud` |
-| `eventos` | `leer` | — | (por la API es un flujo SSE; como acción, los últimos) |
+| `eventos` | `leer` | — | **no es una acción**: solo existe como flujo SSE, `GET /eventos` (ver [Eventos](#eventos)) |
 
 ¹ `leer` con `marcar_leido` **escribe** en el buzón: pide `gestionar`, no `leer`. Es la única acción de lectura que cambia algo, y
 el servidor decide con la misma función que comprueba el permiso, así que lo que se comprueba y lo que se hace no pueden discrepar.
@@ -306,9 +306,29 @@ data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":
   puerta necesita para interrumpir: su centinela solo manda el aviso al iPhone cuando los `datos` de un evento traen `aviso` con un
   `titulo`. Un correo nuevo: el título es el remitente y el cuerpo, el asunto (o el extracto si no tiene asunto). Varios: el título
   es «N correos nuevos» y el cuerpo, el asunto del más reciente.
+- `correo_cambiado` es lo que **cambió o se borró en otro sitio** (leído o destacado en el móvil, un correo borrado desde otro
+  cliente): `datos: { cuantos, borrados, cambiados }`. **No lleva `aviso`**: un borrado no es una noticia para el iPhone. Las
+  ventanas lo usan para refrescar la lista y los no leídos. Sale una vez por cada cambio (es el estado el que cambia, no un reloj).
 - Hay un cupo de flujos abiertos aparte del de peticiones: si se llena, `503 demasiados_flujos`.
 - Un latido cada 25 s para que no se caiga la conexión. El latido **no** revalida la firma: el flujo vive hasta que la puerta
   cierra la conexión (es la única que sabe si un dispositivo o una sesión siguen valiendo).
+
+### Cuándo llega
+
+El correo nuevo —y lo borrado o marcado en otro sitio— se ve **en segundos**, con su evento y su aviso, una sola vez:
+
+- **IMAP**: una sesión `IDLE` por cuenta vigila la entrada. En cuanto el servidor dice algo (`EXISTS`, `EXPUNGE`, `FETCH`) se hace una
+  pasada de la entrada en otra conexión (las ráfagas se juntan en una sola pasada: 300 ms). No hace falta que acabe la ventana del
+  IDLE (10 min, que se renueva sola). Al entrar en IDLE —también tras una caída— se hace una pasada, así que lo que llegó mientras no
+  se escuchaba se ve igual. **Si la conexión se cae o se queda muda** (no contesta al `DONE` en 30 s), se corta y se reconecta con una
+  espera creciente con azar (15 s, 30 s, 1 min… hasta 5 min; una sesión que dura un minuto empieza de cero): un servidor que no
+  contesta no recibe una conexión nueva por segundo. Un servidor que **no anuncia IDLE** se sincroniza con un reloj corto de la entrada
+  (`ATENEA_CORREO_CADA_SIN_IDLE`, 60 s) y nunca se intenta vigilar. Las demás carpetas las ve la pasada entera (`ATENEA_CORREO_CADA_IMAP`,
+  5 min). `GET /salud` dice cómo se entera cada cuenta IMAP: `vigilancia: "idle" | "reloj" | "reconectando"`.
+- **Gmail** (por API, que no tiene IDLE): se pregunta por el historial cada `ATENEA_CORREO_CADA_GMAIL` (15 s), una llamada barata
+  que casi siempre vuelve vacía (y `al_dia` la fuerza al momento). Tarda, como mucho, eso; si Google pide esperar por cuota, la cuenta espera.
+- Venga por IDLE o por el reloj, un correo es **un solo evento y un solo aviso**: lo que ya está en la copia no se vuelve a avisar, y dos
+  pasadas nunca corren a la vez (lo que llega durante una pide otra después, no se pierde).
 
 ## Límites
 
@@ -340,6 +360,8 @@ esa lista), esto es lo que **no** es igual:
 | Prefijo | `/api/v1/correo/…` | el mismo, y también `/api/v1/…` y `/…` (la puerta quita lo que quiera) |
 | Socket de la caja y claves TCP | sí | fuera: la puerta es la única que habla con las apps |
 | Evento de correo nuevo | `nuevo` | `correo_nuevo`, con ids `c_`, `datos.avisar: true` y `datos.aviso: { titulo, cuerpo }` |
+| Cambios en otro sitio | no | `correo_cambiado` (`datos: { cuantos, borrados, cambiados }`, sin aviso) |
+| Llegada del correo | IDLE y relojes | IDLE que avisa según llega (segundos), reconexión con espera creciente y reloj corto sin IDLE (ver [Cuándo llega](#cuándo-llega)) |
 | `buscar` | solo la copia | la copia, y `buscar --servidor` fuerza una pasada (salvo en solo lectura) |
 | Modo solo lectura | sí | sí, y cubre también las carpetas y `buscar --servidor`; la cola no corre |
 | Cuota de Gmail | cupo y espera | igual, y un 403 en los metadatos **para la cuenta** (no se apunta el `historyId`); la lista de pendientes se ve en `/salud` |
