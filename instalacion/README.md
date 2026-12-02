@@ -18,12 +18,12 @@ Lo que es Atenea y lo que cumple cada pieza está en el [contrato](../docs/CONTR
 - Los **repos de las piezas** en el servidor (o a mano por Nix): este repo y los de `atenea-correo`, `atenea-archivos` y
   `atenea-memoria`.
 
-> **Aviso de estado:** esto está escrito contra el contrato **v0.5**. Cada pieza se construye desde su repo y **cada una lee
-> sus propias variables**, las de su servidor: `ATENEA_CORREO_*` en el correo, `ATENEA_ARCHIVOS_*` en los archivos, el
-> `config.toml` en la memoria y `ATENEA_CONFIG`/`ATENEA_ORIGEN`/`ATENEA_CONFIAR_PROXY` en la puerta. La puerta (el código y su
-> `puerta/Dockerfile`) llega con la rama `fase-1` de este repo: hasta que esté fusionada, este compose apunta a donde va y no
-> hay imagen de la puerta. Lo que sí se comprueba hoy es que el compose y el módulo son válidos y dejan lo que cada servidor
-> espera (`pruebas/`).
+> **Aviso de estado:** cada pieza se construye desde su repo y **cada una lee sus propias variables**, las de su servidor:
+> `ATENEA_CORREO_*` en el correo, `ATENEA_ARCHIVOS_*` en los archivos, el `config.toml` en la memoria y
+> `ATENEA_CONFIG`/`ATENEA_ORIGEN`/`ATENEA_CONFIAR_PROXY` en la puerta. La puerta (el código y su `puerta/Dockerfile`) llega con
+> la rama `fase-1` de este repo: hasta que esté fusionada en la que clones, ese repo no trae `puerta/` y no hay imagen de la
+> puerta. Con las cuatro imágenes construidas desde sus ramas, el compose se levantó entero y se probó de punta a punta (ver
+> «Lo que esta carpeta no puede comprobar sola», más abajo).
 
 ### Dónde pone cada repo su imagen
 
@@ -85,7 +85,7 @@ tocan desde el `.env`.
 ./generar-secretos.sh
 ```
 
-Crea **una clave por app** (contrato §4.4), con 32 bytes al azar cada una, en 0600 (y la carpeta, 0700):
+Crea **una clave por app** (contrato §4.4), con 32 bytes al azar cada una, en 0644 y con la carpeta en 0700:
 
 | Archivo | Quién la usa |
 |---|---|
@@ -95,6 +95,12 @@ Crea **una clave por app** (contrato §4.4), con 32 bytes al azar cada una, en 0
 
 No sirven la una para la otra: si se filtra una, solo se rota esa y las demás siguen. La carpeta no se publica nunca (tiene
 su `.gitignore`).
+
+**Por qué 0644 y no 0600:** los contenedores no corren con tu usuario (la puerta y la memoria, con el 10001; el correo y los
+archivos, con el 1000 de `node`) y Docker monta cada archivo tal cual, sin cambiarle dueño ni modo. Con 0600 no podrían
+leerlo: la puerta se quedaría en bucle de reinicio con `EACCES` en el registro. Lo que protege las claves es la carpeta, en
+0700: nadie más de la máquina llega a ellas. Si ya tenías las claves en 0600, vuelve a pasar `./generar-secretos.sh` (no las
+cambia, solo les arregla el modo).
 
 La puerta firma con la de cada app, y las lee del `puerta.json` que se monta (`puerta.json.ejemplo` si no dices otra cosa):
 
@@ -106,7 +112,8 @@ La puerta firma con la de cada app, y las lee del `puerta.json` que se monta (`p
 La de los archivos lleva además `/api/v1/archivos/compartido/*` con `GET`, `HEAD` y `PUT` (los enlaces para descargar y para
 subir), y la de la memoria no lleva ninguna (no tiene web).
 
-Si quieres avisos al iPhone, deja además la clave `.p8` de APNs en `secretos/apns-clave.p8` (contrato §8) y levanta con el
+Si quieres avisos al iPhone, deja además la clave `.p8` de APNs en `secretos/apns-clave.p8` (contrato §8; `generar-secretos.sh`
+le pone el mismo 0644, por lo mismo) y levanta con el
 compose de los avisos, que añade solo ese archivo (no la carpeta entera):
 
 ```sh
@@ -149,10 +156,18 @@ app en bucle de reinicio.
 ### 6. La primera passkey
 
 La primera vez que arranca, la puerta da un **código de un solo uso** para registrar la primera passkey (contrato §4.1). Lo
-deja en su registro:
+deja en su registro, con letras y guiones (`9MYQ-4R9P-NVYK`) y 30 minutos de vida:
 
 ```sh
-docker compose logs puerta | grep -i -m1 codigo
+docker compose logs --no-log-prefix puerta | grep -A3 "Abre https"
+```
+
+Si caduca, pide otro con la orden de la instalación (mientras no haya ninguna passkey, un reinicio de la puerta también da
+uno nuevo). Y si pierdes la passkey, la misma orden da el enlace de recuperación, de un solo uso:
+
+```sh
+docker compose exec puerta node puerta/dist/main.js orden codigo-arranque
+docker compose exec puerta node puerta/dist/main.js orden enlace-recuperacion
 ```
 
 Abre `https://atenea.tudominio.com`, registra la passkey con ese código y, desde la web, añade los dispositivos que quieras
@@ -298,6 +313,7 @@ La memoria son notas en Markdown con git (contrato §1): su carpeta es también 
 |---|---|
 | `docker compose up` dice que falta `ATENEA_DOMINIO` | No hay `.env` o está vacío: `cp .env.ejemplo .env` y pon el dominio. |
 | La puerta no arranca y habla de la clave de una app | Falta `secretos/clave-<app>` o no lo puede leer: `./generar-secretos.sh`. |
+| `EACCES` al abrir `/run/secrets/clave_…` (la puerta o la memoria reiniciándose) | Las claves están en 0600: el contenedor no corre con tu usuario y no las lee. `./generar-secretos.sh` las deja en 0644 (con la carpeta en 0700). |
 | La puerta dice que no puede leer su configuración | No está el `puerta.json` que monta (`ATENEA_CONFIG_PUERTA`): el de ejemplo ya vale. |
 | La memoria arranca pero la puerta no la alcanza | Su `config.toml` no lleva `[atenea]`, o el puerto no es el 8781: sin esa tabla no hay escucha de Atenea. |
 | Los archivos no arrancan y hablan de la clave de firma | `ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO` tiene que ser el archivo del secreto (`/run/secrets/clave_archivos`). |
@@ -318,14 +334,18 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
 
 - **Las imágenes de las piezas**: la del correo y la de la memoria están en la raíz de su repo, y la de los archivos en
   `servidor/`; sus `Dockerfile` los mantienen sus repos. El compose los apunta y la prueba comprueba que son esos.
-- **La puerta**: su código y su `Dockerfile` llegan con la rama `fase-1` de este repo. Hasta que esté fusionada, el servicio
-  `puerta` del compose no se puede construir; lo demás sí.
-- **El usuario de los contenedores**: lo decide cada imagen. Aquí no se fuerza uno (`user:`) porque los volúmenes de datos
-  serían del que arranca; sí se quitan capacidades, se pone el sistema de archivos de solo lectura y `no-new-privileges`.
+- **La puerta**: su código y su `Dockerfile` llegan con la rama `fase-1` de este repo. Hasta que esté fusionada en la rama que
+  clones, el servicio `puerta` del compose no se puede construir; lo demás sí.
+- **El usuario de los contenedores**: lo decide cada imagen (la puerta y la memoria, el 10001; el correo y los archivos, el
+  1000 de `node`; ninguno es root). Aquí no se fuerza uno (`user:`) porque los volúmenes de datos serían del que arranca; sí
+  se quitan capacidades, se pone el sistema de archivos de solo lectura y `no-new-privileges`.
 - **La primera passkey y el código de un solo uso** son de la puerta; esta guía dice dónde sale, no cómo se genera.
-- **Esto no se ha levantado entero**: se comprueba que el compose deja lo que cada servidor espera, que la comprobación no
-  es ciega (se le meten fallos a propósito y los tiene que ver) y que el módulo de NixOS evalúa el sistema entero y deja lo
-  que tiene que dejar. No que las cuatro apps estén terminadas.
+- **Lo que sí se levantó entero (Docker):** las cuatro imágenes se construyeron desde sus repos y `docker compose up` las dejó
+  `healthy` siguiendo esta guía; por la puerta se probó `/salud`, el primer arranque, emparejar un agente y, con el comando,
+  buscar, crear una carpeta, subir un archivo (también uno de 20 MiB, por trozos), bajarlo por su enlace con el mismo sha256 y
+  crear una nota; `down` y `up` (y un `docker kill` de las cuatro) no pierden nada; solo la puerta publica puerto, y en
+  `127.0.0.1`; ningún contenedor es root ni tiene capacidades; y las claves no salen en `docker inspect` ni en los registros.
+  **Con NixOS no**: el módulo se evalúa (`pruebas/nix-eval.sh`) pero no se ha levantado una máquina con él.
 
 ## Las pruebas de esta carpeta
 
@@ -334,7 +354,8 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
 ./pruebas/nix-eval.sh          # el módulo: el sistema entero evalúa y cada servicio deja lo suyo
 ```
 
-- **`compose-config.sh`** crea las tres claves con `generar-secretos.sh` en una carpeta temporal (sin tocar `secretos/`),
+- **`compose-config.sh`** crea las tres claves con `generar-secretos.sh` en una carpeta temporal (sin tocar `secretos/`) y mira sus permisos (carpeta
+  0700, claves 0644 y distintas),
   resuelve el compose (`docker compose config --format json`) y comprueba: que cada pieza se construye con el `Dockerfile`
   de su repo, que cada app lee **sus** variables y ninguna de la instalación vieja (`ATENEA_PUERTO`, `ATENEA_DATOS`,
   `ATENEA_CLAVE_COMPARTIDA_ARCHIVO`…), que cada una tiene su clave y la puerta las tres, que la puerta monta su
@@ -367,7 +388,7 @@ reales.
 | `puerta.json.ejemplo` | La configuración de la puerta: las tres apps, su `claveArchivo` y sus rutas públicas. |
 | `memoria.toml.ejemplo` | La configuración de la memoria: `data_dir`, `[listen]` y `[atenea]` (con `key_file`, `address` y `port = 8781`). |
 | `.env.ejemplo` | Lo que se puede cambiar (dominio, rutas de los repos, puerto y los archivos de configuración). Se copia a `.env`. |
-| `generar-secretos.sh` | Crea `secretos/clave-correo`, `clave-archivos` y `clave-memoria`, cada una en 0600, con la carpeta en 0700. |
+| `generar-secretos.sh` | Crea `secretos/clave-correo`, `clave-archivos` y `clave-memoria`, cada una en 0644, con la carpeta en 0700. |
 | `Caddyfile.ejemplo` | El proxy con HTTPS delante de la puerta (una sola dirección, contrato §3). |
 | `flake.nix` + `nix/modulo.nix` | El módulo de NixOS que enciende las cuatro piezas juntas, con la configuración real de cada una. |
 | `ejemplo/flake.nix` + `ejemplo/configuracion.nix` | Un flake completo de ejemplo: cada pieza como entrada, sus paquetes al módulo, y un `configuration.nix` de mentira para que evalúe tal cual. |
