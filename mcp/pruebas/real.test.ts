@@ -172,7 +172,9 @@ if (!piezas) {
 					assert.ok(c.cliente.getServerCapabilities()?.tools, "dice que tiene herramientas");
 					assert.match(c.cliente.getInstructions() ?? "", /atenea_buscar/, "las instrucciones orientan al modelo");
 					const { tools } = await c.cliente.listTools();
-					assert.equal(tools.length, 33);
+					// 34 por stdio; por HTTP, 33: `atenea_archivos_bajar` escribe en el disco del servidor y ahí va apagada.
+					assert.equal(tools.length, transporte === "stdio" ? 34 : 33);
+					assert.equal(tools.some((h) => h.name === "atenea_archivos_bajar"), transporte === "stdio");
 					await c.cliente.ping();
 					await c.cerrar();
 				});
@@ -291,7 +293,7 @@ if (!piezas) {
 					for (const prohibida of ["atenea_correo_borrar", "atenea_correo_marcar", "atenea_archivos_subir", "atenea_memoria_crear"]) {
 						assert.ok(!e.nombres.includes(prohibida), `enviar ve ${prohibida}`);
 					}
-					assert.equal(g.nombres.length, 33);
+					assert.equal(g.nombres.length, transporte === "stdio" ? 34 : 33);
 					assert.ok(l.nombres.length < e.nombres.length && e.nombres.length < g.nombres.length);
 					await l.c.cerrar();
 					await e.c.cerrar();
@@ -413,10 +415,8 @@ if (!piezas) {
 				assert.deepEqual((inst.juguetes.smtp.recibidos[antes] as { para: string[] }).para, ["luis@ejemplo.com"]);
 			});
 
-			// HALLAZGO (comando/src/capacidades.ts, no es del MCP): `preparar` de Correo da `para` como `{ name, address }`, y el comando lo
-			// pasa tal cual a `responder`, que solo acepta cadenas: responder a un correo que iba a más gente falla. Se deja como «todo»:
-			// la prueba corre y enseña el fallo, pero no rompe la suite hasta que se arregle donde toca.
-			it("correo: responder a un correo que iba a más gente (da «para» como objetos)", { todo: "lo arregla el comando: normalizar `para` y `cc` a cadenas" }, async () => {
+			// Antes fallaba: `preparar` de Correo da `para` como `{ name, address }` y `responder` solo acepta cadenas (lo arregla el comando).
+			it("correo: responder a un correo que iba a más gente (`preparar` da «para» como objetos)", async () => {
 				const l = await llamar(c, "atenea_correo_listar");
 				const grupo = (l.structuredContent?.correos as Array<{ id: string; asunto: string }>).find((x) => x.asunto === "Cena del grupo")!;
 				const r = await llamar(c, "atenea_correo_responder", { correo: grupo.id, texto: "Me apunto", confirmar: true });
@@ -675,11 +675,23 @@ if (!piezas) {
 				const nota = await llamar(http, "atenea_memoria_crear", { nota: "temas/desde-archivo.md", archivo: origen });
 				assert.equal(nota.isError, true);
 				assert.match(texto(nota), /manda el contenido en «texto»/);
+				// Y bajar escribe en el disco del servidor: por HTTP apagado no se ofrece ni se hace (aunque el documento exista).
+				assert.ok(!(await http.cliente.listTools()).tools.some((h) => h.name === "atenea_archivos_bajar"));
+				const prohibido = join(inst.temporal, "no-debe-existir.txt");
+				const sinPermiso = await llamar(http, "atenea_archivos_bajar", { documento: "f_aaaaaaaa", a: prohibido });
+				assert.equal(sinPermiso.isError, true);
+				assert.match(texto(sinPermiso), /ATENEA_MCP_ARCHIVOS_LOCALES/);
+				assert.throws(() => readFileSync(prohibido), /ENOENT/);
 				await http.cerrar();
 
 				const encendido = await conectarHttp(gestionar.clave, { extra: { ATENEA_MCP_ARCHIVOS_LOCALES: "1" } });
 				const bien = await llamar(encendido, "atenea_archivos_subir", { archivo: origen, a: "Facturas" });
 				assert.equal(bien.isError, false, texto(bien));
+				assert.ok((await encendido.cliente.listTools()).tools.some((h) => h.name === "atenea_archivos_bajar"));
+				const bajado = join(inst.temporal, "bajado.txt");
+				const baja = await llamar(encendido, "atenea_archivos_bajar", { documento: bien.structuredContent?.id, a: bajado });
+				assert.equal(baja.isError, false, texto(baja));
+				assert.equal(readFileSync(bajado, "utf8"), "contenido\n");
 				await encendido.cerrar();
 			});
 		});

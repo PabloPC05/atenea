@@ -7,7 +7,7 @@
 import { Cliente, sinPermisos } from "../../comando/src/cliente.ts";
 import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
 import { ejecutarAccion, type Resultado } from "../../comando/src/capacidades.ts";
-import { entradaDe, herramientas, herramientaPorNombre, permitePermiso, type Herramienta } from "./herramientas.ts";
+import { entradaDe, herramientas, herramientaPorNombre, permitePermiso, TOCAN_EL_DISCO, type Herramienta } from "./herramientas.ts";
 
 export const VERSION_PROTOCOLO = "2025-06-18";
 /** Las versiones del protocolo que se hablan: se devuelve la que pide el cliente si está aquí, y si no, la última. */
@@ -227,7 +227,8 @@ export async function crearManejador(cliente: Cliente, opciones: { version?: str
 					});
 				}
 				return responder({
-					tools: actuales.map((herramienta) => ({
+					// Lo que escribe en el disco del servidor no se ofrece a una conexión que no puede usarlo (HTTP sin encender).
+					tools: actuales.filter((herramienta) => (opciones.archivosLocales ?? true) || !TOCAN_EL_DISCO.has(herramienta.nombre)).map((herramienta) => ({
 						name: herramienta.nombre,
 						title: herramienta.titulo,
 						description: herramienta.descripcion,

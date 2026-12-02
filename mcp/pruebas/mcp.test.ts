@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Cliente } from "../../comando/src/cliente.ts";
@@ -173,6 +174,24 @@ describe("las herramientas", () => {
 		assert.ok(enviar?.inputSchema.properties.simular, "las escrituras admiten simular");
 		const buscar = herramientas.find((herramienta) => herramienta.name === "atenea_buscar");
 		assert.ok(buscar?.inputSchema.required.includes("texto"));
+	});
+
+	it("«atenea_archivos_bajar» escribe en el disco del servidor: sin permiso de disco ni se ofrece ni se hace", async () => {
+		const manejador = await manejadorCon();
+		const nombres = (opciones?: { archivosLocales: boolean }) =>
+			manejador.manejar(pedir("tools/list"), opciones).then((r) => herramientasDe(r).map((herramienta) => herramienta.name));
+		assert.ok((await nombres({ archivosLocales: true })).includes("atenea_archivos_bajar"), "por stdio se ofrece");
+		assert.ok((await nombres()).includes("atenea_archivos_bajar"), "por defecto (stdio) se ofrece");
+		assert.ok(!(await nombres({ archivosLocales: false })).includes("atenea_archivos_bajar"), "por HTTP, apagada, no se ofrece");
+
+		const destino = join(temporal.raiz, "no-debe-existir.bin");
+		const antes = puerta.peticiones.length;
+		const respuesta = await manejador.manejar(llamar("atenea_archivos_bajar", { documento: "f_7k2m9xqa", a: destino }), { archivosLocales: false });
+		const { text, isError } = contenido(respuesta);
+		assert.equal(isError, true);
+		assert.match(text, /ATENEA_MCP_ARCHIVOS_LOCALES/);
+		assert.equal(existsSync(destino), false, "no se escribió nada en el disco");
+		assert.equal(puerta.peticiones.length, antes, "ni siquiera se pidió el documento");
 	});
 
 	it("con solo leer no se ofrecen las que escriben", async () => {

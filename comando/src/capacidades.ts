@@ -233,6 +233,18 @@ const HASH_SIMULADO = "<el de la nota, que se lee antes de escribir>";
 
 // --- lo que hay que saber de un correo para contestarlo ---------------------------------------
 
+/** Las direcciones de una lista de personas: acepta cadenas (`ana@ejemplo.com`) y objetos (`{ name, address }`). */
+export function direcciones(valor: unknown): string[] {
+	const lista = Array.isArray(valor) ? valor : typeof valor === "string" ? [valor] : [];
+	const salida: string[] = [];
+	for (const persona of lista) {
+		const direccion =
+			typeof persona === "string" ? persona : (persona as { address?: unknown; direccion?: unknown } | null)?.address ?? (persona as { direccion?: unknown } | null)?.direccion;
+		if (typeof direccion === "string" && direccion.trim()) salida.push(direccion.trim());
+	}
+	return salida;
+}
+
 /**
  * Lo que la app saca con `preparar` (POST, permiso `leer`): a quién, con qué asunto y con qué referencias se contesta o se
  * reenvía. Es lo que hace la web antes de llamar a `enviar`, y aquí igual. En `--simular` no se pregunta nada.
@@ -241,9 +253,12 @@ async function preparado(correo: string, modo: "responder" | "reenviar", context
 	if (!contexto.pedir) return {};
 	const datos = comoObjeto(await contexto.pedir({ metodo: "POST", ruta: `${CORREO}/preparar`, cuerpo: () => ({ id: correo, modo }) }));
 	const salida: Record<string, unknown> = {};
-	if (Array.isArray(datos.para) || typeof datos.para === "string") salida.para = datos.para;
+	// `preparar` da las personas como objetos (`{ name, address }`) y `responder`/`enviar` solo aceptan direcciones en cadena.
+	const para = direcciones(datos.para);
+	if (para.length) salida.para = para;
 	if (typeof datos.asunto === "string") salida.asunto = datos.asunto;
-	if (Array.isArray(datos.cc) && datos.cc.length) salida.cc = datos.cc;
+	const cc = direcciones(datos.cc);
+	if (cc.length) salida.cc = cc;
 	if (typeof datos.enRespuestaA === "string") salida.en_respuesta_a = datos.enRespuestaA;
 	if (Array.isArray(datos.referencias) && datos.referencias.length) salida.referencias = datos.referencias;
 	return salida;
@@ -410,7 +425,8 @@ registrar({
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
 		const lineas = elementos(datos).map((uso) => {
-			const nota = String((uso as { nota?: unknown }).nota ?? uso.id ?? "");
+			// El contrato (§6) llama `id` a la ruta de la nota; la memoria de hoy la da como `nota`. Se aceptan las dos (gana `id`).
+			const nota = String(uso.id ?? (uso as { nota?: unknown }).nota ?? "");
 			const linea = Number((uso as { linea?: unknown }).linea);
 			const donde = Number.isFinite(linea) && linea > 0 ? `${nota} · línea ${linea}` : nota;
 			const titulo = enUnaLinea(uso.titulo, 80);

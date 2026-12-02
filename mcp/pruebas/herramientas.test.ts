@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { ACCIONES } from "../../comando/src/capacidades.ts";
-import { entradaDe, herramientas, paraAgente } from "../src/herramientas.ts";
+import { entradaDe, herramientas, paraAgente, TOCAN_EL_DISCO } from "../src/herramientas.ts";
 
 const accion = (herramienta: string) => Object.values(ACCIONES).find((candidata) => candidata.herramienta === herramienta)!;
 
@@ -59,5 +59,14 @@ describe("lo que no se deja leer", () => {
 		assert.equal(entradaDe(accion("atenea_archivos_subir"), { archivo: "/etc/hostname", a: "X" }, { archivosLocales: true }).pos, "/etc/hostname");
 		// Con el texto en el propio mensaje no hay nada que apagar.
 		assert.equal(entradaDe(accion("atenea_memoria_crear"), { nota: "temas/x.md", texto: "hola" }, { archivosLocales: false }).op.texto, "hola");
+	});
+
+	it("«atenea_archivos_bajar» escribe en el disco del servidor: solo si el transporte lo permite", () => {
+		const bajar = { documento: "f_7k2m9xqa", a: "/tmp/no-debe-existir" };
+		assert.throws(() => entradaDe(accion("atenea_archivos_bajar"), bajar, { archivosLocales: false }), /ATENEA_MCP_ARCHIVOS_LOCALES/);
+		assert.equal(entradaDe(accion("atenea_archivos_bajar"), bajar, { archivosLocales: true }).pos, "f_7k2m9xqa");
+		assert.ok(TOCAN_EL_DISCO.has("atenea_archivos_bajar"));
+		// Las lecturas que no tocan el disco siguen igual.
+		assert.equal(entradaDe(accion("atenea_archivos_leer"), { documento: "f_7k2m9xqa" }, { archivosLocales: false }).pos, "f_7k2m9xqa");
 	});
 });

@@ -26,7 +26,7 @@ La configuración es la misma que la del comando (`../comando/README.md`): `ATEN
 | `ATENEA_MCP_HOST` | Dónde escucha el HTTP. Por defecto `127.0.0.1`. |
 | `ATENEA_MCP_PUERTO` | Puerto del HTTP. Por defecto 8793 (la puerta es 8790, correo 8791, archivos 8792, memoria 8781). |
 | `ATENEA_MCP_TOKEN` | El token que exige el HTTP. Si no se da, **se genera uno al arrancar y se dice por stderr**: el transporte nunca escucha sin token. |
-| `ATENEA_MCP_ARCHIVOS_LOCALES` | Si las herramientas pueden leer archivos **de la máquina del servidor** (`archivo` de `atenea_archivos_subir` y de `atenea_memoria_crear`/`escribir`). Por stdio, sí (`0` lo apaga): el cliente es un proceso que lanzó el dueño. Por HTTP, no (`1` lo enciende): quien llama puede no ser de esta máquina, y si no, un agente podría subir a Atenea cualquier archivo legible por el servidor. |
+| `ATENEA_MCP_ARCHIVOS_LOCALES` | Si las herramientas pueden **tocar archivos de la máquina del servidor**: leerlos (`archivo` de `atenea_archivos_subir` y de `atenea_memoria_crear`/`escribir`) y escribirlos (`atenea_archivos_bajar` deja el documento en el disco de aquí). Por stdio, sí (`0` lo apaga): el cliente es un proceso que lanzó el dueño. Por HTTP, no (`1` lo enciende): quien llama puede no ser de esta máquina, y si no, un agente podría subir a Atenea cualquier archivo legible por el servidor o escribir donde el servidor pueda. Apagado, `atenea_archivos_bajar` ni se lista y, si se llama, falla (uso) sin pedir nada a la puerta; para leer un documento sin tocar el disco está `atenea_leer`. |
 
 Si la configuración está mal, el servidor no arranca y lo dice por stderr con el código 3 (configuración).
 
@@ -69,7 +69,8 @@ memoria: el navegador no puede quitarse la cabecera de encima.
 | `atenea_correo_enviar`, `atenea_correo_responder`, `atenea_correo_reenviar` | enviar | Mandar correo. Hace falta **`confirmar: true`** (el resultado dice su `estado`: `enviado`, `retenido` o `dudoso`). |
 | `atenea_correo_marcar`, `atenea_correo_mover`, `atenea_correo_borrar` | gestionar | Marcar, mover, borrar (`borrar` pide **`confirmar: true`**). |
 | `atenea_archivos_listar`, `atenea_archivos_leer`, `atenea_archivos_id`, `atenea_archivos_ruta`, `atenea_archivos_carpetas` | leer | Documentos y carpetas. |
-| `atenea_archivos_subir`, `atenea_archivos_mover`, `atenea_archivos_borrar`, `atenea_archivos_carpeta` | gestionar | Cambiar archivos (`borrar` pide **`confirmar: true`**). |
+| `atenea_archivos_bajar` | leer | Baja un documento a un archivo **de la máquina del servidor MCP**, según llega (sin tope de tamaño). Solo por stdio, o por HTTP con `ATENEA_MCP_ARCHIVOS_LOCALES=1`. |
+| `atenea_archivos_subir`, `atenea_archivos_mover`, `atenea_archivos_borrar`, `atenea_archivos_carpeta` | gestionar | Cambiar archivos (`borrar` pide **`confirmar: true`**). `subir` lee un archivo del disco del servidor MCP: mismas condiciones que `bajar`. |
 | `atenea_archivos_compartir` | enviar | Enlace público. **`confirmar: true`** obligatorio. |
 | `atenea_memoria_listar`, `atenea_memoria_leer`, `atenea_memoria_buscar` | leer | Notas de la memoria. |
 | `atenea_memoria_crear`, `atenea_memoria_escribir`, `atenea_memoria_anexar`, `atenea_memoria_editar`, `atenea_memoria_mover`, `atenea_memoria_borrar` | gestionar | Escribir la memoria (`crear` para una nota nueva, `escribir` sobre la que ya está — pide su `hash`—, `editar` para trozos exactos; `borrar` pide **`confirmar: true`**). |

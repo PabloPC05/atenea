@@ -36,6 +36,17 @@ done
 [ "$(sort -u "$temporal"/clave-* | wc -l)" = 3 ] || fallar "las tres claves tienen que ser distintas"
 echo "los secretos: carpeta 0700, claves 0644 y distintas"
 
+# Con las claves en 0644, que no entren en una imagen: el `.dockerignore` de la raíz (viene de `fase-1`, con la puerta) tiene que
+# dejar fuera el `.env` y las claves. Si el archivo no está en esta rama, se avisa (no falla: lo trae esa otra rama).
+if [ -f ../.dockerignore ]; then
+	for fuera in instalacion/.env 'instalacion/secretos/clave-*' instalacion/secretos/apns-clave.p8; do
+		grep -qxF "$fuera" ../.dockerignore || fallar "el .dockerignore de la raíz no excluye $fuera: las claves (0644) podrían entrar en una imagen"
+	done
+	echo "el .dockerignore deja fuera el .env y las claves"
+else
+	echo "  ⚠ no hay .dockerignore en la raíz (viene con la rama fase-1): hay que dejarle fuera instalacion/.env, instalacion/secretos/clave-* y apns-clave.p8" >&2
+fi
+
 # 1. El compose resuelto (con una carpeta de secretos que sí tiene las tres claves).
 if ! ATENEA_SECRETOS="$temporal" docker compose --env-file .env.ejemplo config --format json >"$temporal/compose.json"; then
 	fallar "docker compose config no da el docker-compose.yml por bueno"

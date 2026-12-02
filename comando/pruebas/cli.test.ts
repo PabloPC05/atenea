@@ -343,6 +343,17 @@ describe("escrituras: --si, --simular e idempotencia", () => {
 		assert.ok(envio?.idempotencia && envio.idempotencia.length > 10, "tiene que llevar Idempotency-Key");
 	});
 
+	it("responder: lo que `preparar` da como objetos { name, address } llega a `responder` como direcciones", async () => {
+		const { codigo, salida } = await atenea(["correo", "responder", "c_3hq8z0v2k1ma", "--texto", "me apunto", "--si"]);
+		assert.equal(codigo, 0, salida);
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/responder");
+		const cuerpo = envio?.cuerpo as { para: unknown; cc: unknown; asunto: string; texto: string };
+		assert.deepEqual(cuerpo.para, ["bruno@ejemplo.com"]);
+		assert.deepEqual(cuerpo.cc, ["copia@ejemplo.com"]);
+		assert.match(cuerpo.asunto, /^RE: /);
+		assert.equal(cuerpo.texto, "me apunto");
+	});
+
 	it("--simular enseña la petición y no la manda", async () => {
 		const { codigo, salida } = await atenea(["correo", "enviar", "--para", "ana@ejemplo.com", "--texto", "hola", "--simular"]);
 		assert.equal(codigo, 0);

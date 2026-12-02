@@ -182,6 +182,13 @@ function deAccion(accion: Accion): Herramienta {
 	};
 }
 
+/**
+ * Las herramientas que escriben en el disco de la máquina donde corre el servidor MCP (`atenea_archivos_bajar` deja el
+ * archivo ahí). Como leer archivos locales, por HTTP están apagadas salvo `ATENEA_MCP_ARCHIVOS_LOCALES=1`: quien llama puede
+ * no ser de esta máquina, y no debe poder escribir en ella.
+ */
+export const TOCAN_EL_DISCO: ReadonlySet<string> = new Set(["atenea_archivos_bajar"]);
+
 /** La herramienta por su nombre (`atenea_correo_enviar`). */
 export function herramientaPorNombre(nombre: string): Herramienta | undefined {
 	return herramientas(undefined).find((herramienta) => herramienta.nombre === nombre);
@@ -205,6 +212,12 @@ export function entradaDe(accion: Accion, argumentos: Record<string, unknown>, o
 	const sinEntradaEstandar = (nombre: string) =>
 		new Fallo(`«${nombre}» no admite «-»: un servidor MCP no tiene entrada estándar que leer. Pon el contenido tal cual`, CODIGOS.uso);
 
+	if (TOCAN_EL_DISCO.has(accion.herramienta) && !archivosLocales) {
+		throw new Fallo(
+			`«${accion.clave}» escribe un archivo en la máquina donde corre el servidor MCP, y esta conexión no tiene permiso para eso (por HTTP va apagado; se enciende con ATENEA_MCP_ARCHIVOS_LOCALES=1). Para leer el documento sin bajarlo, usa atenea_leer`,
+			CODIGOS.uso
+		);
+	}
 	if (accion.posicional) {
 		const valor = argumentos[accion.posicional.nombre];
 		if (Array.isArray(valor)) pos = valor.map((trozo) => String(trozo)).join(" ").trim();

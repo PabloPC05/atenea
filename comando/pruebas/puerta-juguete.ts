@@ -668,8 +668,9 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				}
 				const reenviar = texto("modo") === "reenviar";
 				contestar(200, {
-					para: reenviar ? [] : [correo.de],
-					cc: [],
+					// Como el Correo de verdad: las personas son `{ name, address }`, no cadenas.
+					para: reenviar ? [] : [{ name: "Quien escribió", address: correo.de }],
+					cc: reenviar ? [] : [{ name: "", address: "copia@ejemplo.com" }],
 					asunto: reenviar ? `RV: ${correo.asunto}` : `RE: ${correo.asunto}`,
 					citado: correo.texto,
 					enRespuestaA: `<${correo.id}@ejemplo.com>`,
@@ -678,6 +679,12 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				return;
 			}
 			if ((resto === "/enviar" || resto === "/responder" || resto === "/reenviar") && metodo === "POST") {
+				// Y como el de verdad, `enviar`/`responder`/`reenviar` solo aceptan direcciones en cadena.
+				const personas = [cuerpoObjeto.para, cuerpoObjeto.cc].flat().filter((valor) => valor !== undefined);
+				if (personas.some((valor) => typeof valor !== "string")) {
+					responderError(respuesta, 400, "peticion_invalida", "«para» y «cc» son direcciones en cadena");
+					return;
+				}
 				const para = listaDe("para");
 				if (!para.length) {
 					responderError(respuesta, 400, "falta_para", "falta a quién enviarlo");

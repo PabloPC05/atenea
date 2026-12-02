@@ -105,6 +105,12 @@ leerlo: la puerta se quedaría en bucle de reinicio con `EACCES` en el registro.
 0700: nadie más de la máquina llega a ellas. Si ya tenías las claves en 0600, vuelve a pasar `./generar-secretos.sh` (no las
 cambia, solo les arregla el modo).
 
+**Y que no se cuelen en una imagen:** la puerta se construye con la raíz de este repo como contexto (`ATENEA_REPO_PUERTA`, `..`), y
+ahí dentro están `instalacion/.env` y `instalacion/secretos/clave-*`. Con las claves legibles (0644), un `COPY . .` en un
+Dockerfile las metería en una capa de la imagen, y quien tuviera la imagen tendría las claves. Por eso el `.dockerignore` de la
+raíz (llega con la rama `fase-1`, junto con la puerta) deja fuera `instalacion/.env` y `instalacion/secretos/clave-*`; `pruebas/compose-config.sh`
+avisa si ese archivo falta o no los excluye. La clave `.p8` de APNs también (`instalacion/secretos/apns-clave.p8`).
+
 La puerta firma con la de cada app, y las lee del `puerta.json` que se monta (`puerta.json.ejemplo` si no dices otra cosa):
 
 ```json
