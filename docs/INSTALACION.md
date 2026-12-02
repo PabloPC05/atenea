@@ -45,8 +45,9 @@ archivos sueltos: van en la base.
 | `ATENEA_CORREO_VENTANA_DIAS` | `180` | los días de la primera sincronización |
 | `ATENEA_CORREO_MAX_INICIAL` | `3000` | el tope de correos de esa primera ventana (**por correo**, no por página) |
 | `ATENEA_CORREO_CADA_GMAIL` | `15000` | cada cuánto se mira Gmail (ms) |
-| `ATENEA_CORREO_CADA_IMAP` | `300000` | cada cuánto se mira una cuenta IMAP (ms) |
-| `ATENEA_CORREO_IDLE` | sí | usar IDLE en IMAP, si el servidor lo permite |
+| `ATENEA_CORREO_CADA_IMAP` | `300000` | cada cuánto se hace la pasada entera de una cuenta IMAP (todas sus carpetas, ms) |
+| `ATENEA_CORREO_IDLE` | sí | vigilar la entrada con IDLE: el correo nuevo (y lo borrado o marcado en otro sitio) se ve en segundos |
+| `ATENEA_CORREO_CADA_SIN_IDLE` | `60000` | cada cuánto se mira la entrada de una cuenta IMAP **cuyo servidor no da IDLE** (ms) |
 | `ATENEA_CORREO_COLA` | `30000` | cada cuánto se reintentan las escrituras pendientes (ms) |
 | `ATENEA_CORREO_ENVIOS` | `5000` | cada cuánto se miran los envíos retenidos (ms) |
 | `ATENEA_CORREO_CUENTAS` | — | un catálogo de cuentas (JSON) para sembrar la instalación: no pisa lo que ya hay y no trae secretos |

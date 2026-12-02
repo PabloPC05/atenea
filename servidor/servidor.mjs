@@ -27,7 +27,7 @@
 //   ATENEA_CORREO_CUOTA_GMAIL 1500                              unidades por minuto y cuenta (la cuenta entera de Google son 15.000
 //                                                               y la comparten todos sus clientes: ver cuota.mjs)
 //   ATENEA_CORREO_VENTANA_DIAS 180 · ATENEA_CORREO_MAX_INICIAL 3000 · ATENEA_CORREO_CADA_GMAIL 15000
-//   ATENEA_CORREO_CADA_IMAP   300000 · ATENEA_CORREO_IDLE 1 · ATENEA_CORREO_COLA 30000 · ATENEA_CORREO_ENVIOS 5000
+//   ATENEA_CORREO_CADA_IMAP   300000 · ATENEA_CORREO_IDLE 1 · ATENEA_CORREO_CADA_SIN_IDLE 60000 · ATENEA_CORREO_COLA 30000 · ATENEA_CORREO_ENVIOS 5000
 //   ATENEA_URL                la dirección pública de la instalación (vuelta del consentimiento OAuth)
 //   ATENEA_MEMORIA            (opcional) la carpeta de la memoria, solo para leer qué notas citan un correo (`usos`)
 //   ATENEA_GOOGLE_CLIENTE · ATENEA_GOOGLE_SECRETO · ATENEA_MICROSOFT_CLIENTE · ATENEA_MICROSOFT_SECRETO · ATENEA_MICROSOFT_INQUILINO
@@ -105,6 +105,7 @@ export function configuracion(entorno = env) {
         cadaGmailMs: Number(entorno.ATENEA_CORREO_CADA_GMAIL ?? 15_000),
         cadaMs: Number(entorno.ATENEA_CORREO_CADA_IMAP ?? 5 * 60_000),
         conIdle: si(entorno.ATENEA_CORREO_IDLE, true),
+        cadaSinIdleMs: Number(entorno.ATENEA_CORREO_CADA_SIN_IDLE ?? 60_000),
         colaMs: Number(entorno.ATENEA_CORREO_COLA ?? 30_000),
         enviosMs: Number(entorno.ATENEA_CORREO_ENVIOS ?? 5_000),
         gmailUrl: entorno.ATENEA_CORREO_GMAIL_URL || undefined,
@@ -147,7 +148,7 @@ export async function crearServicio({ config = configuracion(), log = config.log
     const sincronizador = crearSincronizador({
         almacen, conectores, log,
         ventanaDias: config.ventanaDias, maxInicial: config.maxInicial,
-        cadaGmailMs: config.cadaGmailMs, cadaMs: config.cadaMs, conIdle: config.conIdle
+        cadaGmailMs: config.cadaGmailMs, cadaMs: config.cadaMs, conIdle: config.conIdle, cadaSinIdleMs: config.cadaSinIdleMs
     });
     const memoria = crearMemoria({ carpeta: config.memoria, log });
     const motor = crearMotor({
