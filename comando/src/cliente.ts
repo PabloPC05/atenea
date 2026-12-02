@@ -6,8 +6,8 @@
 
 import { request as solicitudHttp } from "node:http";
 import { request as solicitudHttps } from "node:https";
-import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { CODIGOS, Fallo, codigoDeEstado, mensajeDeError } from "./errores.ts";
 import type { Configuracion } from "./configuracion.ts";
 
@@ -74,6 +74,25 @@ export function permisosDe(valor: unknown): string[] | undefined {
 	return limpios;
 }
 
+/**
+ * El nombre de archivo de un `Content-Disposition` (RFC 6266): `filename*=UTF-8''…` si viene (con sus `%XX`) y, si no,
+ * `filename="…"`. Es lo que dice la app; quien lo use tiene que limpiarlo antes de crear nada con ese nombre.
+ */
+export function nombreDeDisposicion(cabecera: string | undefined): string | undefined {
+	if (!cabecera) return undefined;
+	const extendido = /filename\*\s*=\s*([^']*)'[^']*'([^;]+)/i.exec(cabecera);
+	if (extendido?.[2]) {
+		try {
+			return decodeURIComponent(extendido[2].trim());
+		} catch {
+			/* un %XX roto: se prueba con el sencillo */
+		}
+	}
+	const sencillo = /filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;]+))/i.exec(cabecera);
+	const valor = sencillo?.[1] ?? sencillo?.[2];
+	return valor ? valor.trim() : undefined;
+}
+
 export class Cliente {
 	readonly config: Configuracion;
 	#ca: string | undefined;
@@ -95,12 +114,15 @@ export class Cliente {
 	}
 
 	/** Una petición a la puerta. Devuelve el cuerpo ya interpretado (o `undefined` si no traía). */
-	async pedir(peticion: Peticion, opciones: { reintentos?: number } = {}): Promise<unknown> {
+	async pedir(peticion: Peticion, opciones: { reintentos?: number; esperaMs?: number } = {}): Promise<unknown> {
 		const intentos = (opciones.reintentos ?? 1) + 1;
 		const esEscritura = peticion.metodo !== "GET";
 		const claveIdempotencia = esEscritura ? (peticion.claveIdempotencia ?? randomUUID()) : undefined;
 		let ultimoFallo: Fallo | undefined;
 		for (let intento = 1; intento <= intentos; intento++) {
+			// Entre un intento y el siguiente se espera un poco si se pide (los trozos de una subida: una red que se cae no
+			// vuelve en el acto); por defecto, ninguna espera.
+			if (intento > 1 && opciones.esperaMs) await new Promise((resolver) => setTimeout(resolver, opciones.esperaMs! * (intento - 1)));
 			try {
 				const { estado, texto } = await this.#enviar(peticion, claveIdempotencia);
 				const datos = interpretar(texto);
@@ -163,11 +185,8 @@ export class Cliente {
 		return permisos.includes("leer") && permiso === "leer";
 	}
 
-	#enviar(peticion: Peticion, claveIdempotencia: string | undefined): Promise<{ estado: number; texto: string }> {
-		// Un `Buffer` es el cuerpo tal cual (una subida de archivos va en crudo, no en JSON con base64).
-		const enCrudo = peticion.cuerpo instanceof Uint8Array;
-		const cuerpo = peticion.cuerpo === undefined || enCrudo ? undefined : Buffer.from(JSON.stringify(peticion.cuerpo), "utf8");
-		const bytes = enCrudo ? Buffer.from(peticion.cuerpo as Uint8Array) : cuerpo;
+	/** Lo común de una petición: la dirección comprobada, las cabeceras y las opciones de `node:http(s)`. */
+	#preparar(peticion: Peticion, claveIdempotencia: string | undefined, bytes?: Buffer) {
 		const url = new URL(this.config.url + rutaConConsulta(peticion));
 		// La puerta reparte por prefijo (contrato §3): si la ruta final no es la que se pidió (un `..` en un valor suelto, que
 		// `new URL` colapsa), no se manda nada. La segunda barrera está en `ruta()` (capacidades.ts).
@@ -183,7 +202,7 @@ export class Cliente {
 		};
 		if (this.config.clave) cabeceras.Authorization = `Bearer ${this.config.clave}`;
 		if (bytes) {
-			cabeceras["Content-Type"] = enCrudo ? "application/octet-stream" : "application/json; charset=utf-8";
+			cabeceras["Content-Type"] = peticion.cuerpo instanceof Uint8Array ? "application/octet-stream" : "application/json; charset=utf-8";
 			cabeceras["Content-Length"] = String(bytes.byteLength);
 		}
 		if (claveIdempotencia) cabeceras["Idempotency-Key"] = claveIdempotencia;
@@ -198,6 +217,17 @@ export class Cliente {
 			headers: cabeceras,
 			...(esHttps && this.#ca ? { ca: this.#ca } : {})
 		};
+		return { esHttps, opcionesSolicitud };
+	}
+
+	#enviar(peticion: Peticion, claveIdempotencia: string | undefined): Promise<{ estado: number; texto: string }> {
+		// Un `Buffer` es el cuerpo tal cual (una subida de archivos va en crudo, no en JSON con base64).
+		const enCrudo = peticion.cuerpo instanceof Uint8Array;
+		const cuerpo = peticion.cuerpo === undefined || enCrudo ? undefined : Buffer.from(JSON.stringify(peticion.cuerpo), "utf8");
+		// Sin copiar: un trozo de 8 MiB no tiene por qué ocupar dos veces.
+		const crudo = enCrudo ? (peticion.cuerpo as Uint8Array) : undefined;
+		const bytes = crudo ? Buffer.from(crudo.buffer, crudo.byteOffset, crudo.byteLength) : cuerpo;
+		const { esHttps, opcionesSolicitud } = this.#preparar(peticion, claveIdempotencia, bytes);
 
 		return new Promise((resolver, rechazar) => {
 			const solicitud = (esHttps ? solicitudHttps : solicitudHttp)(opcionesSolicitud, (respuesta) => {
@@ -226,6 +256,107 @@ export class Cliente {
 			});
 			solicitud.on("error", (error: NodeJS.ErrnoException) => rechazar(this.#falloDeRed(error)));
 			if (bytes) solicitud.write(bytes);
+			solicitud.end();
+		});
+	}
+
+	/**
+	 * Baja la respuesta de un GET **a disco**, según llega: nunca se junta en memoria, así que no tiene más tope que el
+	 * disco. `abrir` se llama con las cabeceras de una respuesta buena (el tamaño y el nombre que dice la app) y devuelve
+	 * dónde dejar la parte a medias, o lanza un fallo para no bajar nada. Si algo sale mal, la parte se borra: no quedan
+	 * restos. El plazo es el de inactividad (`ATENEA_PLAZO`), no el de toda la bajada.
+	 */
+	descargar(
+		peticion: Peticion,
+		abrir: (cabeceras: { nombre?: string; tamano?: number; tipo?: string }) => string
+	): Promise<{ parte: string; bytes: number; sha256: string; nombre?: string }> {
+		const preparada = this.#preparar({ ...peticion, metodo: "GET" }, undefined);
+		const esHttps = preparada.esHttps;
+		const opcionesSolicitud = { ...preparada.opcionesSolicitud, headers: { ...preparada.opcionesSolicitud.headers, Accept: "*/*" } };
+		return new Promise((resolver, rechazar) => {
+			let parte: string | undefined;
+			let fd: number | undefined;
+			let terminado = false;
+			const acabar = (fallo?: Fallo, resultado?: { parte: string; bytes: number; sha256: string; nombre?: string }) => {
+				if (terminado) return;
+				terminado = true;
+				if (fd !== undefined) {
+					try {
+						closeSync(fd);
+					} catch {
+						/* ya cerrado */
+					}
+					fd = undefined;
+				}
+				if (fallo) {
+					if (parte) rmSync(parte, { force: true });
+					rechazar(fallo);
+				} else resolver(resultado as NonNullable<typeof resultado>);
+			};
+			const solicitud = (esHttps ? solicitudHttps : solicitudHttp)(opcionesSolicitud, (respuesta) => {
+				const estado = respuesta.statusCode ?? 0;
+				if (estado < 200 || estado >= 300) {
+					// Un error trae un JSON pequeño: se lee (con tope) para decir qué pasó y se descarta lo demás.
+					const trozos: Buffer[] = [];
+					let tamano = 0;
+					respuesta.on("data", (trozo: Buffer) => {
+						tamano += trozo.byteLength;
+						if (tamano <= 64 * 1024) trozos.push(trozo);
+					});
+					respuesta.on("end", () => {
+						const datos = interpretar(Buffer.concat(trozos).toString("utf8"));
+						const { codigo, mensaje } = mensajeDeError(datos, estado);
+						acabar(new Fallo(`${codigo}: ${mensaje}`, codigoDeEstado(estado), { estado, codigo, datos }));
+					});
+					respuesta.on("error", (error: NodeJS.ErrnoException) => acabar(this.#falloDeRed(error)));
+					return;
+				}
+				const largo = Number(respuesta.headers["content-length"]);
+				const tamanoDicho = Number.isFinite(largo) && respuesta.headers["content-length"] !== undefined ? largo : undefined;
+				const disposicion = respuesta.headers["content-disposition"];
+				const nombre = nombreDeDisposicion(typeof disposicion === "string" ? disposicion : undefined);
+				try {
+					parte = abrir({
+						...(nombre ? { nombre } : {}),
+						...(tamanoDicho !== undefined ? { tamano: tamanoDicho } : {}),
+						...(typeof respuesta.headers["content-type"] === "string" ? { tipo: respuesta.headers["content-type"] } : {})
+					});
+					fd = openSync(parte, "wx", 0o600);
+				} catch (error) {
+					respuesta.destroy();
+					acabar(error instanceof Fallo ? error : new Fallo(`no pude abrir donde dejar la descarga: ${(error as Error).message}`, CODIGOS.fallo));
+					return;
+				}
+				const huella = createHash("sha256");
+				let recibidos = 0;
+				respuesta.on("data", (trozo: Buffer) => {
+					if (fd === undefined) return;
+					try {
+						writeSync(fd, trozo);
+					} catch (error) {
+						respuesta.destroy();
+						acabar(new Fallo(`no pude escribir en disco (${(error as NodeJS.ErrnoException).code ?? "error"}): ${(error as Error).message}`, CODIGOS.fallo));
+						return;
+					}
+					huella.update(trozo);
+					recibidos += trozo.byteLength;
+				});
+				respuesta.on("end", () => {
+					if (tamanoDicho !== undefined && recibidos !== tamanoDicho) {
+						acabar(new Fallo(`la descarga se cortó: llegaron ${recibidos} de ${tamanoDicho} bytes`, CODIGOS.red));
+						return;
+					}
+					acabar(undefined, { parte: parte as string, bytes: recibidos, sha256: huella.digest("hex"), ...(nombre ? { nombre } : {}) });
+				});
+				// Una conexión que se cae a mitad de respuesta avisa con `aborted` y `error`, no con `end`.
+				respuesta.on("error", (error: NodeJS.ErrnoException) => acabar(this.#falloDeRed(error)));
+				respuesta.on("aborted", () => acabar(new Fallo("la descarga se cortó: la puerta cerró la conexión a medias", CODIGOS.red)));
+			});
+			solicitud.setTimeout(this.config.plazoMs, () => {
+				const error = Object.assign(new Error("plazo agotado"), { code: "ETIMEDOUT" });
+				solicitud.destroy(error);
+			});
+			solicitud.on("error", (error: NodeJS.ErrnoException) => acabar(this.#falloDeRed(error)));
 			solicitud.end();
 		});
 	}

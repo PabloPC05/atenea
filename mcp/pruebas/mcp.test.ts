@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { Cliente } from "../../comando/src/cliente.ts";
@@ -166,11 +167,31 @@ describe("las herramientas", () => {
 			assert.ok(nombres.includes(esperada), `falta ${esperada}`);
 		}
 		const enviar = herramientas.find((herramienta) => herramienta.name === "atenea_correo_enviar");
-		assert.ok(enviar?.inputSchema.required.includes("confirmar"));
+		// «confirmar» no es obligatorio en el esquema (con `simular` no hace falta), pero se declara y se explica.
+		assert.ok(enviar?.inputSchema.properties.confirmar, "las que salen fuera declaran confirmar");
+		assert.ok(!enviar?.inputSchema.required.includes("confirmar"));
 		assert.ok(enviar?.inputSchema.required.includes("para"));
 		assert.ok(enviar?.inputSchema.properties.simular, "las escrituras admiten simular");
 		const buscar = herramientas.find((herramienta) => herramienta.name === "atenea_buscar");
 		assert.ok(buscar?.inputSchema.required.includes("texto"));
+	});
+
+	it("«atenea_archivos_bajar» escribe en el disco del servidor: sin permiso de disco ni se ofrece ni se hace", async () => {
+		const manejador = await manejadorCon();
+		const nombres = (opciones?: { archivosLocales: boolean }) =>
+			manejador.manejar(pedir("tools/list"), opciones).then((r) => herramientasDe(r).map((herramienta) => herramienta.name));
+		assert.ok((await nombres({ archivosLocales: true })).includes("atenea_archivos_bajar"), "por stdio se ofrece");
+		assert.ok((await nombres()).includes("atenea_archivos_bajar"), "por defecto (stdio) se ofrece");
+		assert.ok(!(await nombres({ archivosLocales: false })).includes("atenea_archivos_bajar"), "por HTTP, apagada, no se ofrece");
+
+		const destino = join(temporal.raiz, "no-debe-existir.bin");
+		const antes = puerta.peticiones.length;
+		const respuesta = await manejador.manejar(llamar("atenea_archivos_bajar", { documento: "f_7k2m9xqa", a: destino }), { archivosLocales: false });
+		const { text, isError } = contenido(respuesta);
+		assert.equal(isError, true);
+		assert.match(text, /ATENEA_MCP_ARCHIVOS_LOCALES/);
+		assert.equal(existsSync(destino), false, "no se escribió nada en el disco");
+		assert.equal(puerta.peticiones.length, antes, "ni siquiera se pidió el documento");
 	});
 
 	it("con solo leer no se ofrecen las que escriben", async () => {
@@ -258,11 +279,11 @@ describe("las herramientas", () => {
 		assert.equal(puerta.peticiones.filter((peticion) => peticion.metodo === "POST").length, 0);
 	});
 
-	it("una herramienta que no existe es un error contado, no un fallo del protocolo", async () => {
+	it("una herramienta que no existe es un error de JSON-RPC (-32602), como dice el protocolo", async () => {
 		const manejador = await manejadorCon();
-		const { text, isError } = contenido(await manejador.manejar(llamar("atenea_nada")));
-		assert.equal(isError, true);
-		assert.match(text, /no existe la herramienta/);
+		const respuesta = await manejador.manejar(llamar("atenea_nada"));
+		assert.equal(respuesta?.error?.code, -32602);
+		assert.match(respuesta?.error?.message ?? "", /no existe la herramienta/);
 	});
 
 	it("los fallos de la puerta llegan con su código", async () => {
@@ -285,12 +306,16 @@ describe("las herramientas", () => {
 describe("transporte stdio", () => {
 	it("una línea por mensaje y una respuesta por línea", async () => {
 		const manejador = await manejadorCon();
+		const iniciar = pedir("initialize", { protocolVersion: "2025-06-18" });
+		const lista = pedir("tools/list");
+		const buscar = pedir("tools/call", { name: "atenea_buscar", arguments: { texto: "café" } });
+		const mensajesIds = { initialize: iniciar.id, lista: lista.id, buscar: buscar.id };
 		const mensajes = [
-			JSON.stringify(pedir("initialize", { protocolVersion: "2025-06-18" })),
+			JSON.stringify(iniciar),
 			JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-			JSON.stringify(pedir("tools/list")),
+			JSON.stringify(lista),
 			"esto no es json",
-			JSON.stringify(pedir("tools/call", { name: "atenea_buscar", arguments: { texto: "café" } }))
+			JSON.stringify(buscar)
 		];
 		const salida: string[] = [];
 		const entrada = Readable.from([`${mensajes.join("\n")}\n`]);
@@ -308,10 +333,13 @@ describe("transporte stdio", () => {
 			.map((linea) => JSON.parse(linea) as Respuesta);
 		// La notificación no se contesta: salen cuatro respuestas para cinco mensajes.
 		assert.equal(respuestas.length, 4, "initialize, tools/list, el JSON roto y tools/call");
-		assert.ok(respuestas[0]?.result);
-		assert.ok(Array.isArray((respuestas[1]?.result as { tools: unknown[] }).tools));
-		assert.equal(respuestas[2]?.error?.code, -32700);
-		assert.match(contenido(respuestas[3]).text, /Café|Cafe/);
+		// Se atienden a la vez, así que el orden de salida no es el de entrada: cada respuesta se busca por su id.
+		const roto = respuestas.find((respuesta) => respuesta.error?.code === -32700);
+		assert.ok(roto, "el JSON roto contesta -32700");
+		const porId = (id: number | string) => respuestas.find((respuesta) => respuesta.id === id);
+		assert.ok(porId(mensajesIds.initialize)?.result);
+		assert.ok(Array.isArray((porId(mensajesIds.lista)?.result as { tools: unknown[] }).tools));
+		assert.match(contenido(porId(mensajesIds.buscar)).text, /Café|Cafe/);
 	});
 
 	it("el programa arranca, contesta y se cierra cuando se cierra la entrada", async () => {
@@ -599,9 +627,10 @@ describe("una clave revocada no mata el servidor", () => {
 			.split("\n")
 			.filter(Boolean)
 			.map((linea) => JSON.parse(linea) as Respuesta);
+		// Se atienden a la vez: el orden de salida no es el de entrada, así que se comparan sin orden.
 		assert.deepEqual(
-			respuestas.map((respuesta) => respuesta.error?.code ?? "bien"),
-			[-32603, "bien"]
+			respuestas.map((respuesta) => respuesta.error?.code ?? "bien").sort(),
+			[-32603, "bien"].sort()
 		);
 	});
 });

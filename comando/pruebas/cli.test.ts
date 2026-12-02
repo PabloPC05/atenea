@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { carpetaTemporal, correr, correrConEntradaAbierta, guardarClave, type Corrida } from "./auxiliar.ts";
+import { carpetaTemporal, correr, guardarClave, type Corrida } from "./auxiliar.ts";
 import { levantarPuerta, type PuertaDeJuguete } from "./puerta-juguete.ts";
 
 let puerta: PuertaDeJuguete;
@@ -343,6 +343,66 @@ describe("escrituras: --si, --simular e idempotencia", () => {
 		assert.ok(envio?.idempotencia && envio.idempotencia.length > 10, "tiene que llevar Idempotency-Key");
 	});
 
+	it("responder: lo que `preparar` da como objetos { name, address } llega a `responder` como direcciones", async () => {
+		const { codigo, salida } = await atenea(["correo", "responder", "c_3hq8z0v2k1ma", "--texto", "me apunto", "--si"]);
+		assert.equal(codigo, 0, salida);
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/responder");
+		const cuerpo = envio?.cuerpo as { para: unknown; cc: unknown; asunto: string; texto: string };
+		assert.deepEqual(cuerpo.para, ["bruno@ejemplo.com"]);
+		assert.deepEqual(cuerpo.cc, ["copia@ejemplo.com"]);
+		assert.match(cuerpo.asunto, /^RE: /);
+		assert.equal(cuerpo.texto, "me apunto");
+	});
+
+	it("reenviar: el correo original va dentro del cuerpo (con el citado) y con sus adjuntos", async () => {
+		const original = puerta.datos.correo.find((c) => c.id === "c_3hq8z0v2k1ma")!;
+		const bytes = Buffer.from([0, 1, 2, 250, 251, 252, 255]);
+		original.adjuntos = [
+			{ nombre: "factura.pdf", tipo: "application/pdf", base64: bytes.toString("base64") },
+			{ nombre: "notas.txt", tipo: "text/plain", texto: "con tilde: café\n" }
+		];
+		const { codigo, salida } = await atenea(["correo", "reenviar", "c_3hq8z0v2k1ma", "--para", "marta@ejemplo.com", "--texto", "Mira esto.", "--si"]);
+		assert.equal(codigo, 0, salida);
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/reenviar");
+		const cuerpo = envio?.cuerpo as { para: string[]; asunto: string; texto: string; adjuntos: { nombre: string; tipo: string; base64: string }[] };
+		assert.deepEqual(cuerpo.para, ["marta@ejemplo.com"]);
+		assert.match(cuerpo.asunto, /^RV: /);
+		assert.ok(cuerpo.texto.startsWith("Mira esto.\n\n---------- Mensaje reenviado ----------\nDe: bruno@ejemplo.com\nAsunto: "), cuerpo.texto);
+		assert.match(cuerpo.texto, /Adjuntos: factura\.pdf, notas\.txt/);
+		assert.ok(cuerpo.texto.includes(`> ${original.texto.split("\n")[0]}`), "lleva el cuerpo del original, citado");
+		assert.deepEqual(cuerpo.adjuntos.map((a) => a.nombre), ["factura.pdf", "notas.txt"]);
+		assert.equal(Buffer.from(cuerpo.adjuntos[0]!.base64, "base64").toString("hex"), bytes.toString("hex"), "los bytes llegan idénticos");
+		assert.equal(Buffer.from(cuerpo.adjuntos[1]!.base64, "base64").toString("utf8"), "con tilde: café\n");
+		// Y el que se queda en Enviados lo lleva.
+		const enviado = puerta.datos.correo.find((c) => c.carpeta === "enviados");
+		assert.equal(enviado?.adjuntos?.length, 2);
+	});
+
+	it("reenviar sin decir nada: el original va igualmente, y un correo sin adjuntos no manda `adjuntos`", async () => {
+		const { codigo, salida } = await atenea(["correo", "reenviar", "c_3hq8z0v2k1ma", "--para", "marta@ejemplo.com", "--si"]);
+		assert.equal(codigo, 0, salida);
+		const cuerpo = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/reenviar")?.cuerpo as { texto: string; adjuntos?: unknown };
+		assert.ok(cuerpo.texto.startsWith("---------- Mensaje reenviado ----------\nDe: "), cuerpo.texto);
+		assert.equal(cuerpo.adjuntos, undefined);
+	});
+
+	it("reenviar con adjuntos que no caben dice por qué y no manda nada", async () => {
+		const original = puerta.datos.correo.find((c) => c.id === "c_3hq8z0v2k1ma")!;
+		original.adjuntos = [{ nombre: "grande.bin", tipo: "application/octet-stream", base64: Buffer.alloc(13 * 1024 * 1024).toString("base64") }];
+		const { codigo, error } = await atenea(["correo", "reenviar", "c_3hq8z0v2k1ma", "--para", "marta@ejemplo.com", "--si"]);
+		assert.equal(codigo, 2);
+		assert.match(error, /no se envía a medias/);
+		assert.equal(escrituras().filter((peticion) => /\/(enviar|reenviar|responder)$/.test(peticion.ruta)).length, 0, "no sale ningún correo");
+	});
+
+	it("responder funciona con `preparar` dando las personas como objetos y también como cadenas", async () => {
+		puerta.ajustes.personasComoCadenas = true;
+		const { codigo, salida } = await atenea(["correo", "responder", "c_3hq8z0v2k1ma", "--texto", "ok", "--si"]);
+		assert.equal(codigo, 0, salida);
+		const cuerpo = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/responder")?.cuerpo as { para: unknown };
+		assert.deepEqual(cuerpo.para, ["bruno@ejemplo.com"]);
+	});
+
 	it("--simular enseña la petición y no la manda", async () => {
 		const { codigo, salida } = await atenea(["correo", "enviar", "--para", "ana@ejemplo.com", "--texto", "hola", "--simular"]);
 		assert.equal(codigo, 0);
@@ -556,47 +616,6 @@ describe("seguridad: subir por la entrada estándar", () => {
 		const subida = puerta.peticiones.find((peticion) => peticion.ruta === "/api/v1/archivos/subir");
 		assert.equal(subida?.cuerpoCrudo?.toString("hex"), binario.toString("hex"), "tiene que llegar byte a byte");
 		assert.ok(puerta.datos.archivos.some((documento) => documento.nombre === "firma.png"));
-	});
-});
-
-describe("seguridad: el tope de la subida, sin leer lo que no cabe", () => {
-	it("40 MiB por la entrada estándar se cortan sin esperar a que se cierre la entrada", async () => {
-		const corrida = await correrConEntradaAbierta(["archivos", "subir", "-", "--a", "Notas", "--nombre", "grande.bin"], {
-			ATENEA_URL: puerta.url,
-			ATENEA_CLAVE: CLAVE_GESTIONAR,
-			HOME: temporal.raiz,
-			XDG_CONFIG_HOME: temporal.config
-		});
-		assert.equal(corrida.colgado, false, "se queda leyendo hasta el final en vez de cortar al pasar del tope");
-		assert.equal(corrida.codigo, 2);
-		assert.match(corrida.error, /pasa de 32 MiB/);
-		assert.deepEqual(escrituras(), [], "no puede haber mandado nada");
-	});
-
-	it("un archivo de 40 MiB se rechaza por su tamaño, antes de leerlo", async () => {
-		const { truncate, chmod, writeFile } = await import("node:fs/promises");
-		const ruta = `${temporal.raiz}/grande.bin`;
-		await writeFile(ruta, "");
-		await truncate(ruta, 40 * 1024 * 1024);
-		// Sin permiso de lectura: si lo intentara leer, el error sería otro (EACCES) y no el del tope.
-		await chmod(ruta, 0o000);
-
-		const cerrado = await atenea(["archivos", "subir", ruta, "--a", "Notas"]);
-		assert.equal(cerrado.codigo, 2, `tiene que ser error de uso, no un fallo de lectura: ${cerrado.error}`);
-		assert.match(cerrado.error, /pasa de 32 MiB/);
-		assert.deepEqual(escrituras(), [], "no puede haber mandado nada");
-	});
-
-	it("un archivo de 40 MiB que sí se puede leer tampoco se manda", async () => {
-		const { truncate, writeFile } = await import("node:fs/promises");
-		const ruta = `${temporal.raiz}/legible.bin`;
-		await writeFile(ruta, "");
-		await truncate(ruta, 40 * 1024 * 1024);
-
-		const corrida = await atenea(["archivos", "subir", ruta, "--a", "Notas"]);
-		assert.equal(corrida.codigo, 2);
-		assert.match(corrida.error, /legible\.bin pasa de 32 MiB/);
-		assert.deepEqual(escrituras(), []);
 	});
 });
 

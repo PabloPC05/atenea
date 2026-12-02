@@ -5,6 +5,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { ACCIONES } from "../src/capacidades.ts";
 import { fechaCorta, parteDeId, tipoDeId } from "../src/formato.ts";
 
 describe("los IDs del contrato (§6)", () => {
@@ -45,5 +46,19 @@ describe("las fechas cortas", () => {
 		assert.equal(fechaCorta("ayer"), "ayer");
 		assert.equal(fechaCorta(undefined), "");
 		assert.equal(fechaCorta(""), "");
+	});
+});
+
+describe("usos: la nota que cita, con `id` (contrato §6) o con `nota` (la memoria de hoy)", () => {
+	const lineasDe = (usos: unknown[]) => {
+		const usosAccion = ACCIONES["usos"];
+		assert.ok(usosAccion?.formatear, "usos tiene que formatear su respuesta");
+		return usosAccion.formatear([{ ok: true, datos: { total: usos.length, usos } } as never], {} as never).lineas;
+	};
+
+	it("acepta `id`, `nota`, y si vienen las dos gana `id`", () => {
+		assert.deepEqual(lineasDe([{ id: "proyectos/atenea.md", linea: 3, titulo: "Atenea" }]), ["proyectos/atenea.md · línea 3 — Atenea"]);
+		assert.deepEqual(lineasDe([{ nota: "proyectos/atenea.md", linea: 3, titulo: "Atenea" }]), ["proyectos/atenea.md · línea 3 — Atenea"]);
+		assert.deepEqual(lineasDe([{ id: "a.md", nota: "b.md", titulo: "T" }]), ["a.md — T"]);
 	});
 });

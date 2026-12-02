@@ -4,6 +4,7 @@
 // configuración, para no tocar la de nadie.
 
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,10 +19,10 @@ export type Corrida = { codigo: number; salida: string; error: string };
  * Lanza `atenea` con un entorno mínimo y limpio (nada de `ATENEA_*` heredado): el que se pase y poco más.
  * `entrada` va por la entrada estándar, para `--texto -`: puede ser texto o bytes (un binario que subir).
  */
-export function correr(args: string[], entorno: Record<string, string> = {}, entrada: string | Buffer = ""): Promise<Corrida> {
+export function correr(args: string[], entorno: Record<string, string> = {}, entrada: string | Buffer = "", cwd: string = RAIZ): Promise<Corrida> {
 	return new Promise((resolver, rechazar) => {
 		const hijo = spawn(process.execPath, [RUTA_BIN, ...args], {
-			cwd: RAIZ,
+			cwd,
 			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: entorno.HOME ?? "/tmp", ...entorno },
 			stdio: ["pipe", "pipe", "pipe"]
 		});
@@ -33,6 +34,8 @@ export function correr(args: string[], entorno: Record<string, string> = {}, ent
 		hijo.on("close", (codigo) =>
 			resolver({ codigo: codigo ?? -1, salida: Buffer.concat(salida).toString("utf8"), error: Buffer.concat(error).toString("utf8") })
 		);
+		// Si el comando acaba (o falla) sin leer toda la entrada, escribirle lo que queda da EPIPE: no es un fallo de la prueba.
+		hijo.stdin.on("error", () => {});
 		hijo.stdin.end(entrada);
 	});
 }
@@ -106,4 +109,55 @@ export async function guardarClave(config: string, clave: string, modo = 0o600):
 	await writeFile(ruta, `${clave}\n`, "utf8");
 	await chmod(ruta, modo);
 	return ruta;
+}
+
+/**
+ * Como `correr`, pero mide la memoria del comando: el pico de RSS (`VmHWM` de `/proc/<pid>/status`, que solo sube) que se
+ * ve mientras vive. Solo en Linux (`pico` es `undefined` donde no hay `/proc`). `entrada` es una función que escribe lo que
+ * haya que mandar por la entrada estándar sin tenerlo entero en memoria.
+ */
+export function correrMidiendo(
+	args: string[],
+	entorno: Record<string, string> = {},
+	entrada?: (escribir: (trozo: Buffer) => Promise<void>) => Promise<void>
+): Promise<Corrida & { picoMiB: number | undefined }> {
+	return new Promise((resolver, rechazar) => {
+		const hijo = spawn(process.execPath, [RUTA_BIN, ...args], {
+			cwd: RAIZ,
+			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: entorno.HOME ?? "/tmp", ...entorno },
+			stdio: ["pipe", "pipe", "pipe"]
+		});
+		const salida: Buffer[] = [];
+		const error: Buffer[] = [];
+		hijo.stdout.on("data", (trozo: Buffer) => salida.push(trozo));
+		hijo.stderr.on("data", (trozo: Buffer) => error.push(trozo));
+		hijo.on("error", rechazar);
+		let pico: number | undefined;
+		const mirar = () => {
+			try {
+				const estado = readFileSync(`/proc/${hijo.pid}/status`, "utf8");
+				const visto = /VmHWM:\s+(\d+) kB/.exec(estado);
+				if (visto) pico = Math.max(pico ?? 0, Number(visto[1]) / 1024);
+			} catch {
+				/* ya terminó, o no hay /proc */
+			}
+		};
+		const reloj = setInterval(mirar, 15);
+		hijo.on("close", (codigo) => {
+			clearInterval(reloj);
+			resolver({
+				codigo: codigo ?? -1,
+				salida: Buffer.concat(salida).toString("utf8"),
+				error: Buffer.concat(error).toString("utf8"),
+				picoMiB: pico
+			});
+		});
+		hijo.stdin.on("error", () => {});
+		if (entrada) {
+			entrada((trozo) => new Promise((hecho) => (hijo.stdin.write(trozo) ? hecho() : hijo.stdin.once("drain", () => hecho())))).then(
+				() => hijo.stdin.end(),
+				() => hijo.stdin.end()
+			);
+		} else hijo.stdin.end();
+	});
 }

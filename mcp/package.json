@@ -17,9 +17,11 @@
 	],
 	"scripts": {
 		"test": "node --test \"pruebas/*.test.ts\"",
-		"comprobar": "tsc -p tsconfig.json"
+		"comprobar": "tsc -p tsconfig.json",
+		"preparar-piezas": "sh pruebas/preparar-piezas.sh"
 	},
 	"devDependencies": {
+		"@modelcontextprotocol/sdk": "1.32.2",
 		"@types/node": "^26.6.5",
 		"typescript": "^7.0.2"
 	}

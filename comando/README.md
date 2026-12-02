@@ -57,7 +57,7 @@ chmod 600 ~/.config/atenea/clave
 ## Órdenes
 
 ```
-atenea buscar <texto…> [--en correo,archivos,memoria] [--limite N] [--json]     N: de 1 a 200 (§5)
+atenea buscar <texto…> [--en correo,archivos,memoria] [--limite N] [--despues <cursor>] [--json]     N: de 1 a 200 (§5)
 atenea leer <f_… | c_… | nota>       la ficha y, debajo, el texto
 atenea usos <f_… | c_…>              qué notas citan ese documento o correo
 atenea citar <f_… | c_… | nota>      la cita lista para pegar en la memoria (contrato §6)
@@ -65,7 +65,7 @@ atenea permisos                      quién es esta clave y qué puede
 atenea salud                         si la puerta está en pie (no hace falta clave)
 
 atenea correo   listar · leer · enviar · responder · reenviar · marcar · mover · borrar
-atenea archivos listar · leer · id · ruta · subir · mover · borrar · compartir · carpetas · carpeta
+atenea archivos listar · leer · id · ruta · subir · bajar · mover · borrar · compartir · carpetas · carpeta
 atenea memoria  listar · leer · buscar · crear · escribir · anexar · editar · mover · borrar
 ```
 
@@ -79,7 +79,10 @@ atenea buscar "presupuesto" --en archivos --limite 5
 atenea leer f_3p8n2wqz --json
 atenea correo listar --carpeta entrada --limite 10
 atenea correo enviar --para ana@ejemplo.com --asunto "Hola" --texto - --si < cuerpo.txt
-atenea archivos subir ./informe.pdf --a Facturas            # pide permiso gestionar
+atenea archivos subir ./informe.pdf --a Facturas            # pide permiso gestionar; del tamaño que sea
+atenea archivos bajar f_7k2m9xqa --a ~/Descargas             # a disco, según llega; no pisa nada sin --sobrescribir
+atenea buscar informe --limite 20                            # si hay más, el cursor sale por stderr…
+atenea buscar informe --limite 20 --despues <cursor>         # …y así se sigue la búsqueda
 atenea archivos compartir f_7k2m9xqa --caduca 172800 --usos 3 --si   # 48 h, en segundos
 atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escribir`, si ya existe
 ```
@@ -90,15 +93,35 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
   herramienta del MCP, no solo el esquema JSON.
 - **Una respuesta de más de 32 MiB se corta** con un mensaje y el código 1: una puerta comprometida o un error de una app no
   se comen la memoria del agente.
-- **Lo grande se sube por trozos** (contrato §5): hasta 8 MiB, un `POST /subir` en crudo; por encima, `POST /subidas`, un
-  `PUT /subidas/<id>/trozos?desde=N` por cada 8 MiB y `POST /subidas/<id>/cerrar`, porque la puerta corta el cuerpo en
-  25 MiB. Si un trozo falla, se deja la subida (`DELETE /subidas/<id>`). Con `--clave-idempotencia` cada paso lleva una
-  clave derivada de ella, y repetir la orden no sube el archivo dos veces.
-- **Una subida de más de 32 MiB no se manda** (código 2): el archivo se trae entero a memoria antes de subirlo. El tamaño se
-  mira **antes de leer**: un archivo que ya se sabe que no cabe no se trae a memoria, y por la entrada estándar se lee por
-  trozos y se corta en cuanto pasa del tope (sin esperar a que se cierre).
+- **Lo grande se sube por trozos, del tamaño que sea** (contrato §5): hasta 8 MiB, un `POST /subir` en crudo; por encima,
+  `POST /subidas`, un `PUT /subidas/<id>/trozos?desde=N` por cada 8 MiB y `POST /subidas/<id>/cerrar`, porque la puerta
+  corta el cuerpo en 25 MiB. **El comando no pone tope propio** (el que haya lo pone la app, con un 413). El archivo se lee
+  **del disco, un trozo cada vez** (y la entrada estándar igual): subir 500 MiB gasta unos 10 MiB más que Node en vacío, y
+  los mismos que subir 5 GiB. Un trozo que falla por la red o por un 5xx se reintenta (hasta 3 veces, con una espera que
+  crece) con la misma `Idempotency-Key`. Con `--clave-idempotencia` cada paso lleva una clave derivada de ella, y repetir la
+  orden no sube el archivo dos veces.
+- **Una subida cortada se reanuda.** Al preparar una subida de un archivo, el comando apunta qué subida es y hasta dónde
+  llegó en `$XDG_STATE_HOME/atenea/subidas/` (por defecto `~/.local/state/atenea/subidas/`, carpeta 0700 y apunte 0600,
+  **sin la clave**). Si la orden se corta (la red, un Ctrl-C), repetir **la misma orden** sigue por el último trozo
+  confirmado: la app acepta que se reenvíe un trozo que ya estaba si los bytes coinciden. El apunte vale mientras el archivo
+  tenga el mismo tamaño y la misma fecha y la subida no haya caducado en la app (24 h); si no, empieza una nueva.
+- **Sin restos si falla de verdad.** Un fallo que no se arregla repitiendo (un 4xx: sin sitio, sin permiso, el trozo no
+  coincide…) cancela la subida en la app (`DELETE /subidas/<id>`) y borra el apunte. Lo que viene por la entrada estándar no
+  se puede volver a leer, así que no se reanuda: si falla, se cancela. Una subida cortada **por la red** queda a medias a
+  propósito (es lo que permite seguirla) hasta que se repite la orden o la app la caduca.
+- **Bajar** (`archivos bajar <f_…> [--a <archivo|carpeta>] [--sobrescribir]`, permiso `leer`) escribe en disco según llega
+  (`GET /descargar`): no se junta en memoria, así que no tiene tope de tamaño (500 MiB gastan unos 80 MiB más que Node en
+  vacío, los mismos que 5 GiB). Va a una parte a medias (`.atenea-parte-…`, en la carpeta de destino) y solo cuando ha
+  llegado entera —y del tamaño que dijo la app— se pone en su sitio, **sin pisar nada** salvo con `--sobrescribir`. Si falla
+  o se interrumpe, la parte se borra. Dice el `sha256` de lo que bajó. El nombre que da la app se limpia (nada de `../`).
+  Archivos no sirve bajadas parciales (`Range`), así que no se reanuda: se baja otra vez.
 - Lo que se sube por la **entrada estándar** (`archivos subir -`) viaja byte a byte, sin pasar por texto: un PNG, un zip o un
-  PDF llegan igual que por archivo.
+  PDF llegan igual que por archivo. Con ella no se sabe cuánto va a haber: lo que cabe en 8 MiB va de un cuerpo y lo demás,
+  por trozos con la subida preparada sin `bytes`.
+- **`--despues <cursor>`** sigue una búsqueda o un listado por donde iba (§5): el cursor es una cadena opaca que el comando no
+  abre. Sin `--en`, es el de la búsqueda juntada de la puerta (que lleva dentro el de cada app); con `--en` de **una** parte,
+  el de esa parte; con `--en` de varias a la vez no tiene sentido (error de uso, 2). Cuando hay más, el cursor sale en
+  `siguiente` con `--json` y, en la salida compacta, en un aviso por stderr (`hay más: repite con --despues …`).
 
 ## Salida
 
@@ -130,7 +153,7 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
 | Permiso | Órdenes |
 |---|---|
 | ninguno | `salud` (no hace falta clave) y `permisos` (contesta a cualquier clave válida). |
-| `leer` | `buscar`, `leer`, `usos`, `citar`, todos los `listar` y `buscar` de cada grupo, `archivos id`, `archivos ruta`, `archivos carpetas`. |
+| `leer` | `buscar`, `leer`, `usos`, `citar`, todos los `listar` y `buscar` de cada grupo, `archivos id`, `archivos ruta`, `archivos carpetas`, `archivos bajar`. |
 | `enviar` | `correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`. |
 | `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
 
@@ -151,20 +174,21 @@ comando no inventa ninguna:
 | Qué | Petición | Respuesta |
 |---|---|---|
 | Quién llama | `GET /api/v1/dispositivos/quien` | `{ "sujeto", "tipo", "nombre", "permisos" }` (contrato §4.3, v0.6), con los permisos en una cadena separada por comas (`"leer,enviar"`). `sujeto` es `agente:<id>`, `dispositivo:<id>` o `sesion:<id>`; si no viene, se compone con `tipo` e `id`. Si la ruta no está (404), el comando sigue y decide el 403 de la puerta. |
-| Buscar en todas | `GET /api/v1/buscar?q=&limite=` | `{ "total", "resultados": [ { "app", "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ], "siguiente", "caidas": [ … ] }` (contrato §7; `ruta_web` es `null` en la memoria y `caidas` son las apps que no contestaron). |
-| Buscar en una parte | `GET /api/v1/<correo\|archivos\|memoria>/buscar?q=&limite=` | igual, dentro de su prefijo. |
+| Buscar en todas | `GET /api/v1/buscar?q=&limite=&despues=` | `{ "total", "resultados": [ { "app", "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ], "siguiente", "caidas": [ … ] }` (contrato §7; `ruta_web` es `null` en la memoria y `caidas` son las apps que no contestaron). |
+| Buscar en una parte | `GET /api/v1/<correo\|archivos\|memoria>/buscar?q=&limite=&despues=` | igual, dentro de su prefijo. |
 | Resolver un ID | `GET /api/v1/<app>/resolver/<id>` | la ficha del §6 para citar. En archivos y correo **no trae el cuerpo**: para eso está `/leer` y `/correos/<id>`. |
 | Usos | `GET /api/v1/memoria/usos/<id>` | `{ "id", "total", "usos": [ { "nota", "titulo", "linea", "texto", "cita" } ] }`. Las citas las lleva la memoria: es la única que sabe qué nota cita un `f_…` o un `c_…`. |
 | Correo: listar | `GET /api/v1/correo/correos?carpeta=&cuenta=&limite=&despues=` | `{ "correos": [ … ], "siguiente" }` (§5 para la paginación). |
 | Correo: leer | `GET /api/v1/correo/correos/<id>` | el correo entero, con `texto`, `adjuntos`, `carpetas` y su `cita`. |
 | Correo: enviar | `POST /api/v1/correo/enviar` `{ "para": […], "asunto", "texto", "cc"?, "cco"? }` | `{ "id", "id_c", "envio", "estado", … }`. |
-| Correo: responder / reenviar | `POST /api/v1/correo/responder` o `/reenviar` `{ "id", …lo de preparar, "texto"?, "para"? }` | igual que `enviar`. `preparar` (`POST /api/v1/correo/preparar` `{id, modo}`) da el destinatario, el asunto, el citado y las referencias. |
+| Correo: responder / reenviar | `POST /api/v1/correo/responder` o `/reenviar` `{ "id", …lo de preparar, "texto"?, "para"? }` | igual que `enviar`. `preparar` (`POST /api/v1/correo/preparar` `{id, modo}`) da el destinatario, el asunto, el citado y las referencias; las personas (`para`, `cc`) las da como `{ name, address }` o como cadenas, y el comando las manda siempre como direcciones en cadena. **`reenviar` mete el original dentro del cuerpo** (lo que se dice, `---------- Mensaje reenviado ----------`, quién, asunto, adjuntos y el citado) y **con sus adjuntos** (`{ nombre, tipo, base64 }`, sacados con la acción `adjunto`; hasta 12 MiB en total, más no cabe en el cuerpo de la puerta y se dice sin mandar nada). |
 | Correo: marcar / mover | `POST /api/v1/correo/marcar` `{ "ids": […], "leido"?, "destacado"? }`, `POST /api/v1/correo/mover` `{ "ids": […], "destino" }` | `{ "hechos": […], "errores": [] }`. |
 | Correo: borrar | `POST /api/v1/correo/mover` `{ "ids": [<id>], "destino": "papelera" }` | Borrar es mover a la Papelera: la API no tiene `DELETE` de un correo. |
 | Archivos: listar | `GET /api/v1/archivos/archivos?carpeta=&limite=&despues=` | `{ "carpeta", "total", "truncado", "elementos", "siguiente" }`, con carpetas (`tipo: "carpeta"`) y archivos (`tipo: "archivo"`). |
 | Archivos: leer | `GET /api/v1/archivos/leer?id=` | `{ "id", "ruta", "texto", "total", "desde", "siguiente" }`; 422 si no hay texto que sacar. |
 | Archivos: id / ruta | `GET /api/v1/archivos/id?ruta=`, `GET /api/v1/archivos/ruta?id=` | el documento del §6. |
-| Archivos: subir | Hasta 8 MiB, `POST /api/v1/archivos/subir?carpeta=&nombre=` con los **bytes crudos**; más, por trozos de 8 MiB: `POST /subidas`, `PUT /subidas/<id>/trozos?desde=N`, `POST /subidas/<id>/cerrar` | `{ "id", "ruta", "tamano" }`. Nada de JSON con base64. 413 si la app tiene un tope menor. |
+| Archivos: subir | Hasta 8 MiB, `POST /api/v1/archivos/subir?carpeta=&nombre=` con los **bytes crudos**; más, por trozos de 8 MiB: `POST /subidas` `{carpeta, nombre, bytes?}`, `PUT /subidas/<id>/trozos?desde=N`, `POST /subidas/<id>/cerrar` (y `DELETE /subidas/<id>` si se cancela) | `{ "id", "ruta", "tamano" }`. Nada de JSON con base64. 413 si la app tiene un tope menor. |
+| Archivos: bajar | `GET /api/v1/archivos/descargar?id=` | los **bytes**, con `Content-Length` y `Content-Disposition` (de ahí el nombre). |
 | Archivos: mover / borrar | `POST /api/v1/archivos/mover` `{ "id", "carpeta"?, "nombre"? }`, `POST /api/v1/archivos/papelera` `{ "id" }` | `{ "de", "a", "ruta", "id" }` y `{ "ruta", "id", "caduca" }`. |
 | Archivos: compartir | `POST /api/v1/archivos/compartir` `{ "id", "caduca"?, "usos"? }` | `{ "id", "tipo", "documento", "ruta", "caduca", "usos", "usos_hechos", "vivo", "url" }`; `caduca` son **segundos** (7 días por defecto, máximo 30). |
 | Archivos: carpetas | `GET /api/v1/archivos/archivos?carpeta=`, `POST /api/v1/archivos/carpetas` `{ "carpeta", "nombre" }` | las carpetas se sacan de los `tipo: "carpeta"` del listado; crear devuelve `{ "ruta" }`. |
@@ -185,12 +209,23 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ```sh
 cd comando
 npm install          # solo para comprobar tipos y lanzar las pruebas
-npm test             # 69 pruebas, caja negra, contra la puerta de juguete
+npm test             # 103 pruebas, caja negra, contra la puerta de juguete (más 5 contra las de verdad, si se pueden)
 npm run comprobar    # tsc: los tipos
 ```
 
 La puerta de juguete (`pruebas/puerta-juguete.ts`) es un servidor de 127.0.0.1 que imita la API del contrato y la de arriba,
-con claves de juguete para cada permiso, idempotencia, paginación y errores. Nada toca servicios reales.
+con claves de juguete para cada permiso, idempotencia, paginación y errores, y con cortes inyectables en las subidas y en
+las bajadas. Nada toca servicios reales.
+
+**Contra la puerta y Archivos de verdad** (`pruebas/real.test.ts`): arranca los dos servidores de verdad, en 127.0.0.1 y en
+puertos que da el sistema, con la clave compartida en un archivo 0600 y el tope de cuerpo de la puerta por defecto (25 MiB), y
+prueba: 26 MiB subidos y bajados idénticos, 200 MiB con memoria acotada, una subida cortada de verdad (se para la puerta
+a mitad) y reanudada, un fallo sin restos, y `buscar --despues` de punta a punta. Hacen falta los dos clones (la puerta,
+construida con `npm install && npm run build`); sin ellos, esas pruebas se saltan:
+
+```sh
+ATENEA_PRUEBAS_PUERTA=<clon de atenea, rama fase-1> ATENEA_PRUEBAS_ARCHIVOS=<clon de atenea-archivos, rama fase-1-web> npm test
+```
 
 ## Lo que no hace (todavía)
 
