@@ -18,7 +18,8 @@ Lo que es Atenea y lo que cumple cada pieza está en el [contrato](../docs/CONTR
 - Los **repos de las piezas** en el servidor (o a mano por Nix): este repo y los de `atenea-correo`, `atenea-archivos` y
   `atenea-memoria`.
 
-> **Aviso de estado:** esto está escrito contra el contrato **v0.5**. Cada pieza se construye desde su repo y **cada una lee
+> **Aviso de estado:** esto está escrito contra el contrato **v0.5**, salvo la web y la API en dos dominios, que es de la
+> **v0.7** (la de la rama `fase-1`, con la puerta que lo hace). Cada pieza se construye desde su repo y **cada una lee
 > sus propias variables**, las de su servidor: `ATENEA_CORREO_*` en el correo, `ATENEA_ARCHIVOS_*` en los archivos, el
 > `config.toml` en la memoria y `ATENEA_CONFIG`/`ATENEA_ORIGEN`/`ATENEA_CONFIAR_PROXY` en la puerta. La puerta (el código y su
 > `puerta/Dockerfile`) llega con la rama `fase-1` de este repo: hasta que esté fusionada, este compose apunta a donde va y no
@@ -66,7 +67,9 @@ Lo que hay que mirar:
 
 | Variable | Qué poner |
 |---|---|
-| `ATENEA_DOMINIO` | Tu dominio, sin `https://` ni barra final. **Obligatorio.** |
+| `ATENEA_DOMINIO` | Tu dominio, sin `https://` ni barra final. **Obligatorio.** Con dos dominios, el de la web. |
+| `ATENEA_DOMINIO_API` | Opcional: el dominio de la API, si va en otro ([más abajo](#la-web-dentro-de-otra-web-y-la-api-en-otro-dominio)). |
+| `ATENEA_RUTA_PUERTA` | Opcional: la ruta de la página de la puerta si la web comparte dominio con otra (por defecto `/`). |
 | `ATENEA_PUBLICAR_EN` | `127.0.0.1` si el proxy está en la misma máquina (lo normal). `0.0.0.0` solo si el proxy va en otro sitio: eso publica la puerta en HTTP plano en todas las interfaces, y delante tiene que haber algo que ponga el TLS. |
 | `ATENEA_PUERTO` | El puerto de la puerta **en el servidor** (por defecto 8790). Dentro del contenedor siempre es el 8790: esto solo cambia el del servidor, y es el que tiene que usar el proxy. |
 | `ATENEA_VERSION` | `local` para las imágenes que se construyen aquí. |
@@ -226,7 +229,8 @@ Lo que hace falta entender:
   datos la puerta no arranca, así que el módulo no evalúa.
 
 Lo que el módulo le pasa a cada servicio es lo que lee su servidor: la puerta recibe un `puerta.json` generado (con las apps
-encendidas, su `claveArchivo` y sus `rutasPublicas`), `ATENEA_ORIGEN` y `ATENEA_CONFIAR_PROXY=1`; el correo,
+encendidas, su `claveArchivo` y sus `rutasPublicas`), `ATENEA_ORIGEN`, `ATENEA_ORIGEN_API`, `ATENEA_RUTA_PUERTA` y
+`ATENEA_CONFIAR_PROXY=1`; el correo,
 `ATENEA_CORREO_PUERTO/HOST/DATOS`, `ATENEA_CLAVE_PUERTA` y `ATENEA_URL`; los archivos, `ATENEA_ARCHIVOS_*`; y la memoria, su
 `config.toml` con `data_dir`, `[listen]` y `[atenea]` (`key_file`, `address`, `port = 8781`).
 
@@ -242,6 +246,67 @@ systemctl status atenea-puerta atenea-correo atenea-archivos atenea-memoria
 curl -fsS http://127.0.0.1:8790/salud && echo
 journalctl -u atenea-puerta -f      # el código de la primera passkey sale aquí
 ```
+
+## La web dentro de otra web y la API en otro dominio
+
+Desde la v0.7 del contrato, la web y la API pueden ir en dos dominios. El caso para el que está pensado: ya tienes una web
+en un dominio (un panel, `panel.ejemplo.com`) y quieres que las webs de Correo y Archivos vivan **dentro** de ella
+(`panel.ejemplo.com/correo/`, `panel.ejemplo.com/archivos/`), y que las apps de Apple y los agentes hablen con **otro**
+dominio (`nube.ejemplo.com`). Con un solo dominio no hace falta nada de esta sección: todo funciona como arriba.
+
+**Qué va por cada dominio:**
+
+| | `panel.ejemplo.com` (la web) | `nube.ejemplo.com` (la API) |
+|---|---|---|
+| Passkeys, sesión y la página de la puerta | sí: la página en `/atenea/` | no: `/` manda a la de la web |
+| Webs de Correo y Archivos | `/correo/`, `/archivos/` | mandan a la web |
+| `/api/v1/*` | solo con la sesión (lo usan esas webs) | solo con claves (apps, agentes, comando, MCP) |
+| Emparejar un aparato o un agente | se crea el código en la página | se canjea aquí |
+| Enlaces compartidos de Archivos | — | aquí, sin sesión |
+| Vuelta del OAuth de Correo | aquí, sin sesión | — |
+| `/` y lo demás | **de la otra web** | — |
+
+**Docker Compose**, en el `.env`:
+
+```sh
+ATENEA_DOMINIO=panel.ejemplo.com       # la web: passkeys, sesión, webs de las apps y la vuelta del OAuth
+ATENEA_DOMINIO_API=nube.ejemplo.com    # la API: apps, agentes, emparejar y enlaces compartidos
+ATENEA_RUTA_PUERTA=/atenea/            # la página de la puerta, porque `/` es de la otra web
+```
+
+El compose ya le pasa a cada pieza lo suyo: a la puerta, `ATENEA_ORIGEN` (la web), `ATENEA_ORIGEN_API` y
+`ATENEA_RUTA_PUERTA`; al correo, `ATENEA_URL` con la web (es donde vuelve el navegador del OAuth); a los archivos,
+`ATENEA_ARCHIVOS_URL_PUBLICA` con la API (sus enlaces no van donde está la sesión). En `puerta.json.ejemplo`, la vuelta del
+OAuth lleva `"origen": "web"`; las demás rutas públicas van por la API.
+
+**NixOS**: `services.atenea.dominio = "panel.ejemplo.com"`, `dominioApi = "nube.ejemplo.com"` y `rutaPuerta = "/atenea/"`
+(en `ejemplo/flake.nix` están comentadas). El módulo pasa lo mismo que el compose.
+
+**El proxy.** En el dominio de la otra web van a la puerta **exactamente** estas rutas, y ninguna más:
+
+- `/atenea` y `/atenea/…` (o los de tu `ATENEA_RUTA_PUERTA`): la página de la puerta y su `auth/`;
+- `/api/v1/…`;
+- `/correo` y `/correo/…`, `/archivos` y `/archivos/…`.
+
+Todo lo demás, `/` incluida (y las `/api/<nombre>` sin versión de la otra web), sigue yendo a la otra web. En el dominio de la
+API va todo a la puerta. Hay un ejemplo completo para cada proxy: [`Caddyfile.dos-dominios.ejemplo`](Caddyfile.dos-dominios.ejemplo)
+y [`nginx-dos-dominios.conf.ejemplo`](nginx-dos-dominios.conf.ejemplo). Los dos pasan el `Host` tal cual (en nginx,
+`proxy_set_header Host $host`): es como la puerta sabe si una petición es de la web o de la API, y una con otro `Host` la
+rechaza (421). Se han probado los dos delante de la puerta de verdad, con otra web de juguete detrás: `/`, `/auth/…`,
+`/api/<nombre>`, `/correos` o `/salud` del panel llegan a la otra web, y `/atenea/…`, `/api/v1/…`, `/correo/…` y
+`/archivos/…`, a la puerta.
+
+**Las apps y los agentes** se configuran con la dirección de la API: `ATENEA_URL=https://nube.ejemplo.com` en el comando y el
+MCP, y esa misma en la app de iPhone. La página de la puerta la enseña al crear el código de emparejar («Dirección del
+servidor»); el QR sigue llevando solo el código.
+
+**El riesgo de compartir dominio.** Para el navegador, la web de Atenea y la otra son **la misma web** (el mismo origen). La
+cookie de sesión de Atenea es `HttpOnly` y solo va a las rutas de Atenea, así que la otra web no la ve ni la puede leer; pero
+**un fallo de XSS en la otra web deja a quien lo aproveche hacer peticiones a `/api/v1/…` con tu sesión**: leer y mandar
+correo, borrar archivos o crear un código para emparejar un aparato suyo. Esas peticiones salen del mismo origen, así que
+pasan las comprobaciones de `Sec-Fetch-Site` y `Origin`. Atenea queda tan protegida como la menos segura de las dos webs. Si
+no te fías del todo de la otra, dale a la web de Atenea su propio subdominio (`ATENEA_DOMINIO=atenea.ejemplo.com` sin
+`ATENEA_RUTA_PUERTA`), con la API en otro o en el mismo.
 
 ## Dar acceso a un agente
 
@@ -341,17 +406,21 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
   `puerta.json` (tres apps, `claveArchivo` y `rutasPublicas`) y la memoria su `config.toml` con `[atenea]`, que solo la
   puerta publica y solo en `127.0.0.1`, que las apps están en la red interna y cada salida con un solo servicio, que los
   datos van a su volumen **y a ningún otro sitio**, y que no hay privilegios de más. Después **estropea ese mismo compose**
-  de treinta y nueve maneras (privilegiado, root, sin `cap_drop`, con `cap_add`, con `/var/run/docker.sock` montado, con
+  de cuarenta y cuatro maneras (privilegiado, root, sin `cap_drop`, con `cap_add`, con `/var/run/docker.sock` montado, con
   `pid: host`, con la clave en claro, con la clave única vieja, con una variable inventada, sin `puerta.json`, con el
   `Dockerfile` del correo en el sitio viejo, con el enlace de archivos solo por su API, con el puerto del correo cambiado…) y
   exige que la comprobación las vea todas:
-  si no, la prueba no valdría. También comprueba el compose de APNs y que sin `ATENEA_DOMINIO` no arranca.
+  si no, la prueba no valdría. También comprueba el compose de APNs, que sin `ATENEA_DOMINIO` no arranca y el de **dos
+  dominios** (`ATENEA_DOMINIO_API` y `ATENEA_RUTA_PUERTA`): la puerta con los dos orígenes y su ruta, el correo por la web,
+  los archivos por la API, las mismas mutaciones y dos más (los enlaces de archivos en el dominio de la web y la vuelta del
+  OAuth en el de la API), y que el compose de un dominio no pasa por uno de dos.
 - **`nix-eval.sh`** evalúa un sistema NixOS con las cuatro piezas (`pruebas/sistema.nix`), incluido
   `config.system.build.toplevel` —lo mismo que evalúa `nixos-rebuild`—, con paquetes **falsos que sí traen
   `bin/atenea-<pieza>`**: así una ruta equivocada se nota. Mira `serviceConfig` pieza por pieza (usuario, grupo, carpeta de
   datos y su modo, credenciales, `ProtectSystem`, `NoNewPrivileges`, entornos), lee el `puerta.json` y el `config.toml` que
   genera (con las dos formas del enlace de archivos y, si hay `.p8`, el bloque `avisos`) y comprueba que cada servicio lleva lo
-  suyo y no la `ATENEA_CLAVE_COMPARTIDA_ARCHIVO` genérica. Y comprueba que el módulo **rechaza** lo que tiene que rechazar: sin
+  suyo y no la `ATENEA_CLAVE_COMPARTIDA_ARCHIVO` genérica. Con `dominioApi` y `rutaPuerta`, que la puerta recibe los dos
+  orígenes y su ruta, el correo el de la web y los archivos el de la API. Y comprueba que el módulo **rechaza** lo que tiene que rechazar: sin
   dominio, sin alguna de las tres claves, con una `.p8` que no está, con la `.p8` pero sin `equipo`, `keyId` o `tema`, y sin
   ninguna pieza.
 
@@ -369,6 +438,7 @@ reales.
 | `.env.ejemplo` | Lo que se puede cambiar (dominio, rutas de los repos, puerto y los archivos de configuración). Se copia a `.env`. |
 | `generar-secretos.sh` | Crea `secretos/clave-correo`, `clave-archivos` y `clave-memoria`, cada una en 0600, con la carpeta en 0700. |
 | `Caddyfile.ejemplo` | El proxy con HTTPS delante de la puerta (una sola dirección, contrato §3). |
+| `Caddyfile.dos-dominios.ejemplo` + `nginx-dos-dominios.conf.ejemplo` | El proxy con la web dentro de otra web y la API en otro dominio (contrato v0.7): qué rutas van a la puerta y cuáles no. |
 | `flake.nix` + `nix/modulo.nix` | El módulo de NixOS que enciende las cuatro piezas juntas, con la configuración real de cada una. |
 | `ejemplo/flake.nix` + `ejemplo/configuracion.nix` | Un flake completo de ejemplo: cada pieza como entrada, sus paquetes al módulo, y un `configuration.nix` de mentira para que evalúe tal cual. |
 | `pruebas/` | Las dos comprobaciones de arriba, con lo que usan (`sistema.nix`, `comprobar-compose.mjs`, `mutaciones-compose.mjs`, `comprobar-nix.mjs`). |

@@ -65,3 +65,21 @@ ATENEA_SECRETOS="$temporal" ATENEA_ESCUCHA=0.0.0.0 docker compose --env-file .en
 [ "$(publicado_en "$temporal/escucha.json")" = "127.0.0.1" ] ||
 	fallar "ATENEA_ESCUCHA publica la puerta en todas las interfaces (sale $(publicado_en "$temporal/escucha.json")): son dos variables distintas"
 echo "ATENEA_PUBLICAR_EN manda en la dirección publicada; ATENEA_ESCUCHA (0.0.0.0, dentro del contenedor) no publica nada"
+
+# 6. La web y la API en dos dominios (contrato v0.7): el de la web para la puerta y el OAuth del correo, el de la API para
+# la puerta y los enlaces de archivos, y la página de la puerta en su ruta. Con las mutaciones de antes y las de dos
+# dominios (los enlaces de archivos en el de la web, la vuelta del OAuth en el de la API).
+ATENEA_SECRETOS="$temporal" ATENEA_DOMINIO_API=nube.ejemplo.com ATENEA_RUTA_PUERTA=/atenea/ \
+	docker compose --env-file .env.ejemplo config --format json >"$temporal/dos.json"
+env -u LD_LIBRARY_PATH node pruebas/comprobar-compose.mjs --secretos="$temporal" --dominio="$dominio" \
+	--dominio-api=nube.ejemplo.com --ruta-puerta=/atenea/ <"$temporal/dos.json" >/dev/null ||
+	fallar "con dos dominios, el compose no deja lo que tiene que dejar"
+env -u LD_LIBRARY_PATH node pruebas/mutaciones-compose.mjs --secretos="$temporal" --dominio="$dominio" \
+	--dominio-api=nube.ejemplo.com --ruta-puerta=/atenea/ <"$temporal/dos.json" ||
+	fallar "con dos dominios, la comprobación no ve las mutaciones"
+# Y al revés: el compose de un dominio no pasa por uno de dos (la comprobación mira el dominio de la API de verdad).
+if env -u LD_LIBRARY_PATH node pruebas/comprobar-compose.mjs --secretos="$temporal" --dominio="$dominio" \
+	--dominio-api=nube.ejemplo.com --ruta-puerta=/atenea/ <"$temporal/compose.json" >/dev/null 2>&1; then
+	fallar "el compose de un solo dominio pasa la comprobación de dos: no está mirando el de la API"
+fi
+echo "con ATENEA_DOMINIO_API y ATENEA_RUTA_PUERTA: la API y los enlaces de archivos por un dominio, la web y el OAuth por el otro"

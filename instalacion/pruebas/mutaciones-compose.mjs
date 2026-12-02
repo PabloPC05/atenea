@@ -252,6 +252,70 @@ const MUTACIONES = [
 		}
 	},
 	{
+		nombre: "sin el origen de la API en la puerta",
+		que: "ATENEA_ORIGEN_API vacío (contrato v0.7)",
+		mutar: (datos) => {
+			delete datos.services.puerta.environment.ATENEA_ORIGEN_API;
+		}
+	},
+	{
+		nombre: "con la API en un dominio que no es el suyo",
+		que: "ATENEA_ORIGEN_API en otro dominio",
+		mutar: (datos) => {
+			datos.services.puerta.environment.ATENEA_ORIGEN_API = "https://otro.ejemplo.com";
+		}
+	},
+	{
+		nombre: "con la página de la puerta en otra ruta",
+		que: "ATENEA_RUTA_PUERTA que no es la que se pidió",
+		mutar: (datos) => {
+			datos.services.puerta.environment.ATENEA_RUTA_PUERTA = "/otra/";
+		}
+	},
+	{
+		nombre: "con la vuelta del OAuth por la API",
+		que: "el puerta.json con la vuelta del OAuth sin «origen»: «web»",
+		mutarArchivo: (datos, carpeta) => {
+			const montaje = datos.services.puerta.volumes.find((volumen) => (volumen.target ?? volumen) === "/etc/atenea/puerta.json");
+			const json = JSON.parse(readFileSync(montaje.source, "utf8"));
+			const correo = json.apps.find((app) => app.nombre === "correo");
+			correo.rutasPublicas = ["/api/v1/correo/oauth/volver"];
+			montaje.source = join(carpeta, "puerta.json");
+			writeFileSync(montaje.source, JSON.stringify(json));
+		}
+	},
+	{
+		nombre: "con los enlaces compartidos por la web",
+		que: "el puerta.json con /archivos/compartido/* en el origen de la web (donde está la cookie)",
+		mutarArchivo: (datos, carpeta) => {
+			const montaje = datos.services.puerta.volumes.find((volumen) => (volumen.target ?? volumen) === "/etc/atenea/puerta.json");
+			const json = JSON.parse(readFileSync(montaje.source, "utf8"));
+			const archivos = json.apps.find((app) => app.nombre === "archivos");
+			archivos.rutasPublicas = archivos.rutasPublicas.map((ruta) =>
+				typeof ruta === "string" ? { ruta, origen: "web" } : { ...ruta, origen: "web" }
+			);
+			montaje.source = join(carpeta, "puerta.json");
+			writeFileSync(montaje.source, JSON.stringify(json));
+		}
+	},
+	{
+		nombre: "con los enlaces de archivos en el dominio de la web",
+		que: "ATENEA_ARCHIVOS_URL_PUBLICA con el dominio de la web y no el de la API",
+		soloConDosDominios: true,
+		mutar: (datos) => {
+			const origen = datos.services.puerta.environment.ATENEA_ORIGEN;
+			datos.services.archivos.environment.ATENEA_ARCHIVOS_URL_PUBLICA = origen;
+		}
+	},
+	{
+		nombre: "con la vuelta del OAuth del correo en el dominio de la API",
+		que: "ATENEA_URL del correo con el dominio de la API",
+		soloConDosDominios: true,
+		mutar: (datos) => {
+			datos.services.correo.environment.ATENEA_URL = datos.services.puerta.environment.ATENEA_ORIGEN_API;
+		}
+	},
+	{
 		nombre: "sin el origen en la puerta",
 		que: "ATENEA_ORIGEN vacío",
 		mutar: (datos) => {
@@ -312,7 +376,9 @@ const MUTACIONES = [
 /** Pasa el compose resuelto por todas las mutaciones y devuelve las que la comprobación no ha visto. */
 export function probar(datos, opciones = {}) {
 	const ciegas = [];
-	for (const mutacion of MUTACIONES) {
+	const dosDominios = Boolean(opciones.dominioApi) && opciones.dominioApi !== opciones.dominio;
+	const aplicables = MUTACIONES.filter((mutacion) => dosDominios || !mutacion.soloConDosDominios);
+	for (const mutacion of aplicables) {
 		const mutado = copia(datos);
 		mutacion.mutar?.(mutado);
 		let carpeta;
@@ -324,14 +390,16 @@ export function probar(datos, opciones = {}) {
 		if (carpeta) rmSync(carpeta, { recursive: true, force: true });
 		if (resultado.fallos.length === 0) ciegas.push(`${mutacion.nombre} (${mutacion.que})`);
 	}
-	return { ciegas, mutaciones: MUTACIONES.length };
+	return { ciegas, mutaciones: aplicables.length };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
 	const datos = JSON.parse(readFileSync(0, "utf8"));
 	const secretos = process.argv.find((arg) => arg.startsWith("--secretos="))?.slice("--secretos=".length);
 	const dominio = process.argv.find((arg) => arg.startsWith("--dominio="))?.slice("--dominio=".length);
-	const { ciegas, mutaciones } = probar(datos, { secretos, dominio });
+	const dominioApi = process.argv.find((arg) => arg.startsWith("--dominio-api="))?.slice("--dominio-api=".length);
+	const rutaPuerta = process.argv.find((arg) => arg.startsWith("--ruta-puerta="))?.slice("--ruta-puerta=".length);
+	const { ciegas, mutaciones } = probar(datos, { secretos, dominio, dominioApi, rutaPuerta });
 	if (ciegas.length) {
 		console.error("la comprobación del compose no ve estos fallos (no valdría de nada):");
 		for (const ciega of ciegas) console.error(`  - ${ciega}`);

@@ -4,9 +4,10 @@
 # datos, su puerto y **su** configuración: la de su servidor, no unas variables genéricas que nadie lee.
 #
 # Lo que se le pasa a cada pieza es lo que lee de verdad:
-#   puerta    `ATENEA_CONFIG` (un `puerta.json` con las apps), `ATENEA_ORIGEN`, `ATENEA_CONFIAR_PROXY=1`
-#   correo    `ATENEA_CORREO_PUERTO/HOST/DATOS`, `ATENEA_CLAVE_PUERTA`, `ATENEA_URL`
-#   archivos  `ATENEA_ARCHIVOS_PUERTO/ESCUCHA/RAIZ/INDICE/CLAVE_FIRMA_ARCHIVO/URL_PUBLICA`
+#   puerta    `ATENEA_CONFIG` (un `puerta.json` con las apps), `ATENEA_ORIGEN`, `ATENEA_ORIGEN_API`, `ATENEA_RUTA_PUERTA`,
+#             `ATENEA_CONFIAR_PROXY=1`
+#   correo    `ATENEA_CORREO_PUERTO/HOST/DATOS`, `ATENEA_CLAVE_PUERTA`, `ATENEA_URL` (la de la web: ahí vuelve el OAuth)
+#   archivos  `ATENEA_ARCHIVOS_PUERTO/ESCUCHA/RAIZ/INDICE/CLAVE_FIRMA_ARCHIVO/URL_PUBLICA` (la de la API: los enlaces)
 #   memoria   su `config.toml` con `data_dir`, `[listen]` y `[atenea]` (`key_file`, `address`, `port = 8781`)
 #
 # Y una clave por app (`claveCorreoArchivo`, `claveArchivosArchivo`, `claveMemoriaArchivo`), no una sola compartida por
@@ -98,8 +99,14 @@ let
             nombre = "correo";
             url = "http://127.0.0.1:${toString cfg.correo.puerto}";
             claveArchivo = credencialDe "puerta" "clave-correo";
-            # La vuelta del consentimiento de OAuth: la abre el navegador, sin clave ni sesión.
-            rutasPublicas = [ "/api/v1/correo/oauth/volver" ];
+            # La vuelta del consentimiento de OAuth: la abre el navegador, sin clave ni sesión. Con la web y la API en dos
+            # dominios, por el de la web, que es de donde viene el navegador del dueño (contrato v0.7).
+            rutasPublicas = [
+              {
+                ruta = "/api/v1/correo/oauth/volver";
+                origen = "web";
+              }
+            ];
           }
           ++ lib.optional cfg.archivos.enable {
             nombre = "archivos";
@@ -226,7 +233,43 @@ in
       type = lib.types.str;
       default = "https://${cfg.dominio}";
       defaultText = lib.literalExpression ''"https://''${config.services.atenea.dominio}"'';
-      description = "La dirección pública completa, tal y como la escriben las apps y los agentes.";
+      description = ''
+        La dirección pública completa de la web: la de las passkeys, la sesión y las webs de Correo y Archivos. Con un
+        solo dominio, también la que escriben las apps y los agentes.
+      '';
+    };
+
+    dominioApi = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "nube.midominio.es";
+      description = ''
+        El dominio de la API, si va en otro que la web (contrato v0.7): el que escriben las apps de Apple y los agentes,
+        el de emparejar y el de los enlaces compartidos de Archivos. Con él, la cookie y las passkeys solo valen en
+        `dominio` y las claves solo en este. Sin él, todo va por `dominio`, como siempre. El proxy de los dos está en el
+        README (Caddy y nginx).
+      '';
+    };
+
+    urlApi = lib.mkOption {
+      type = lib.types.str;
+      default = if cfg.dominioApi != null then "https://${cfg.dominioApi}" else cfg.urlPublica;
+      defaultText = lib.literalExpression ''
+        if config.services.atenea.dominioApi != null then "https://''${config.services.atenea.dominioApi}"
+        else config.services.atenea.urlPublica
+      '';
+      description = "La dirección pública completa de la API (la de `dominioApi`, o la de la web si no hay).";
+    };
+
+    rutaPuerta = lib.mkOption {
+      type = lib.types.str;
+      default = "/";
+      example = "/atenea/";
+      description = ''
+        Dónde vive la página de la puerta (sesión, dispositivos, emparejar) en el dominio de la web. `/` si el dominio es
+        de Atenea; algo como `/atenea/` si lo comparte con otra web, que se queda con `/`. Con una ruta que no es `/`, la
+        cookie de sesión va solo por las rutas de Atenea.
+      '';
     };
 
     escucha = lib.mkOption {
@@ -466,6 +509,9 @@ in
             ATENEA_PUERTO = toString cfg.puerta.puerto;
             ATENEA_ESCUCHA = cfg.escucha;
             ATENEA_ORIGEN = cfg.urlPublica;
+            # La API en otro dominio y la página de la puerta en otra ruta (v0.7); con uno solo, los dos son el mismo.
+            ATENEA_ORIGEN_API = cfg.urlApi;
+            ATENEA_RUTA_PUERTA = cfg.rutaPuerta;
             # Delante hay un proxy que pone el TLS (contrato §3): la puerta confía en sus cabeceras.
             ATENEA_CONFIAR_PROXY = "1";
           }
@@ -501,7 +547,8 @@ in
             ATENEA_ARCHIVOS_ESCUCHA = cfg.escucha;
             ATENEA_ARCHIVOS_PUERTO = toString cfg.archivos.puerto;
             ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO = "%d/clave-archivos";
-            ATENEA_ARCHIVOS_URL_PUBLICA = cfg.urlPublica;
+            # Los enlaces compartidos van por la API, que no tiene la cookie de la sesión (v0.7).
+            ATENEA_ARCHIVOS_URL_PUBLICA = cfg.urlApi;
           };
         }
       );

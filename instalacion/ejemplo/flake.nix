@@ -55,6 +55,10 @@
             services.atenea = {
               enable = true;
               dominio = "atenea.ejemplo.com";
+              # La web dentro de otra web y la API en otro dominio (contrato v0.7; mira el README): `dominio` es entonces el de
+              # la web, y estos dos, el de la API y la ruta de la página de la puerta. Sin ellos, todo va por `dominio`.
+              # dominioApi = "nube.ejemplo.com";
+              # rutaPuerta = "/atenea/";
               # Una clave por app (contrato §4.4): la puerta firma con la de cada una y ninguna sirve para otra. Se crean
               # antes como en el README (`generar-secretos.sh` en la instalación de Docker, o `openssl rand -hex 32`).
               claveCorreoArchivo = "/etc/atenea/clave-correo";
@@ -69,7 +73,8 @@
               memoria.paquete = atenea-memoria.packages.${sistema}.default;
             };
 
-            # El TLS y la única dirección pública (contrato §3): Caddy delante de la puerta.
+            # El TLS y la única dirección pública (contrato §3): Caddy delante de la puerta. Con dos dominios, los dos
+            # `virtualHosts` de `Caddyfile.dos-dominios.ejemplo`.
             services.caddy = {
               enable = true;
               virtualHosts."atenea.ejemplo.com".extraConfig = ''

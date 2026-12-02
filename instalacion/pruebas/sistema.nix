@@ -14,6 +14,9 @@
   sistema ? builtins.currentSystem,
   # null = no se pone (el módulo tiene que exigirlo).
   dominio ? "atenea.ejemplo.com",
+  # La API en otro dominio y la página de la puerta en otra ruta (contrato v0.7). null y "/" = un solo dominio.
+  dominioApi ? null,
+  rutaPuerta ? "/",
   claveCorreo ? builtins.getEnv "ATENEA_PRUEBA_CLAVE_CORREO",
   claveArchivos ? builtins.getEnv "ATENEA_PRUEBA_CLAVE_ARCHIVOS",
   claveMemoria ? builtins.getEnv "ATENEA_PRUEBA_CLAVE_MEMORIA",
@@ -72,12 +75,13 @@ let
           services.atenea =
             {
               enable = true;
-              inherit abrirPuerto escucha;
+              inherit abrirPuerto escucha rutaPuerta;
               claveCorreoArchivo = claveCorreo;
               claveArchivosArchivo = claveArchivos;
               claveMemoriaArchivo = claveMemoria;
             }
             // lib.optionalAttrs (dominio != null) { inherit dominio; }
+            // lib.optionalAttrs (dominioApi != null) { inherit dominioApi; }
             // lib.optionalAttrs (apns != null) {
               apns = {
                 claveArchivo = apns;

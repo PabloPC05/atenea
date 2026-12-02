@@ -47,7 +47,16 @@ export const SALIDAS = { puerta: "salida-puerta", correo: "salida-correo" };
  * `config.toml` es el que manda), solo `HOME`.
  */
 export const ENTORNO = {
-	puerta: ["ATENEA_CONFIG", "ATENEA_PUERTO", "ATENEA_ESCUCHA", "ATENEA_DATOS", "ATENEA_ORIGEN", "ATENEA_CONFIAR_PROXY"],
+	puerta: [
+		"ATENEA_CONFIG",
+		"ATENEA_PUERTO",
+		"ATENEA_ESCUCHA",
+		"ATENEA_DATOS",
+		"ATENEA_ORIGEN",
+		"ATENEA_ORIGEN_API",
+		"ATENEA_RUTA_PUERTA",
+		"ATENEA_CONFIAR_PROXY"
+	],
 	correo: ["ATENEA_CORREO_PUERTO", "ATENEA_CORREO_HOST", "ATENEA_CORREO_DATOS", "ATENEA_CLAVE_PUERTA", "ATENEA_URL"],
 	archivos: [
 		"ATENEA_ARCHIVOS_PUERTO",
@@ -120,6 +129,9 @@ export function comprobar(datos, opciones = {}) {
 	const servicios = datos.services ?? {};
 	const secretos = opciones.secretos ?? resolve("secretos");
 	const dominio = opciones.dominio ?? servicios.puerta?.environment?.ATENEA_DOMINIO ?? "";
+	// El de la API y la ruta de la página de la puerta (contrato v0.7): sin decirlos, los de un solo dominio.
+	const dominioApi = opciones.dominioApi || dominio;
+	const rutaPuerta = opciones.rutaPuerta || "/";
 
 	// El dominio: el que diga el .env (no uno fijado aquí), y con forma de dominio.
 	mirar(typeof dominio === "string" && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(dominio), `el dominio no parece un dominio: «${dominio}»`);
@@ -232,6 +244,8 @@ export function comprobar(datos, opciones = {}) {
 	const envPuerta = entorno(puerta);
 	mirar(envPuerta.ATENEA_CONFIG === "/etc/atenea/puerta.json", `la puerta no lee su configuración de /etc/atenea/puerta.json (${envPuerta.ATENEA_CONFIG})`);
 	mirar(envPuerta.ATENEA_ORIGEN === `https://${dominio}`, `la puerta no lleva el origen (ATENEA_ORIGEN: ${envPuerta.ATENEA_ORIGEN})`);
+	mirar(envPuerta.ATENEA_ORIGEN_API === `https://${dominioApi}`, `la puerta: el origen de la API es «${envPuerta.ATENEA_ORIGEN_API}» y tiene que ser https://${dominioApi}`);
+	mirar(envPuerta.ATENEA_RUTA_PUERTA === rutaPuerta, `la puerta: ATENEA_RUTA_PUERTA «${envPuerta.ATENEA_RUTA_PUERTA}» y tiene que ser ${rutaPuerta}`);
 	mirar(envPuerta.ATENEA_CONFIAR_PROXY === "1", "la puerta tiene que confiar en el proxy de delante (ATENEA_CONFIAR_PROXY)");
 	mirar(envPuerta.ATENEA_PUERTO === String(PUERTOS.puerta), `la puerta: ATENEA_PUERTO ${envPuerta.ATENEA_PUERTO}`);
 	mirar(envPuerta.ATENEA_DATOS === DATOS.puerta, `la puerta: ATENEA_DATOS ${envPuerta.ATENEA_DATOS}`);
@@ -264,6 +278,12 @@ export function comprobar(datos, opciones = {}) {
 		const rutas = (pieza) => (apps.find((candidata) => candidata?.nombre === pieza)?.rutasPublicas ?? []).map((ruta) => (typeof ruta === "string" ? { ruta, metodos: ["GET", "HEAD"] } : ruta));
 		const vuelta = rutas("correo").find((ruta) => ruta.ruta === "/api/v1/correo/oauth/volver");
 		mirar(Boolean(vuelta), "el puerta.json: falta la vuelta del OAuth del correo (/api/v1/correo/oauth/volver)");
+		// Con dos dominios, la vuelta la abre el navegador del dueño desde la web (v0.7); los enlaces compartidos, por la API.
+		mirar(vuelta?.origen === "web", "el puerta.json: la vuelta del OAuth va por el origen de la web («origen»: «web»)");
+		mirar(
+			rutas("archivos").every((ruta) => (ruta.origen ?? "api") === "api"),
+			"el puerta.json: los enlaces compartidos de archivos van por la API, que no tiene la cookie"
+		);
 		const compartido = rutas("archivos").find((ruta) => ruta.ruta === "/api/v1/archivos/compartido/*");
 		mirar(Boolean(compartido), "el puerta.json: falta /api/v1/archivos/compartido/*");
 		if (compartido) {
@@ -290,7 +310,7 @@ export function comprobar(datos, opciones = {}) {
 	mirar(envArchivos.ATENEA_ARCHIVOS_RAIZ === `${DATOS.archivos}/archivos`, `archivos: ATENEA_ARCHIVOS_RAIZ ${envArchivos.ATENEA_ARCHIVOS_RAIZ}`);
 	mirar(envArchivos.ATENEA_ARCHIVOS_INDICE === `${DATOS.archivos}/indice/index.sqlite`, `archivos: ATENEA_ARCHIVOS_INDICE ${envArchivos.ATENEA_ARCHIVOS_INDICE}`);
 	mirar(envArchivos.ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO === "/run/secrets/clave_archivos", `archivos: ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO ${envArchivos.ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO}`);
-	mirar(envArchivos.ATENEA_ARCHIVOS_URL_PUBLICA === `https://${dominio}`, `archivos: ATENEA_ARCHIVOS_URL_PUBLICA ${envArchivos.ATENEA_ARCHIVOS_URL_PUBLICA}`);
+	mirar(envArchivos.ATENEA_ARCHIVOS_URL_PUBLICA === `https://${dominioApi}`, `archivos: ATENEA_ARCHIVOS_URL_PUBLICA ${envArchivos.ATENEA_ARCHIVOS_URL_PUBLICA} (los enlaces van por la API, https://${dominioApi})`);
 	// El tope de la puerta son 25 MB (contrato §5): un trozo mayor no pasaría nunca por ella.
 	const trozo = Number(envArchivos.ATENEA_ARCHIVOS_MAX_TROZO_MB);
 	mirar(Number.isFinite(trozo) && trozo > 0 && trozo <= 25, `archivos: ATENEA_ARCHIVOS_MAX_TROZO_MB ${envArchivos.ATENEA_ARCHIVOS_MAX_TROZO_MB} (tiene que caber en los 25 MB de la puerta)`);
@@ -352,6 +372,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
 	const { fallos, publicados } = comprobar(datos, {
 		secretos: process.argv.find((arg) => arg.startsWith("--secretos="))?.slice("--secretos=".length),
 		dominio: process.argv.find((arg) => arg.startsWith("--dominio="))?.slice("--dominio=".length),
+		dominioApi: process.argv.find((arg) => arg.startsWith("--dominio-api="))?.slice("--dominio-api=".length),
+		rutaPuerta: process.argv.find((arg) => arg.startsWith("--ruta-puerta="))?.slice("--ruta-puerta=".length),
 		apns
 	});
 	if (fallos.length) {
