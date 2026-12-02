@@ -20,9 +20,9 @@ test.describe("sesión", () => {
         await page.getByRole("link", { name: /Enviados/ }).click();
 
         await expect(page.getByRole("heading", { name: "Hace falta volver a entrar" })).toBeVisible();
-        await expect(page.getByText("La sesión de esta instalación ya no vale")).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Tu sesión ha caducado" })).toBeVisible();
         // El camino es la puerta, en el mismo sitio (nunca un dominio escrito a mano).
-        await expect(page.getByRole("link", { name: "Entrar por la puerta" })).toHaveAttribute("href", "/");
+        await expect(page.getByRole("link", { name: "Entrar de nuevo" })).toHaveAttribute("href", "/");
     });
 
     test("cuando la sesión vuelve, la bandeja vuelve con ella", async ({ page, request }) => {

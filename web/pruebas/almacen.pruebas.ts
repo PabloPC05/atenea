@@ -51,7 +51,7 @@ describe("el almacén", () => {
     it("los avisos se apuntan y se cierran", () => {
         const id = avisar("hecho");
         expect(leerEstado().avisos).toHaveLength(1);
-        expect(leerEstado().avisos[0]?.texto).toBe("hecho");
+        expect(leerEstado().avisos[0]?.texto).toBe("Hecho");
         expect(leerEstado().avisos[0]?.error).toBeUndefined();
         cerrarAviso(id);
         expect(leerEstado().avisos).toHaveLength(0);
@@ -84,7 +84,7 @@ describe("el almacén", () => {
 
     it("otros fallos se cuentan con su frase y su contexto", () => {
         alFallo(new FalloApi(403, "sin_permiso", "esta clave no puede marcar"), "no pude marcar");
-        expect(leerEstado().avisos[0]?.texto).toBe("no pude marcar: esta clave no puede marcar");
+        expect(leerEstado().avisos[0]?.texto).toBe("No pude marcar: esta clave no puede marcar");
         expect(leerEstado().avisos[0]?.error).toBe(true);
         expect(leerEstado().sinSesion).toBe(false);
     });

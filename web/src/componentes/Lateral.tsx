@@ -3,7 +3,8 @@
 
 import { useState } from "preact/hooks";
 import { Enlace } from "./Enlace";
-import { direcciones, etiquetasDeCuenta, noLeidosDeEntrada, noLeidosDeUso, useAlmacen, nombreCorto } from "../estado/almacen";
+import { MensajeDeError } from "./Barra";
+import { direcciones, etiquetasDeCuenta, nombreDeCuenta, noLeidosDeEntrada, noLeidosDeUso, poner, reintentar, useAlmacen } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
 import { CARPETAS_DE_SIEMPRE, esLaMisma, tipoDeRuta, type Ruta } from "../modelo/rutas";
 
@@ -11,24 +12,34 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
     const cuentas = useAlmacen((e) => e.cuentas);
     const carpetas = useAlmacen((e) => e.carpetas);
     const direccionesCuentas = direcciones(cuentas);
+    const errorLateral = useAlmacen((e) => e.errorLateral);
+    const errorLista = useAlmacen((e) => e.errorLista);
+    const menuAbierto = useAlmacen((e) => e.menuAbierto);
     const [abiertas, setAbiertas] = useState<Record<string, boolean>>({});
-    // En el móvil el lateral se come la pantalla: empieza plegado (marca, «Escribir» y el botón de abrirlo) y se abre a mano.
-    const [plegado, setPlegado] = useState(() => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(max-width: 52rem)").matches);
+    // Estando en un correo, la carpeta de la que se viene sigue marcada.
+    const rutaMarcada: Ruta = ruta.tipo === "correo" ? { tipo: "bandeja", contexto: ruta.contexto } : ruta;
 
     /** Las carpetas de siempre que tienen algo que enseñar (Recibidos, Enviados, Borradores, Papelera…). */
     const deSiempre = CARPETAS_DE_SIEMPRE.filter((c) => c.clave !== "destacados" || noLeidosDeUso(carpetas, "destacados") > 0);
 
     return (
-        <aside class={`lateral${plegado ? " lateral--plegado" : ""}`} aria-label="Bandejas">
+        <>
+        {menuAbierto ? <div class="lateral__velo" onClick={() => poner({ menuAbierto: false })} aria-hidden="true" /> : null}
+        <aside id="lateral" class={`lateral${menuAbierto ? " lateral--abierto" : ""}`} aria-label="Bandejas">
             <div class="lateral__marca">
                 <strong>Atenea</strong>
                 <span>Correo</span>
-                <button type="button" class="lateral__menu" aria-expanded={!plegado} onClick={() => setPlegado(!plegado)}>
-                    {plegado ? "Carpetas" : "Cerrar"}
+                <button type="button" class="lateral__cerrar" aria-label="Cerrar las carpetas" onClick={() => poner({ menuAbierto: false })}>
+                    Cerrar
                 </button>
             </div>
 
-            <Enlace ruta={{ tipo: "redactar", modo: "nuevo" }} clase="boton--principal" etiqueta="Escribir un correo (c)">
+            <Enlace
+                ruta={{ tipo: "redactar", modo: "nuevo" }}
+                clase="boton--principal lateral__escribir"
+                actual={ruta.tipo === "redactar"}
+                etiqueta="Escribir un correo (c)"
+            >
                 Escribir
             </Enlace>
 
@@ -54,7 +65,7 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
                         const noLeidos = carpeta.uso === "entrada" ? noLeidosDeEntrada(carpetas) : noLeidosDeUso(carpetas, carpeta.uso);
                         return (
                             <li key={carpeta.clave}>
-                                <Enlace ruta={destino} clase="nav__fila" actual={esLaMisma(ruta, destino)}>
+                                <Enlace ruta={destino} clase="nav__fila" actual={esLaMisma(rutaMarcada, destino)}>
                                     <span class="nav__nombre">{carpeta.nombre}</span>
                                     {noLeidos > 0 ? (
                                         <span class="nav__noLeidos" aria-label={`${noLeidos} sin leer`}>
@@ -68,13 +79,17 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
                 </ul>
             </nav>
 
+            {errorLateral && !errorLista ? <MensajeDeError texto="No se pudieron cargar tus cuentas." alReintentar={reintentar} /> : null}
+
             <nav aria-label="Cuentas">
                 <ul class="nav">
                     {cuentas.map((cuenta) => {
                         const tono = tonoDeCuenta(direccionesCuentas, cuenta.correo);
                         const noLeidos = noLeidosDeEntrada(carpetas, cuenta.correo);
                         const suyas = etiquetasDeCuenta(carpetas, cuenta.correo);
-                        const abierta = abiertas[cuenta.correo] ?? false;
+                        // La cuenta de la bandeja que se está viendo se despliega sola, para que se vea dónde estás entre sus carpetas y etiquetas.
+                        const esLaActual = rutaMarcada.tipo === "bandeja" && (rutaMarcada.contexto.cuenta === cuenta.correo || rutaMarcada.contexto.cuenta === cuenta.id);
+                        const abierta = abiertas[cuenta.correo] ?? esLaActual;
                         const destinoCuenta: Ruta = { tipo: "bandeja", contexto: { carpeta: "recibidos", cuenta: cuenta.correo } };
                         return (
                             <li key={cuenta.id}>
@@ -89,8 +104,8 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
                                         {abierta ? "▾" : "▸"}
                                     </button>
                                     <span class="punto" aria-hidden="true" />
-                                    <Enlace ruta={destinoCuenta} clase="nav__nombre" actual={esLaMisma(ruta, destinoCuenta)} titulo={cuenta.correo}>
-                                        {nombreCorto(cuenta.correo)}
+                                    <Enlace ruta={destinoCuenta} clase="nav__nombre" actual={esLaMisma(rutaMarcada, destinoCuenta)} titulo={cuenta.correo}>
+                                        {nombreDeCuenta(cuentas, cuenta.correo)}
                                     </Enlace>
                                     {noLeidos > 0 ? (
                                         <span class="nav__noLeidos" aria-label={`${noLeidos} sin leer en ${cuenta.correo}`}>
@@ -109,7 +124,7 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
                                             const suya = cuentaCarpetas?.carpetas.find((x) => x.uso === carpeta.uso);
                                             return (
                                                 <li key={`${cuenta.id}-${carpeta.clave}`}>
-                                                    <Enlace ruta={destino} clase="nav__fila nav__carpeta" actual={esLaMisma(ruta, destino)}>
+                                                    <Enlace ruta={destino} clase="nav__fila nav__carpeta" actual={esLaMisma(rutaMarcada, destino)}>
                                                         <span class="nav__nombre">{carpeta.nombre}</span>
                                                         {suya?.no_leidos ? (
                                                             <span class="nav__noLeidos" aria-label={`${suya.no_leidos} sin leer`}>
@@ -127,7 +142,7 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
                                             };
                                             return (
                                                 <li key={`${cuenta.id}-etiqueta-${etiqueta.ruta}`}>
-                                                    <Enlace ruta={destino} clase="nav__fila nav__carpeta" actual={esLaMisma(ruta, destino)}>
+                                                    <Enlace ruta={destino} clase="nav__fila nav__carpeta" actual={esLaMisma(rutaMarcada, destino)}>
                                                         <span class="nav__nombre">{etiqueta.nombre || etiqueta.ruta}</span>
                                                         {etiqueta.no_leidos ? (
                                                             <span class="nav__noLeidos" aria-label={`${etiqueta.no_leidos} sin leer`}>
@@ -158,5 +173,6 @@ export function Lateral({ ruta, alBuscar }: { ruta: Ruta; alBuscar: (q: string) 
                 </Enlace>
             </div>
         </aside>
+        </>
     );
 }

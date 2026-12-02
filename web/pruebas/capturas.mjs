@@ -28,7 +28,9 @@ async function main() {
     mkdirSync(DESTINO, { recursive: true });
     const aplicacion = await levantarAplicacion();
     const puerta = await levantarPuerta({ puerto: PUERTO, appPuerto: aplicacion.puerto });
-    const navegador = await chromium.launch();
+    // En NixOS el Chromium necesita sus bibliotecas aparte (como en `playwright.config.ts`).
+    const bibliotecas = process.env.ATENEA_PRUEBAS_LD_LIBRARY_PATH;
+    const navegador = await chromium.launch(bibliotecas ? { env: { ...process.env, LD_LIBRARY_PATH: bibliotecas } } : {});
 
     try {
         for (const tamano of ["escritorio", "movil"]) {

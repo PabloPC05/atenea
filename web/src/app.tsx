@@ -3,9 +3,11 @@
 
 import { useEffect, useState } from "preact/hooks";
 import { Avisos } from "./componentes/Avisos";
+import { BotonMenu } from "./componentes/Barra";
 import { Lateral } from "./componentes/Lateral";
 import { abrirEventos } from "./estado/eventos";
-import { cargarCarpetas, cargarCuentas, useAlmacen } from "./estado/almacen";
+import { cargarCarpetas, cargarCuentas, leerEstado, poner, useAlmacen } from "./estado/almacen";
+import { Enlace } from "./componentes/Enlace";
 import { escribiendo } from "./modelo/teclado";
 import { analizar, navegar, rutaActual, type Ruta } from "./modelo/rutas";
 import { Ajustes } from "./vistas/Ajustes";
@@ -44,6 +46,10 @@ export function App() {
         };
     }, []);
 
+    // Al ir a otra pantalla, el lateral (si estaba abierto como panel) se cierra.
+    const dondeEstoy = JSON.stringify(ruta);
+    useEffect(() => poner({ menuAbierto: false }), [dondeEstoy]);
+
     // Las cuentas y las carpetas, una vez, y después los eventos del servidor.
     useEffect(() => {
         void cargarCuentas();
@@ -56,6 +62,10 @@ export function App() {
         const alPulsar = (e: KeyboardEvent) => {
             if (e.key === "Escape") {
                 setAyuda(false);
+                if (leerEstado().menuAbierto) {
+                    poner({ menuAbierto: false });
+                    return;
+                }
                 if (ruta.tipo === "correo") navegar({ tipo: "bandeja", contexto: ruta.contexto });
                 return;
             }
@@ -88,31 +98,37 @@ export function App() {
 
     return (
         <div class="app">
+            <a
+                href="#principal"
+                class="saltar"
+                onClick={(e) => {
+                    // El `<base>` de la web haría de `#principal` otra página: se enfoca a mano.
+                    e.preventDefault();
+                    document.getElementById("principal")?.focus();
+                }}
+            >
+                Saltar al contenido
+            </a>
             <Lateral ruta={ruta} alBuscar={alBuscar} />
 
             {sinSesion ? (
                 <div class="derecha">
                     <div class="barra">
+                        <BotonMenu />
                         <h1>Hace falta volver a entrar</h1>
                     </div>
                     <div class="vacio">
-                        <h2>La sesión de esta instalación ya no vale</h2>
-                        <p>
-                            La puerta de Atenea es la que guarda la sesión, y ha contestado que no la da por buena. Vuelve a entrar con tu
-                            passkey.
-                        </p>
+                        <h2>Tu sesión ha caducado</h2>
+                        <p>Por seguridad, hay que volver a entrar. Entra con tu passkey para seguir con tu correo.</p>
                         <p>
                             <a href="/" class="boton--principal">
-                                Entrar por la puerta
+                                Entrar de nuevo
                             </a>
-                        </p>
-                        <p class="tarjeta__meta">
-                            Si acabas de cambiar de dominio, es lo que toca: las passkeys se registran otra vez (contrato §4.1).
                         </p>
                     </div>
                 </div>
             ) : (
-                <div class={clases}>
+                <div class={clases} id="principal" tabIndex={-1}>
                     {conLista ? <Bandeja ruta={ruta as RutaBandeja} /> : null}
                     {ruta.tipo === "buscar" ? <Buscar q={ruta.q} /> : null}
                     {ruta.tipo === "redactar" ? <Redactar modo={ruta.modo} id={ruta.id} /> : null}
@@ -124,6 +140,15 @@ export function App() {
                     ) : null}
                 </div>
             )}
+
+            {ruta.tipo !== "redactar" && !sinSesion ? (
+                <Enlace ruta={{ tipo: "redactar", modo: "nuevo" }} clase="boton--principal fab" etiqueta="Escribir un correo">
+                    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false">
+                        <path d="M3 17l1-4L14.5 2.5a1.8 1.8 0 012.5 0l.5.5a1.8 1.8 0 010 2.5L7 16z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+                    </svg>
+                    <span>Escribir</span>
+                </Enlace>
+            ) : null}
 
             {ayuda ? <DialogoDeAyuda alCerrar={() => setAyuda(false)} /> : null}
             {avisos > 0 ? <Avisos /> : null}

@@ -72,7 +72,7 @@ describe("la lista de correos", () => {
 
     it("los adjuntos se ven en la fila", async () => {
         preparar([correo({ adjuntos: [{ indice: 0, nombre: "informe.pdf", tipo: "application/pdf", tamano: 1234 }] })]);
-        expect(await screen.findByLabelText(/con 1 adjuntos/)).toBeTruthy();
+        expect(await screen.findByRole("img", { name: /Con adjuntos/ })).toBeTruthy();
     });
 
     it("sin correos, lo dice", async () => {
@@ -169,8 +169,9 @@ describe("la lista de correos", () => {
         vi.spyOn(api, "correos").mockResolvedValue({ correos: [], siguiente: null });
         render(<Bandeja ruta={{ tipo: "bandeja", contexto: { carpeta: "enviados", cuenta: "ana@ejemplo.com" } }} />);
         expect(screen.getByRole("heading", { name: "Enviados" })).toBeTruthy();
-        expect(screen.getByText("ana@ejemplo.com")).toBeTruthy();
-        await screen.findByText(/Nada en Enviados de ana@ejemplo.com/);
+        // La cuenta se enseña con su nombre (aquí, lo de antes de la `@`: no se le ha puesto otro).
+        expect(screen.getByText("ana")).toBeTruthy();
+        await screen.findByText(/Nada en Enviados de ana\./);
     });
 
     it("los destacados se piden a la búsqueda (no hay filtro en la lista)", async () => {
@@ -194,5 +195,49 @@ describe("la lista de correos", () => {
         expect(screen.getByRole("alert").textContent).toContain("no se pudo leer");
         fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
         await waitFor(() => expect(correos).toHaveBeenCalledTimes(2));
+    });
+
+    it("una fila por conversación, con su contador; marcarla selecciona todos sus correos", async () => {
+        const hilo = { hilo: "<h@ejemplo.com>", mensajes_en_hilo: 3 };
+        preparar([
+            correo({ id: "c_3", asunto: "Re: Reunión", ...hilo, leido: false }),
+            correo({ id: "c_2", asunto: "Re: Reunión", ...hilo }),
+            correo({ id: "c_1", asunto: "Reunión", ...hilo }),
+            correo({ id: "c_9", asunto: "Otra cosa" })
+        ]);
+        await screen.findByText("Re: Reunión");
+        expect(document.querySelectorAll("li.lista__fila")).toHaveLength(2);
+        expect(screen.getByLabelText("3 mensajes").textContent).toBe("3");
+        expect(screen.getByText("2 conversaciones")).toBeTruthy();
+        // Está sin leer porque lo está su último mensaje.
+        expect(screen.getByRole("link", { name: /Re: Reunión/ }).className).toContain("lista__enlace--noLeido");
+        fireEvent.click(screen.getByLabelText("Seleccionar «Re: Reunión»"));
+        expect(await screen.findByText("3 seleccionados")).toBeTruthy();
+    });
+
+    it("mientras carga hay filas de esqueleto, y la casilla y la estrella no suman paradas de tabulador", async () => {
+        poner({ cuentas: CUENTAS, carpetas: CARPETAS });
+        let llega: (r: { correos: Correo[]; siguiente: null }) => void = () => {};
+        vi.spyOn(api, "correos").mockReturnValue(new Promise((ok) => (llega = ok)));
+        render(<Bandeja ruta={recibidos} />);
+        expect(document.querySelectorAll(".esqueleto__fila").length).toBeGreaterThan(3);
+        llega({ correos: [correo({ id: "c_1", asunto: "Uno" })], siguiente: null });
+        await screen.findByText("Uno");
+        expect(document.querySelector(".esqueleto")).toBeNull();
+        expect(screen.getByLabelText("Seleccionar «Uno»").getAttribute("tabindex")).toBe("-1");
+        expect(screen.getByRole("button", { name: "Destacar" }).getAttribute("tabindex")).toBe("-1");
+    });
+
+    it("un fallo se cuenta una vez, con «Reintentar»: sin «nada», sin «Más correos» y sin avisos sueltos", async () => {
+        poner({ cuentas: CUENTAS, carpetas: CARPETAS, avisos: [] });
+        const pedir = vi.spyOn(api, "correos").mockRejectedValueOnce(new Error("No hay conexión con tu servidor."));
+        pedir.mockResolvedValue({ correos: [correo({ id: "c_1", asunto: "Uno" })], siguiente: null });
+        render(<Bandeja ruta={recibidos} />);
+        expect(await screen.findByText("No hay conexión con tu servidor.")).toBeTruthy();
+        expect(screen.queryByText("nada")).toBeNull();
+        expect(screen.queryByRole("button", { name: "Más correos" })).toBeNull();
+        expect(document.querySelectorAll(".aviso")).toHaveLength(0);
+        fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+        expect(await screen.findByText("Uno")).toBeTruthy();
     });
 });

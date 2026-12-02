@@ -11,17 +11,17 @@ test.describe("la bandeja", () => {
         await page.goto(INICIO);
         await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
 
-        // Un correo de cada cuenta, con el nombre corto de la cuenta a la derecha.
+        // Un correo de cada cuenta, con el nombre de la cuenta debajo.
         await expect(page.getByRole("link", { name: /Presupuesto del trimestre/ })).toBeVisible();
         await expect(page.getByRole("link", { name: /Notas de la reunión/ })).toBeVisible();
         const filaBea = page.locator("li.lista__fila", { hasText: "Notas de la reunión" });
-        await expect(filaBea.locator(".lista__cuentaNombre")).toHaveText("bea");
+        await expect(filaBea.locator(".lista__cuentaNombre")).toHaveText("Bea");
 
         // Los no leídos, marcados (la clase que los pone en negrita y con la raya del color).
         const filaSinLeer = page.locator("li.lista__fila", { hasText: "Presupuesto del trimestre" });
         await expect(filaSinLeer.locator("a.lista__enlace--noLeido")).toBeVisible();
         // Y con su adjunto.
-        await expect(filaSinLeer.getByLabel("con 1 adjuntos")).toBeVisible();
+        await expect(filaSinLeer.getByRole("img", { name: "Con adjuntos" })).toBeVisible();
     });
 
     test("el lateral dice cuántos sin leer hay, en la bandeja y en cada cuenta", async ({ page }) => {
@@ -30,10 +30,10 @@ test.describe("la bandeja", () => {
         // 3 sin leer en una cuenta y 1 en la otra: 4 en la bandeja de todas.
         await expect(recibidos).toContainText("4");
         // Las cuentas, con su nombre y su no leído propio.
-        await expect(page.getByRole("link", { name: "ana", exact: true })).toBeVisible();
-        await expect(page.getByRole("link", { name: "bea", exact: true })).toBeVisible();
-        await expect(page.getByRole("link", { name: "ana", exact: true }).locator("..")).toContainText("3");
-        await expect(page.getByRole("link", { name: "bea", exact: true }).locator("..")).toContainText("1");
+        await expect(page.getByRole("link", { name: "Ana", exact: true })).toBeVisible();
+        await expect(page.getByRole("link", { name: "Bea", exact: true })).toBeVisible();
+        await expect(page.getByRole("link", { name: "Ana", exact: true }).locator("..")).toContainText("3");
+        await expect(page.getByRole("link", { name: "Bea", exact: true }).locator("..")).toContainText("1");
     });
 
     test("abrir un correo: la conversación entera y la cita con su botón de copiar", async ({ page }) => {
@@ -43,9 +43,10 @@ test.describe("la bandeja", () => {
         await expect(page).toHaveURL(/\/correo\/correo\/c_presupuesto\?c=recibidos/);
         await expect(page.getByRole("heading", { name: "Presupuesto del trimestre" })).toBeVisible();
 
-        // El cuerpo va en un iframe con `sandbox` y sin permiso para ejecutar ni para tocar la ventana.
+        // El cuerpo va en un iframe con `sandbox`: sin permiso para ejecutar, mandar formularios, abrir ventanas ni navegar (solo
+        // `allow-same-origin`, para poder medirlo; sin scripts no le da nada que tocar).
         const marco = page.locator("iframe[data-prueba='correo-iframe']");
-        await expect(marco).toHaveAttribute("sandbox", "");
+        await expect(marco).toHaveAttribute("sandbox", "allow-same-origin");
         const documento = page.frameLocator("iframe[data-prueba='correo-iframe']");
         await expect(documento.locator("body")).toContainText("Te paso el presupuesto del trimestre");
 
@@ -66,8 +67,13 @@ test.describe("la bandeja", () => {
         await expect(page.getByText(/Mostrar lo citado/)).toBeVisible();
         await page.getByText(/Mostrar lo citado/).click();
         await expect(page.locator(".cita pre")).toContainText("¿Comemos el viernes?");
-        // Y el primero se puede abrir desde su cabecera.
-        await expect(page.getByRole("button", { name: "Abrir" })).toBeVisible();
+        // Y el primero va plegado en una fila (quién, lo primero que dice y cuándo) que se abre al pulsarla.
+        const plegado = page.locator(".mensaje--plegado .mensaje__resumen");
+        await expect(plegado).toHaveCount(1);
+        await expect(plegado).toContainText("Ana Ejemplo");
+        await plegado.click();
+        await expect(page.locator(".mensaje--plegado")).toHaveCount(0);
+        await expect(page.locator(".mensaje__cuerpo")).toHaveCount(2);
     });
 
     test("un enlace directo (recargar un correo) funciona: la URL manda", async ({ page }) => {
@@ -83,7 +89,7 @@ test.describe("la bandeja", () => {
         // archivo y contestaba 404 (auditoría del PR #3, punto 1).
         await page.goto(`${INICIO}cuenta/ana%40ejemplo.com`);
         await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
-        await expect(page.locator(".barra__cuenta")).toHaveText("ana@ejemplo.com");
+        await expect(page.locator(".barra__cuenta")).toContainText("Ana");
         await page.reload();
         await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
         await expect(page.getByRole("link", { name: /Presupuesto del trimestre/ })).toBeVisible();
@@ -113,7 +119,7 @@ test.describe("la bandeja", () => {
         await page.goto(INICIO);
         await expect(page.getByRole("link", { name: /Presupuesto del trimestre/ })).toBeVisible();
         const cuantos = page.locator(".barra__cuantos");
-        await expect(cuantos).toHaveText(/50\+ correos/);
+        await expect(cuantos).toHaveText(/\d+\+ conversaciones/);
         await page.getByRole("button", { name: "Más correos" }).click();
         // La segunda página trae el resto: hay más de 50 y ya no queda botón.
         await expect(page.getByRole("button", { name: "Más correos" })).toHaveCount(0);
@@ -123,13 +129,14 @@ test.describe("la bandeja", () => {
     test("selección múltiple y acciones en bloque", async ({ page }) => {
         await page.goto(INICIO);
         await page.getByLabel("Seleccionar «Presupuesto del trimestre»").check();
-        await page.getByLabel("Seleccionar «Comida del viernes»").check();
-        await expect(page.getByText("2 seleccionados")).toBeVisible();
+        // «Comida del viernes» es una conversación de dos mensajes: una fila, y al marcarla van los dos.
+        await page.getByLabel("Seleccionar «Re: Comida del viernes»").check();
+        await expect(page.getByText("3 seleccionados")).toBeVisible();
 
         await page.getByRole("toolbar").getByRole("button", { name: "Destacar" }).click();
-        await expect(page.locator(".aviso").first()).toContainText("2 correos: destacados");
+        await expect(page.locator(".aviso").first()).toContainText("3 correos: destacados");
         // La selección se limpia sola después de hacerlo.
-        await expect(page.getByText("2 seleccionados")).toHaveCount(0);
+        await expect(page.getByText("3 seleccionados")).toHaveCount(0);
         // Y la estrella queda encendida en la lista.
         const fila = page.locator("li.lista__fila", { hasText: "Presupuesto del trimestre" });
         await expect(fila.getByRole("button", { name: "Quitar destacado" })).toBeVisible();
@@ -194,22 +201,55 @@ test.describe("la bandeja", () => {
         // Y el rastreador del correo no ha recibido ni una petición.
         const peticiones = (await (await page.request.get("/pruebas/peticiones")).json()) as { ruta: string }[];
         expect(peticiones.filter((p) => p.ruta.includes("rastreador"))).toEqual([]);
-        // El texto se lee, pero escapado (no se convierte en HTML).
-        const documento = page.frameLocator("iframe[data-prueba='correo-iframe']");
-        await expect(documento.locator("body")).toContainText("<script>");
-        await expect(documento.locator("script")).toHaveCount(0);
-        await expect(documento.locator("img")).toHaveCount(0);
+        // El texto se lee, pero escapado (no se convierte en HTML): es un correo de solo texto y se pinta sin marco.
+        const texto = page.locator("[data-prueba='correo-texto']");
+        await expect(texto).toContainText("<script>");
+        await expect(texto.locator("script, img")).toHaveCount(0);
     });
 
-    test("el móvil: se ve el lateral, la lista y, al abrir, el correo con su vuelta", async ({ page }) => {
+    test("el móvil: una línea de cabecera, «Escribir» flotante, las carpetas en un panel y la vuelta a la lista desde el correo", async ({ page }) => {
         await page.setViewportSize({ width: 390, height: 844 });
         await page.goto(INICIO);
         await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
-        // En el móvil, la lectura ocupa la pantalla cuando hay un correo abierto: la lista se esconde.
+
+        // Una sola línea de cabecera (antes eran ~270 px): la lista empieza casi arriba.
+        const primera = await page.locator("li.lista__fila").first().boundingBox();
+        expect(primera!.y).toBeLessThan(70);
+        // «Escribir» flota abajo a la derecha, y el del lateral no se ve (el lateral está cerrado).
+        const flotante = page.getByRole("link", { name: "Escribir un correo", exact: true });
+        await expect(flotante).toBeVisible();
+        const caja = await flotante.boundingBox();
+        expect(caja!.x + caja!.width).toBeGreaterThan(300);
+        expect(caja!.y).toBeGreaterThan(700);
+        await expect(page.locator("#lateral")).toBeHidden();
+
+        // Las carpetas, en un panel que se abre desde la cabecera y se cierra con Esc.
+        await page.getByRole("button", { name: "Carpetas y cuentas" }).click();
+        await expect(page.locator("#lateral")).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(page.locator("#lateral")).toBeHidden();
+
+        // En un correo, la lectura ocupa la pantalla y hay cómo volver a la lista (sin depender del gesto del navegador).
         await page.getByRole("link", { name: /Presupuesto del trimestre/ }).click();
         await expect(page.getByRole("heading", { name: "Presupuesto del trimestre" })).toBeVisible();
         await expect(page.locator(".centro")).toBeHidden();
-        await page.goBack();
+        await page.locator(".barra__volver").click();
         await expect(page.locator(".centro")).toBeVisible();
+        await expect(page).toHaveURL(new RegExp(`${INICIO}$`));
+        // Y la pantalla no se ensancha por nada.
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    });
+
+    test("el teclado: el enlace para saltar al contenido y las flechas dentro de la lista", async ({ page }) => {
+        await page.goto(INICIO);
+        await expect(page.getByRole("link", { name: /Presupuesto del trimestre/ })).toBeVisible();
+        await page.keyboard.press("Tab");
+        await expect(page.getByRole("link", { name: "Saltar al contenido" })).toBeFocused();
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Tab");
+        // La primera parada tras saltar es la primera fila: no los 17 del lateral, y sin casillas ni estrellas por el camino.
+        await expect(page.locator("li.lista__fila").first().getByRole("link")).toBeFocused();
+        await page.keyboard.press("ArrowDown");
+        await expect(page.locator('[data-foco="true"]')).toHaveCount(1);
     });
 });

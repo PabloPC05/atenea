@@ -1,5 +1,6 @@
 // La ayuda de los atajos: la misma lista que usa la web (`modelo/teclado.ts`), en un diálogo con `?` y en su página (`/ayuda`).
 
+import { BotonMenu } from "../componentes/Barra";
 import { ATAJOS } from "../modelo/teclado";
 
 function Tabla() {
@@ -22,6 +23,7 @@ export function Ayuda() {
     return (
         <div>
             <div class="barra">
+                <BotonMenu />
                 <h1>Atajos de teclado</h1>
             </div>
             <div class="tarjetas">

@@ -1,5 +1,5 @@
-// El cuerpo del correo, en su `iframe`: `sandbox` sin `allow-scripts` ni `allow-same-origin`, el HTML ya saneado, y las imágenes
-// remotas quietas hasta que se piden. Es lo que no puede fallar.
+// El cuerpo del correo, en su `iframe`: `sandbox` sin `allow-scripts` (ni formularios, ni ventanas, ni navegación), el HTML ya
+// saneado, y las imágenes remotas quietas hasta que se piden. Es lo que no puede fallar.
 
 import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/preact";
@@ -15,14 +15,14 @@ function elDocumento(): string {
 }
 
 describe("el cuerpo de un correo", () => {
-    it("va en un iframe con `sandbox` vacío: ni scripts, ni mismo origen, ni formularios", () => {
+    it("va en un iframe con `sandbox`: solo `allow-same-origin` (para medirlo), ni scripts, ni formularios, ni ventanas", () => {
         render(<CorreoHtml texto="hola" html="<p>hola</p>" />);
         const marco = document.querySelector("iframe") as HTMLIFrameElement;
         const sandbox = marco.getAttribute("sandbox") ?? "";
         expect(marco.hasAttribute("sandbox")).toBe(true);
-        expect(sandbox).toBe("");
+        // Sin `allow-scripts`, ser del mismo origen no deja tocar nada: no corre ni una línea dentro del marco.
+        expect(sandbox).toBe("allow-same-origin");
         expect(sandbox).not.toContain("allow-scripts");
-        expect(sandbox).not.toContain("allow-same-origin");
         expect(sandbox).not.toContain("allow-forms");
         expect(sandbox).not.toContain("allow-popups");
         expect(sandbox).not.toContain("allow-top-navigation");
@@ -95,12 +95,22 @@ describe("el cuerpo de un correo", () => {
         expect(elDocumento()).not.toMatch(/javascript:/i);
     });
 
-    it("un correo sin HTML (lo que da la API hoy) se pinta escapado", () => {
+    it("un correo sin HTML se pinta como texto, sin marco y escapado", () => {
         render(<CorreoHtml texto={"<b>no soy negrita</b>\nlínea 2"} />);
+        expect(document.querySelector("iframe")).toBeNull();
+        const texto = document.querySelector("[data-prueba='correo-texto']") as HTMLElement;
+        expect(texto.textContent).toBe("<b>no soy negrita</b>\nlínea 2");
+        expect(texto.querySelector("b")).toBeNull();
+    });
+
+    it("el estilo del correo no viaja en el documento: ni `<style>` ni `style=\"…\"` (la CSP de la suite no los deja)", () => {
+        render(<CorreoHtml texto="hola" html={'<style>p { color: red }</style><p style="color: blue">hola</p>'} />);
         const documento = elDocumento();
-        expect(documento).toMatch(/&lt;b&gt;/);
-        expect(documento).toMatch(/texto-plano/);
-        expect(documento).toMatch(/línea 2/);
+        expect(documento).not.toMatch(/<style/i);
+        expect(documento).not.toMatch(/style="/i);
+        expect(documento).not.toMatch(/data-estilo/);
+        // Lo que sí lleva es la marca para ponérselo por el CSSOM al cargar.
+        expect(documento).toMatch(/data-e="0"/);
     });
 
     it("cambiar de correo vuelve a esconder las imágenes", () => {

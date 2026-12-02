@@ -1,6 +1,7 @@
 // Ajustes: los envíos «sin confirmar» (los que pudieron salir y no se reintentan solos, para mirarlos) y las reglas del buzón
 // (ver, crear, editar, borrar y aplicar).
 
+import { BotonMenu } from "../componentes/Barra";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api/cliente";
 import type { EnvioSinConfirmar, Regla } from "../api/tipos";
@@ -161,14 +162,15 @@ export function Ajustes() {
     return (
         <div>
             <div class="barra">
+                <BotonMenu />
                 <h1>Ajustes</h1>
             </div>
 
             <section class="tarjetas" aria-label="Envíos sin confirmar">
                 <h2>Envíos sin confirmar</h2>
                 <p class="tarjeta__meta">
-                    Los que pudieron salir y no se reintentan solos. Se comprueban en Enviados por su <code>Message-ID</code> antes de
-                    volver a mandarlos: nunca se mandan dos veces a ciegas.
+                    Los que pudieron salir y no se reintentan solos. Antes de volver a mandarlos se mira en Enviados si de verdad salieron:
+                    nunca se mandan dos veces a ciegas.
                 </p>
                 {sinConfirmar.length === 0 ? <p class="vacio">Ninguno: todo lo que se envió, se sabe.</p> : null}
                 {sinConfirmar.length > 0 ? (

@@ -13,7 +13,7 @@ describe("el cliente de la API", () => {
         await api.correos({ limite: 20 });
         expect(PREFIJO_API).toBe("/api/v1/correo");
         expect(llamadas[0]?.ruta).toBe("/api/v1/correo/acciones/correos");
-        expect(llamadas[0]?.cuerpo).toEqual({ limite: 20 });
+        expect(llamadas[0]?.cuerpo).toEqual({ limite: 20, hilos: true });
         expect(llamadas[0]?.cabeceras["idempotency-key"]).toBeUndefined();
     });
 
@@ -23,7 +23,7 @@ describe("el cliente de la API", () => {
         });
         const pagina = await api.correos({ carpeta: "recibidos", cuenta: "ana@ejemplo.com", despues: { fecha: 2, id: "c_9" } });
         expect(llamadas[0]?.metodo).toBe("POST");
-        expect(llamadas[0]?.cuerpo).toEqual({ limite: 50, carpeta: "recibidos", cuenta: "ana@ejemplo.com", despues: { fecha: 2, id: "c_9" } });
+        expect(llamadas[0]?.cuerpo).toEqual({ limite: 50, hilos: true, carpeta: "recibidos", cuenta: "ana@ejemplo.com", despues: { fecha: 2, id: "c_9" } });
         // El cursor se devuelve tal cual vino: no se interpreta (§5).
         expect(pagina.siguiente).toEqual({ fecha: 1, id: "c_1" });
     });
@@ -101,7 +101,7 @@ describe("el cliente de la API", () => {
         });
         const pagina = await api.correos({ carpeta: "recibidos", despues: "cursor-1" });
         expect(pagina.siguiente).toBe("cursor-opaco");
-        expect(llamadas[0]?.cuerpo).toEqual({ limite: 50, carpeta: "recibidos", despues: "cursor-1" });
+        expect(llamadas[0]?.cuerpo).toEqual({ limite: 50, hilos: true, carpeta: "recibidos", despues: "cursor-1" });
     });
 
     it("`leer`, `hilo` y `adjunto`, por sus acciones", async () => {

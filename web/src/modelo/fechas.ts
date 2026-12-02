@@ -26,6 +26,28 @@ export function fechaCorta(iso: string | number | Date): string {
     return CON_ANIO.format(fecha);
 }
 
+const DIA_MES_HORA = new Intl.DateTimeFormat("es-ES", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** Ayer (en la zona del navegador). */
+function esAyer(fecha: Date): boolean {
+    const ayer = new Date();
+    ayer.setDate(ayer.getDate() - 1);
+    return fecha.getFullYear() === ayer.getFullYear() && fecha.getMonth() === ayer.getMonth() && fecha.getDate() === ayer.getDate();
+}
+
+/**
+ * La fecha de un mensaje en su cabecera, sin ocupar media línea: «hoy 19:32», «ayer 19:32», «mié 2 dic, 19:32» y, si es de otro
+ * año, «02/12/2025». La fecha entera, con su día de la semana, queda en `fechaCompleta` (para el `title`).
+ */
+export function fechaDeMensaje(iso: string | number | Date): string {
+    const fecha = comoFecha(iso);
+    if (!fecha) return "";
+    if (esHoy(fecha)) return `hoy ${CON_HORA.format(fecha)}`;
+    if (esAyer(fecha)) return `ayer ${CON_HORA.format(fecha)}`;
+    if (fecha.getFullYear() === new Date().getFullYear()) return DIA_MES_HORA.format(fecha).replace(".", "");
+    return CON_ANIO.format(fecha);
+}
+
 /** La fecha entera, con su día de la semana: la de la cabecera del correo. */
 export function fechaCompleta(iso: string | number | Date): string {
     const fecha = comoFecha(iso);
