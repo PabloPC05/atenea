@@ -115,10 +115,25 @@ Lo que estaba abierto se ha cerrado leyendo la puerta, y es lo que se prueba aqu
 ## Pruebas
 
 ```sh
-swift test                       # macOS (incluye los juguetes)
+swift test                       # macOS (incluye los juguetes); las de la puerta de verdad se saltan
 xcodebuild -scheme AteneaKit -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
-74 pruebas (Swift Testing) en diez grupos, contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con sockets
-POSIX en `127.0.0.1`, en el propio repo (`Fuentes/AteneaKitJuguete/ServidorJuguete.swift`) y una puerta de mentira encima
+81 pruebas (Swift Testing) en once grupos. Las de siempre van contra un **servidor de juguete** de verdad: un HTTP/1.1 mínimo con
+sockets POSIX en `127.0.0.1`, en el propio repo (`Fuentes/AteneaKitJuguete/ServidorJuguete.swift`) y una puerta de mentira encima
 (`PuertaJuguete.swift`) que contesta como la puerta de verdad. No hace falta Node, ni internet, ni ninguna cuenta.
+
+Las siete de `PuertaRealPruebas.swift` van contra **la puerta de verdad**, la del clon de `atenea` (rama fase-1) que arranca
+`atenea-correo/apple/pruebas-reales/arrancar.sh` en `127.0.0.1:8790`: la salud, el emparejamiento con un código que da la puerta y
+`quien`, la clave revocada que deja de valer, la búsqueda juntada (con `app`, `caidas` y un cursor que es una cadena), los eventos
+con su `Last-Event-ID`, los errores del contrato (`codigo_invalido`, `codigo_usado`) y la idempotencia de un envío con su deshacer.
+Se saltan solas si no están las variables (`.enabled(if:)`), así que `swift test` sigue pasando sin servidores; para pasarlas:
+
+```sh
+atenea-correo/apple/pruebas-reales/arrancar.sh --limpio
+atenea-correo/apple/guion/pruebas-reales.sh ateneakit   # pone ATENEA_REAL_SERVIDOR, ATENEA_REAL_CONTROL y ATENEA_REAL_TESTIGO
+atenea-correo/apple/pruebas-reales/parar.sh
+```
+
+Lo único que no es de verdad es el autenticador de WebAuthn con el que el arnés abre la sesión del dueño: es el de software que
+usa la propia puerta en sus pruebas, porque aquí no hay un navegador con una passkey.
