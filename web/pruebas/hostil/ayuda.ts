@@ -81,6 +81,8 @@ export async function huella(page: Page): Promise<Record<string, unknown>> {
         copia.querySelectorAll("[data-prueba='hostil']").forEach((e) => e.remove());
         // Los avisos pasajeros de la propia web (con carga, el flujo de eventos se reconecta y avisa) no son del correo.
         copia.querySelectorAll(".avisos").forEach((e) => e.replaceChildren());
+        // Y lo que la web dice del flujo de eventos («los eventos en vivo no están llegando») mientras se reconecta.
+        copia.querySelectorAll(".solo-lectores").forEach((e) => e.remove());
         // Un correo que se pusiera por encima de la web taparía puntos de fuera: aquí, cuántos puntos que **no** son del marco caen sobre
         // él (tiene que ser ninguno) y qué hay en el lateral, que no depende del alto del correo.
         const puntos: string[] = [];
