@@ -84,10 +84,12 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   salir, hay que mirarlo en Enviados y no se vuelve a mandar el mismo borrador sin mirar. **Y tiene salida**: en Redactar, un
   «Ya lo he mirado: volver a mandarlo» desbloquea ese borrador cuando se ha comprobado que no salió.
 - **Sin conexión**: se lee de la copia del aparato (`AteneaKit.CopiaLocal`) y lo que se escribe se queda en la cola
-  (`CambioPendiente`) con su acción y sus argumentos; se manda **al arrancar la app** y a mano (el botón de Ajustes y el aviso de
-  «N por mandar» de la bandeja), en orden y con la misma clave de idempotencia, así que reintentar no duplica un envío. No hay
-  monitor de red: recargar la bandeja no vacía la cola. Lo que el servidor rechaza siempre se aparta tras cinco intentos y se puede
-  ver en Ajustes, en vez de reintentarse para siempre.
+  (`CambioPendiente`) con su acción y sus argumentos; se manda **al arrancar la app, cada vez que una recarga de la bandeja llega
+  al servidor** (es la señal de que la conexión ha vuelto) y a mano (el botón de Ajustes y el aviso de «N por mandar» de la bandeja),
+  en orden y una pasada a la vez. Un envío encolado lleva **la misma clave de idempotencia que su primer intento**: si aquella
+  petición llegó y lo que se perdió fue la respuesta, el reintento devuelve aquel envío en vez de mandar el correo otra vez. Solo
+  cuenta como «sin conexión» no llegar a la puerta (una respuesta que no se entiende no lo es). No hay monitor de red. Lo que el
+  servidor rechaza siempre se aparta tras cinco intentos y se puede ver en Ajustes; un corte de red no gasta intentos.
 - **Archivar sin conexión no se deshace a la vista**: si el cambio se ha encolado, el mensaje se queda fuera de la lista y la copia
   lo apunta, para que al reabrir la app no vuelva a Recibidos.
 - **Abrir un mensaje solo lo marca leído si hay `gestionar`**: `leer` con `marcar_leido` escribe en el buzón y el servidor pide
@@ -131,20 +133,21 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 
 ## Pruebas
 
-73 pruebas por plataforma, con XCTest. Las de siempre van contra un servidor de juguete (el producto `AteneaKitJuguete` y
+84 pruebas por plataforma, con XCTest. Las de siempre van contra un servidor de juguete (el producto `AteneaKitJuguete` y
 `Pruebas/Soporte`); las de integración, contra la puerta y el servidor del correo de verdad, y esas se saltan solas si no están
 arriba:
 
 ```sh
-./guion/pruebas.sh              # 65 pasan y 8 se saltan (no hay servidores)
-./guion/pruebas-reales.sh       # las 73, las 8 contra la puerta y el correo de verdad
+./guion/pruebas.sh              # 68 pasan y 16 se saltan (no hay servidores)
+./guion/pruebas-reales.sh       # las 84, las 16 contra la puerta y el correo de verdad
 ```
 
 - **Cliente del correo** (18): cuentas, carpetas, búsqueda con sus filtros de carpeta, límite y destacados, leer (y marcar leído),
   hilo, preparar respuesta y reenvío, enviar (idempotencia comprobada, `envio` y `estado`), un envío dudoso, mover, marcar, adjuntos,
   deshacer por el `envio`, la salud, los usos y los errores (sin clave, acción que no existe, falta el destinatario).
-- **Estado de la app** (27): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
-  enviar y deshacer, la cola sin conexión **sin revertir la vista**, el vaciado automático al arrancar, el envío dudoso y su salida
+- **Estado de la app** (30): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
+  enviar y deshacer, la cola sin conexión **sin revertir la vista**, el vaciado automático al arrancar **y al recargar**, el envío
+  encolado **con la clave de su primer intento**, el envío dudoso y su salida
   («ya lo he mirado»), el 401 que pide emparejar, los eventos sin martillear, **el flujo que se abre al emparejar**, el código del
   §4.2 leído como dice el contrato, `correo_nuevo`, no marcar leído sin `gestionar`, el token de avisos, el color estable, la copia
   fuera de las copias de seguridad y **la bandeja por páginas** (el «cargar más» sin duplicados y la búsqueda sin cursor).
@@ -154,9 +157,12 @@ arriba:
   pintan con `ImageRenderer` sin romperse; y el color de cada cuenta es siempre el mismo.
 - **Cuerpo HTML** (5): el HTML se pinta en un mundo sin JavaScript, con la política `default-src 'none'`, sin almacén y sin seguir
   enlaces; y `html` se lee y se escribe en el modelo (también cuando el servidor no lo manda).
-- **Integración real** (8, se saltan sin `ATENEA_REAL_*`): la bandeja de las dos cuentas, la paginación sin huecos ni repetidos, el
-  hilo con el HTML aislado, destacar y archivar, responder y reenviar con su deshacer, un envío que llega al SMTP, los eventos con
-  su latido y la app sin conexión (con la puerta caída) que encola y manda al volver. Cada una inyecta sus propios correos con un
+- **Integración real** (16, se saltan sin `ATENEA_REAL_*`): la bandeja de las dos cuentas, la paginación sin huecos ni repetidos
+  (también con un correo que llega entre una página y la siguiente), el hilo con el HTML aislado, destacar y archivar, responder con
+  su deshacer y reenviar sin él (sale una vez, con su `RV:`), un envío que llega al SMTP una vez, los eventos (y que vuelven solos
+  tras caerse la puerta), un aparato revocado que pide emparejar, y sin conexión con la puerta caída: encolar y mandar al volver,
+  un envío que sale **una** vez al volver, muchas pasadas sin red que no pierden nada, la recarga que vacía la cola y la bandeja
+  que, al volver, es la del servidor (con lo que llegó entretanto). Cada una inyecta sus propios correos con un
   UUID para poder repetirse.
 - **Interfaz del iPhone** (`Pruebas/UI`, XCUITest): empareja escribiendo el servidor y el código, comprueba que están las dos
   cuentas, abre un mensaje con HTML (y que hay un `webView`) y archiva. Se pasa en el simulador contra los servidores de verdad

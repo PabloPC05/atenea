@@ -55,10 +55,25 @@ enum ServidoresReales {
     }
 
     /// Mete un correo nuevo en el juguete de IMAP y sincroniza (lo que dispara el evento).
+    ///
+    /// Con `sincronizar: false` solo se deja en el IMAP, sin pasar por la puerta: es el correo que llega mientras la app no llega
+    /// al servidor (la puerta puede estar parada). Luego, `sincronizar()`.
     @discardableResult
-    static func nuevoCorreo(asunto: String) async throws -> Int {
-        let respuesta = try await pedirControl("nuevo", cuerpo: ["asunto": asunto])
+    static func nuevoCorreo(asunto: String, sincronizar: Bool = true) async throws -> Int {
+        let respuesta = try await pedirControl("nuevo", cuerpo: ["asunto": asunto, "sincronizar": sincronizar])
         return respuesta["total"] as? Int ?? 0
+    }
+
+    /// Los asuntos de lo que ha llegado al juguete de SMTP, para saber **qué** salió y cuántas veces.
+    static func asuntosEnviados() async throws -> [String] {
+        let respuesta = try await pedirControl("enviados", metodo: "GET")
+        let recibidos = respuesta["recibidos"] as? [[String: Any]] ?? []
+        return recibidos.compactMap { $0["asunto"] as? String }
+    }
+
+    /// Revoca un aparato desde la sesión del dueño (lo que haría la web), para probar el 401 (§4.2.4).
+    static func revocar(_ dispositivo: String) async throws {
+        _ = try await pedirControl("revocar", cuerpo: ["id": dispositivo])
     }
 
     /// Los mensajes que han llegado al juguete de SMTP.

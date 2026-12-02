@@ -40,8 +40,8 @@ una tanda fiable, `--limpio`.
 | `POST /codigo` | un código de emparejamiento nuevo (el que se escribe en la app) |
 | `POST /canjear`, `POST /revocar` | canjearlo o revocar el aparato, para probar el 401 |
 | `POST /sincronizar` | pedirle al servidor del correo que baje el buzón (`POST /acciones/al_dia`) |
-| `POST /nuevo` | inyectar un correo por IMAP (`de`, `para`, `asunto`, `cuerpo`, `html`, `cuenta`) |
-| `GET /enviados` | lo que ha llegado al SMTP de juguete |
+| `POST /nuevo` | inyectar un correo por IMAP (`de`, `para`, `asunto`, `cuerpo`, `html`, `cuenta`) y sincronizar; con `sincronizar: false`, solo el IMAP (sirve con la puerta caída) |
+| `GET /enviados` | lo que ha llegado al SMTP de juguete (`total` y `recibidos`, con su asunto) |
 | `POST /puerta/parar`, `POST /puerta/arrancar` | la puerta se cae y vuelve, para la prueba sin conexión |
 
 El inspector de los juguetes (8798) enseña lo que ha entrado por SMTP, vacía el buzón y siembra correos por IMAP.

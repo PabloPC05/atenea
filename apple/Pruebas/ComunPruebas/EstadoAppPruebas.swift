@@ -158,6 +158,38 @@ final class EstadoAppPruebas: XCTestCase {
         XCTAssertEqual(cola.first?.accion, "enviar")
     }
 
+    /// Si la petición llegó y lo que se cortó fue la respuesta, el reintento de la cola tiene que llevar la **misma** clave que el
+    /// primer intento: con una nueva, el servidor no lo reconoce y el correo sale dos veces.
+    func testUnEnvioEncoladoConservaSuClaveDeIdempotencia() async throws {
+        let copia = try copiaVacia()
+        let estado = EstadoApp(
+            credencial: credencial(servidor: URL(string: "http://127.0.0.1:9")!),
+            copia: copia,
+            llavero: LlaveroEnMemoria()
+        )
+        let envio = Envio(cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Sin red", texto: "Ya saldrá")
+        _ = await estado.enviar(envio, idempotencia: "clave-del-primer-intento")
+
+        let cola = try await copia.copia.pendientes()
+        XCTAssertEqual(cola.map(\.id), ["clave-del-primer-intento"])
+    }
+
+    func testAlMandarLaColaElEnvioLlevaLaClaveDelPrimerIntento() async throws {
+        let juguete = try CorreoJuguete()
+        let copia = try copiaVacia()
+        let estado = try montar(juguete, copia: copia)
+        let datos = try JSONEncoder().encode(Envio(
+            cuenta: "ana@ejemplo.com", para: ["leo@ejemplo.com"], asunto: "Sin red", texto: "Ya saldrá"
+        ).argumentos)
+        try await copia.copia.encolar(
+            CambioPendiente(id: "clave-del-primer-intento", coleccion: "correo.envios", accion: "enviar", datos: datos)
+        )
+
+        let enviados = await estado.sincronizarPendientes()
+        XCTAssertEqual(enviados, 1)
+        XCTAssertEqual(juguete.correosEnviados.map(\.idempotencia), ["clave-del-primer-intento"])
+    }
+
     func testMandarLoPendienteAlVolverLaConexion() async throws {
         let juguete = try CorreoJuguete()
         let copia = try copiaVacia()
@@ -289,6 +321,23 @@ final class EstadoAppPruebas: XCTestCase {
         let guardados = try await copia.bandeja()
         XCTAssertFalse(guardados.contains { $0.id == "c_000000000001" })
         XCTAssertTrue(guardados.contains { $0.id == "c_000000000002" })
+    }
+
+    func testUnaRecargaQueLlegaAlServidorMandaLaCola() async throws {
+        let juguete = try CorreoJuguete()
+        let copia = try copiaVacia()
+        let estado = try montar(juguete, copia: copia)
+        let datos = try JSONEncoder().encode(
+            ["ids": ValorJSON.lista([.texto("c_000000000001")]), "destino": ValorJSON.texto("archivar")]
+        )
+        try await copia.copia.encolar(CambioPendiente(coleccion: "correo.cambios", accion: "mover", datos: datos))
+        estado.pendientes = 1
+
+        // Sin arrancar ni pulsar nada: una recarga de la bandeja que llega al servidor es la señal de que la conexión ha vuelto.
+        await estado.cargarBandeja()
+        XCTAssertEqual(estado.pendientes, 0)
+        XCTAssertEqual(juguete.estadoDe("c_000000000001")?.carpeta, "Archivo")
+        XCTAssertFalse(estado.mensajes.contains { $0.id == "c_000000000001" }, "la bandeja que queda es la de después de mandar")
     }
 
     func testAlVolverLaConexionSeMandaLaColaSola() async throws {

@@ -364,6 +364,9 @@ const servidor = createServer((req, res) => {
         })
         const cuerpo = await inyectado.json()
         if (inyectado.status !== 201) return responder(500, { error: { codigo: 'no_se_pudo', mensaje: JSON.stringify(cuerpo) } })
+        // `sincronizar: false`: solo se deja en el IMAP (la puerta puede estar caída: es el correo que llega mientras la app no
+        // llega al servidor). Luego, `POST /sincronizar`.
+        if (datos.sincronizar === false) return responder(201, { inyectado: cuerpo, total: null })
         const { clave } = JSON.parse(readFileSync(ficheroDelControl, 'utf8'))
         for (const cuenta of estado.cuentas) {
           await pedir('/api/v1/correo/acciones/al_dia', { metodo: 'POST', clave, cuerpo: { cuenta: cuenta.id } })

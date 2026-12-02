@@ -146,6 +146,8 @@ public final class EstadoApp {
     /// Si se puede mandar correo (permiso `enviar`).
     public var puedeEnviar: Bool { credencial?.permisos.contains(.enviar) ?? false }
 
+    /// Si hay una pasada de la cola en marcha.
+    private var sincronizando = false
     private var tareaDelAviso: Task<Void, Never>?
     private var tareaDeDeshacer: Task<Void, Never>?
     private var tareaDeEventos: Task<Void, Never>?
@@ -213,8 +215,15 @@ public final class EstadoApp {
             }
         }
         guard emparejado else { return }
+        // Lo escrito sin conexión la última vez se manda al arrancar (la bandeja, al llegar al servidor, vacía la cola).
         await cargarTodo()
-        // Lo escrito sin conexión la última vez se manda al arrancar, no solo a mano.
+        await mandarLaColaSiHay()
+    }
+
+    /// Si hay algo en la cola, se manda. Lo llaman el arranque y cada recarga de la bandeja que llega al servidor: es la señal de
+    /// que la conexión ha vuelto, y así lo hecho sin conexión sale solo, sin que nadie tenga que pulsar «Mandar ahora».
+    private func mandarLaColaSiHay() async {
+        guard !sincronizando else { return }
         var esperando = pendientes
         if let copia, let enLaCola = try? await copia.copia.cuantosPendientes() {
             esperando = max(esperando, enLaCola)
@@ -362,6 +371,8 @@ public final class EstadoApp {
             sinConexion = false
             ultimaActualizacion = Date()
             try await copia?.guardarBandeja(mensajes)
+            // Se ha llegado al servidor: si quedó algo de cuando no había conexión, ahora sale (y la bandeja se vuelve a pedir).
+            await mandarLaColaSiHay()
         } catch {
             siguiente = nil
             await caerEnLaCopia(error) { copia in
@@ -541,9 +552,10 @@ public final class EstadoApp {
             avisar("El servidor de salida no contesta: queda guardado y se reintenta solo.")
             return nil
         } catch {
-            let sinConexion = (error as? ErrorTransporte) != nil
-            if sinConexion {
-                await encolar(accion: "enviar", datos: envio.argumentos, coleccion: "correo.envios")
+            if Self.esSinConexion(error) {
+                // Con la **misma** clave de idempotencia: si la petición llegó a la puerta y lo que se cortó fue la respuesta (un
+                // tiempo agotado), el reintento devuelve aquel envío en vez de mandar el correo otra vez (§5).
+                await encolar(accion: "enviar", datos: envio.argumentos, coleccion: "correo.envios", id: idempotencia)
                 avisar("Sin conexión: el correo se mandará en cuanto vuelva.")
             } else if await tratarSesion(error) {
                 return nil
@@ -705,7 +717,7 @@ public final class EstadoApp {
     /// Apunta un cambio para mandarlo cuando vuelva la red. Devuelve si se ha encolado.
     @discardableResult
     private func apuntarSinConexion(_ error: any Error, accion: String, datos: [String: ValorJSON]) async -> Bool {
-        guard error is ErrorTransporte else {
+        guard Self.esSinConexion(error) else {
             if await tratarSesion(error) { return false }
             if let error = error as? ErrorAtenea { avisar(error.mensaje, esError: true) }
             return false
@@ -730,11 +742,17 @@ public final class EstadoApp {
         return true
     }
 
-    private func encolar(accion: String, datos: [String: ValorJSON], coleccion: String = "correo.cambios") async {
+    private func encolar(
+        accion: String,
+        datos: [String: ValorJSON],
+        coleccion: String = "correo.cambios",
+        id: String = Idempotencia.nueva()
+    ) async {
         guard let copia else { return }
         let datosJSON = (try? JSONEncoder().encode(datos)) ?? Data()
+        // El ID del cambio es la `Idempotency-Key` con la que se manda al volver (`sincronizarPendientes`).
         try? await copia.copia.encolar(
-            CambioPendiente(coleccion: coleccion, accion: accion, datos: datosJSON)
+            CambioPendiente(id: id, coleccion: coleccion, accion: accion, datos: datosJSON)
         )
         pendientes = (try? await copia.copia.cuantosPendientes()) ?? pendientes
         sinConexion = true
@@ -743,7 +761,10 @@ public final class EstadoApp {
     /// Manda lo que quedó esperando. Devuelve cuántos han salido.
     @discardableResult
     public func sincronizarPendientes() async -> Int {
-        guard let copia, let cliente else { return 0 }
+        // Una pasada a la vez: dos a la vez mandarían dos veces el mismo cambio.
+        guard let copia, let cliente, !sincronizando else { return 0 }
+        sincronizando = true
+        defer { sincronizando = false }
         let sincronizador = Sincronizador(copia: copia.copia)
         let resumen = try? await sincronizador.subir { cambio in
             switch cambio.accion {
@@ -832,7 +853,7 @@ public final class EstadoApp {
 
     /// Cuando algo falla por la red, se usa lo guardado y se dice que estamos sin conexión.
     private func caerEnLaCopia(_ error: any Error, hacer: @escaping (CopiaCorreo) async -> Void) async {
-        if error is ErrorTransporte {
+        if Self.esSinConexion(error) {
             sinConexion = true
             if let copia {
                 await hacer(copia)
@@ -848,6 +869,13 @@ public final class EstadoApp {
             return
         }
         avisar("Algo ha fallado: \(error.localizedDescription)", esError: true)
+    }
+
+    /// Si el fallo es que no se llega a la puerta. Una respuesta que no se entiende (`respuestaIlegible`) no lo es: la puerta
+    /// contestó, y tratarla como «sin conexión» encolaba otra vez algo que quizá ya se había hecho.
+    static func esSinConexion(_ error: any Error) -> Bool {
+        if case .sinConexion = error as? ErrorTransporte { return true }
+        return false
     }
 
     /// La cuenta de un mensaje, si se conoce.
