@@ -1229,8 +1229,20 @@ export function crearMotor({
         if (!cuenta) return { estado: "dudoso", error: "no hay esa cuenta" };
         const miradasHechas = Number(envio.miradas ?? 0) + 1;
         const esta = await buscarEnEnviadosPorMessageId(cuenta, envio.message_id);
+        /**
+         * Se apunta **solo si la fila sigue siendo la que se leyó**: mientras se hablaba con el proveedor, el dueño pudo reenviarlo
+         * y el correo salir, y escribir con la copia vieja dejaba «dudoso» un correo ya entregado (comprobación del PR #2, 3.3).
+         * Si no se escribe, se contesta lo que hay ahora, que es lo que hay.
+         */
+        const apuntar = cambios => {
+            if (almacen.guardarEnvioSi(envio, cambios)) return true;
+            log("una mirada de un dudoso llegó tarde: la fila ya no era la que se leyó y no se toca", { cuenta: cuenta.id, envio: envio.id });
+            return false;
+        };
         if (esta === true) {
-            almacen.guardarEnvio({ ...envio, estado: "enviado", error: null, comprobado: true, miradas: miradasHechas, retiene_hasta: 0 });
+            if (!apuntar({ estado: "enviado", error: null, comprobado: true, miradas: miradasHechas, retiene_hasta: 0 })) {
+                return { estado: almacen.envio(envio.id)?.estado ?? "enviado" };
+            }
             almacen.borrarMimeEnvio(envio.id);
             log("un envío dudoso sí había salido: se da por enviado", { cuenta: cuenta.id, envio: envio.id });
             return { estado: "enviado", comprobado: true };
@@ -1239,8 +1251,8 @@ export function crearMotor({
         // encontrarlo puede ser que Enviados aún no lo tenga, y no poder mirarlo puede ser un proveedor que no sabe buscar.
         const horma = esta === null ? miradasSinPoder : miradas;
         if (miradasHechas < horma) {
-            almacen.guardarEnvio({
-                ...envio, estado: "dudoso", miradas: miradasHechas, retiene_hasta: ahora() + esperaMiradasMs,
+            apuntar({
+                estado: "dudoso", miradas: miradasHechas, retiene_hasta: ahora() + esperaMiradasMs,
                 error: esta === null
                     ? "no se pudo comprobar con el proveedor si salió: se vuelve a mirar"
                     : "aún no está en Enviados: se vuelve a mirar"
@@ -1248,8 +1260,8 @@ export function crearMotor({
             return { estado: "dudoso" };
         }
         // Ya está mirado lo que se podía: **no se manda**. Espera a que su dueño decida, y así se queda (retiene_hasta lejos).
-        almacen.guardarEnvio({
-            ...envio, estado: "dudoso", miradas: miradasHechas, retiene_hasta: ESPERA_AL_DUENO,
+        apuntar({
+            estado: "dudoso", miradas: miradasHechas, retiene_hasta: ESPERA_AL_DUENO,
             error: esta === null
                 ? `no se pudo comprobar con el proveedor si salió (${miradasHechas} intentos): decide si reenviarlo o descartarlo`
                 : `no está en Enviados (${miradasHechas} miradas): decide si reenviarlo o descartarlo`,
@@ -1322,15 +1334,19 @@ export function crearMotor({
         const remitente = remitenteDe(cuenta, a.de);
         const messageId = messageIdDe(remitente.correo, a.message_id);
         /**
-         * Ata la `Idempotency-Key` de la petición al envío **en cuanto existe**, antes de mandarlo: si el proceso se muere a
-         * mitad, el reintento con la misma clave devuelve este envío y no crea otro (comprobación del PR #2, 3.4).
+         * La `Idempotency-Key` de esta petición: el envío se crea **con** ella, en la misma transacción, así que o quedan las dos
+         * cosas o ninguna (`guardarEnvioConClave`). Si el proceso se muere, el reintento con la misma clave devuelve este envío y
+         * no crea otro (comprobación del PR #2, 3.4), y ya no hay ventana entre las dos escrituras (3.2).
          */
-        const atarLaClave = id => {
-            if (!contexto?.claveIdem) return;
+        const clave = contexto?.claveIdem ?? null;
+        /** Crea el envío (y ata su clave, si la trae). Si no se puede crear con su clave, el mensaje compuesto tampoco sirve. */
+        const nuevoEnvio = fila => {
+            if (!clave) return almacen.guardarEnvio(fila);
             try {
-                almacen.atarIdempotencia({ ...contexto.claveIdem, envio: id });
+                return almacen.guardarEnvioConClave({ envio: fila, clave });
             } catch (e) {
-                log("no pude atar la Idempotency-Key a su envío", { envio: id, error: e.message });
+                almacen.borrarMimeEnvio(fila.id);
+                throw e;
             }
         };
         const fuente = construir({
@@ -1348,11 +1364,10 @@ export function crearMotor({
             // Retenido: el mensaje compuesto (con su Cco) se guarda en un fichero y se manda cuando pase el plazo, o se deshace.
             const id = randomHex(8);
             almacen.guardarMimeEnvio(id, fuente);
-            const envio = almacen.guardarEnvio({
+            const envio = nuevoEnvio({
                 id, cuenta: cuenta.id, id_c: idC, message_id: messageId, estado: "retenido",
                 retiene_hasta: ahora() + retener, datos
             });
-            atarLaClave(id);
             log("envío retenido", { cuenta: cuenta.id, envio: id, retieneMs: retener });
             return {
                 id: idC, id_c: idC, envio: id, estado: "retenido", de: remitente.correo, para,
@@ -1363,10 +1378,9 @@ export function crearMotor({
         }
         const id = randomHex(8);
         almacen.guardarMimeEnvio(id, fuente);
-        const envio = almacen.guardarEnvio({
+        const envio = nuevoEnvio({
             id, cuenta: cuenta.id, id_c: idC, message_id: messageId, estado: "retenido", retiene_hasta: ahora(), datos
         });
-        atarLaClave(id);
         const r = await mandarDeVerdad(envio);
         if (r.estado === "enviado") {
             return {
@@ -1535,18 +1549,20 @@ export function crearMotor({
         let enviados = 0;
         let dudosos = 0;
         for (const e of sinLatido) {
+            // Cada rescate se apunta **solo si la fila sigue como al leerla**: otro proceso pudo rescatarla a la vez, o el dueño
+            // pudo moverla mientras tanto, y escribir con la copia que traíamos la pisaba (comprobación del PR #2, 3.5).
             if (e.aceptado) {
-                almacen.guardarEnvio({ ...e, estado: "enviado", error: null });
+                if (!almacen.guardarEnvioSi(e, { estado: "enviado", error: null })) continue;
                 await completarCopiaEnEnviados(e);
                 almacen.borrarMimeEnvio(e.id);
                 enviados += 1;
                 log("un envío que el proveedor había aceptado se quedó sin terminar: se da por enviado", { envio: e.id, cuenta: e.cuenta });
                 continue;
             }
-            almacen.guardarEnvio({
-                ...e, estado: "dudoso", retiene_hasta: ahora(), miradas: 0,
+            if (!almacen.guardarEnvioSi(e, {
+                estado: "dudoso", retiene_hasta: ahora(), miradas: 0,
                 error: e.error ?? "se quedó en «enviando»: no se sabe si salió"
-            });
+            })) continue;
             dudosos += 1;
             log("un envío se quedó en «enviando» sin decir si salió: se busca en Enviados", { envio: e.id, cuenta: e.cuenta });
         }
@@ -1813,7 +1829,9 @@ export function crearMotor({
         // A quién se responde: el que lo mandó, si no es una dirección propia. Caer siempre en `de` ponía **tu** dirección en «Para»
         // al responder a un correo que salió de tu buzón (o cuyo único destinatario eras tú): la web lo enseñaba y se podía mandar así
         // (comprobación de la web de Correo, hallazgo 5). Si no queda nadie a quien responder, `para` va vacío y lo pone el dueño.
-        const destinatario = para.length ? para : (noEsPropia(de.correo) ? [de.correo] : []);
+        // Sin remitente (`From` ausente o ilegible) no hay a quién contestar: la lista va vacía, no con un `null` dentro (que en
+        // `enviar` acababa en «falta a quién enviarlo» y en la web, en «null» —comprobación del PR #2, 3.4—).
+        const destinatario = para.length ? para : (de.correo && noEsPropia(de.correo) ? [de.correo] : []);
         const fecha = new Date(f.fecha).toUTCString();
         const citado = `${modo === "reenviar" ? "" : `El ${fecha}, ${de.nombre ?? de.correo} escribió:`}\n${String(f.cuerpo_texto ?? "").split("\n").map(l => `> ${l}`).join("\n")}`;
         return {

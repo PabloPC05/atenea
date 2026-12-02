@@ -39,8 +39,19 @@ const dormir = ms => new Promise(r => setTimeout(r, ms));
 /** El error del contrato (§5). */
 const errorJson = (codigo, mensaje, extra = {}) => ({ error: { codigo, mensaje, ...extra } });
 
+/**
+ * Un fallo de la base que solo pide reintentar (`SQLITE_BUSY` / `SQLITE_LOCKED`): la tiene otro proceso un momento. No es culpa de
+ * quien llama, así que no puede contestarse un 400 (comprobación del PR #2, 3.5).
+ */
+function baseOcupada(e) {
+    const codigo = Number(e?.errcode ?? e?.errstr ?? e?.codigo);
+    if (codigo === 5 || codigo === 6) return true;
+    return /database (?:table )?is locked|database is busy|SQLITE_BUSY|SQLITE_LOCKED/i.test(String(e?.message ?? ""));
+}
+
 /** El estado HTTP de un fallo del motor (los códigos 1, 2 y 3 de siempre, o el que traiga puesto). */
 function estadoDe(e) {
+    if (baseOcupada(e)) return 503;
     if (Number.isFinite(e?.http)) return e.http;
     if (e?.codigo === 3) return 403;
     if (e?.codigo === 2) return 400;
@@ -48,7 +59,7 @@ function estadoDe(e) {
 }
 
 /** El código corto de un fallo (el que traiga, o uno por el número). */
-const codigoDe = e => e?.codigoTexto ?? (e?.codigo === 3 ? "no_se_puede" : e?.codigo === 2 ? "peticion_mal" : "error");
+const codigoDe = e => (baseOcupada(e) ? "ocupada" : (e?.codigoTexto ?? (e?.codigo === 3 ? "no_se_puede" : e?.codigo === 2 ? "peticion_mal" : "error")));
 
 /** Un cursor opaco para la paginación: `base64url({ fecha, id })`. */
 export const cursorDe = pagina => (pagina ? Buffer.from(JSON.stringify(pagina)).toString("base64url") : null);
@@ -138,6 +149,17 @@ export function crearApi({
 
     /** Los argumentos que deciden el permiso de una ruta (hoy, solo el `?marcar_leido=` de leer un correo). */
     const argumentosDeRuta = url => ({ marcar_leido: marcarLeidoDe(url) });
+
+    /**
+     * Lo que identifica el efecto de una petición, para la `Idempotency-Key` del §5: **la acción**, no la ruta con la que se pide
+     * (las dos formas de `docs/API.md`, `POST /<acción>` y `POST /acciones/<acción>`, son la misma acción y por tanto la misma
+     * clave: con la ruta tal cual, la misma clave mandaba el correo dos veces —comprobación del PR #2, 3.1—), y su objeto cuando lo
+     * lleva (`deshacer_envio <envío>`), para que la misma clave en dos acciones distintas no devuelva la respuesta de la otra.
+     */
+    function accionDe(nombre, argumentos = null) {
+        const objeto = argumentos?.envio ?? argumentos?.id;
+        return objeto === undefined || objeto === null || objeto === "" ? String(nombre) : `${nombre} ${objeto}`;
+    }
 
     /** Lo que una ruta pide en permisos (la tabla de `docs/API.md`, en código). */
     function permisoDeRuta(metodo, resto, url) {
@@ -302,28 +324,30 @@ export function crearApi({
         };
 
         /**
-         * La idempotencia (§5): la misma clave, la misma respuesta, sin repetir el efecto. La clave lleva **la ruta** (la misma
-         * clave en dos acciones distintas no devuelve la respuesta de la otra) y se **reserva antes** de tocar el motor: dos
-         * peticiones a la vez con la misma clave hacen el efecto una vez, y la segunda espera a que la primera acabe para
-         * contestar lo mismo (auditoría del PR #2, punto 1.1a).
+         * La idempotencia (§5): la misma clave, la misma respuesta, sin repetir el efecto. La clave lleva **la acción**
+         * (`accionDe`, no la ruta: las dos formas de pedir lo mismo comparten clave —comprobación del PR #2, 3.1—) y se **reserva
+         * antes** de tocar el motor: dos peticiones a la vez con la misma clave hacen el efecto una vez, y la segunda espera a que
+         * la primera acabe para contestar lo mismo (auditoría del PR #2, punto 1.1a).
          *
          * Si la reserva se quedó abandonada (el proceso se murió) pero ya tenía un **envío** atado, se devuelve aquel envío tal y
          * como esté y no se hace el efecto otra vez: sin eso, un reintento con la misma clave pasados los cinco minutos mandaba el
-         * correo otra vez, con otro `Message-ID` (comprobación del PR #2, 3.4).
+         * correo otra vez, con otro `Message-ID` (comprobación del PR #2, 3.4 y 3.2).
          */
-        const idempotente = async (hacer) => {
+        const idempotente = async (accion, hacer) => {
             const claveIdem = String(req.headers["idempotency-key"] ?? "").trim();
             if (!claveIdem) return hacer();
             if (claveIdem.length > 200) throw Object.assign(new Error("la Idempotency-Key pasa de 200 caracteres"), { http: 400, codigo: "clave_larga" });
-            const cual = { clave: claveIdem, sujeto: quien.sujeto, ruta: `${metodo} ${resto}` };
+            const cual = { clave: claveIdem, sujeto: quien.sujeto, ruta: String(accion) };
+            // Solo `enviar` crea envíos: es la única acción en la que una clave puede tener uno detrás al que volver.
+            const conEnvio = String(accion) === "enviar";
             const yaEstaba = contexto.idempotencia?.({ ...cual, ahora: ahora() });
             if (yaEstaba && !contexto.reservarIdempotencia) return { codigo: yaEstaba.codigo, cuerpo: yaEstaba.respuesta, repetida: true };
             if (contexto.reservarIdempotencia) {
-                let reserva = contexto.reservarIdempotencia({ ...cual, ahora: ahora() });
+                let reserva = contexto.reservarIdempotencia({ ...cual, ahora: ahora(), conEnvio });
                 // La primera petición sigue trabajando: se espera a que acabe, como esperaría un cliente que reintenta.
                 for (let esperado = 0; reserva.estado === "en_curso" && esperado < esperaIdempotenciaMs; esperado += ESPERA_IDEMPOTENCIA_PASO) {
                     await dormir(ESPERA_IDEMPOTENCIA_PASO);
-                    reserva = contexto.reservarIdempotencia({ ...cual, ahora: ahora() });
+                    reserva = contexto.reservarIdempotencia({ ...cual, ahora: ahora(), conEnvio });
                 }
                 if (reserva.estado === "hecha") return { codigo: reserva.codigo, cuerpo: reserva.respuesta, repetida: true };
                 if (reserva.estado === "en_curso") {
@@ -341,7 +365,7 @@ export function crearApi({
                     }
                     // El envío ya no está: no hay nada que devolver, así que se suelta la clave y la petición hace su efecto.
                     contexto.liberarIdempotencia?.(cual);
-                    contexto.reservarIdempotencia({ ...cual, ahora: ahora() });
+                    contexto.reservarIdempotencia({ ...cual, ahora: ahora(), conEnvio });
                 }
             }
             // Lo que haga el efecto puede necesitar saber a qué clave pertenece (un envío se ata a la suya en cuanto existe).
@@ -432,8 +456,9 @@ export function crearApi({
             }
             m = /^\/envios\/([^/]+)\/deshacer$/.exec(resto);
             if (metodo === "POST" && m) {
-                const r = await idempotente(async () => ({
-                    codigo: 200, cuerpo: await llamar("deshacer_envio", { id: decodeURIComponent(m[1]) }, contexto)
+                const id = decodeURIComponent(m[1]);
+                const r = await idempotente(accionDe("deshacer_envio", { id }), async () => ({
+                    codigo: 200, cuerpo: await llamar("deshacer_envio", { id }, contexto)
                 }));
                 return json(res, r.codigo, r.cuerpo);
             }
@@ -441,9 +466,10 @@ export function crearApi({
             // Son las únicas formas de que un envío dudoso se vuelva a mandar (comprobación del PR #2, punto 3).
             m = /^\/envios\/([^/]+)\/(reenviar|descartar)$/.exec(resto);
             if (metodo === "POST" && m) {
+                const id = decodeURIComponent(m[1]);
                 const accion = m[2] === "reenviar" ? "reenviar_envio" : "descartar_envio";
-                const r = await idempotente(async () => ({
-                    codigo: 200, cuerpo: await llamar(accion, { id: decodeURIComponent(m[1]) }, contexto)
+                const r = await idempotente(accionDe(accion, { id }), async () => ({
+                    codigo: 200, cuerpo: await llamar(accion, { id }, contexto)
                 }));
                 return json(res, r.codigo, r.cuerpo);
             }
@@ -460,7 +486,7 @@ export function crearApi({
                 return json(res, 200, una);
             }
             if (metodo === "POST" && resto === "/cuentas") {
-                const r = await idempotente(async () => ({ codigo: 201, cuerpo: cuentas.alta(cuerpo()) }));
+                const r = await idempotente("alta_cuenta", async () => ({ codigo: 201, cuerpo: cuentas.alta(cuerpo()) }));
                 return json(res, r.codigo, r.cuerpo);
             }
             m = /^\/cuentas\/([^/]+)\/probar$/.exec(resto);
@@ -473,7 +499,8 @@ export function crearApi({
             }
             m = /^\/cuentas\/([^/]+)$/.exec(resto);
             if (metodo === "DELETE" && m) {
-                const r = await idempotente(async () => ({ codigo: 200, cuerpo: cuentas.baja(decodeURIComponent(m[1])) }));
+                const id = decodeURIComponent(m[1]);
+                const r = await idempotente(accionDe("borrar_cuenta", { id }), async () => ({ codigo: 200, cuerpo: cuentas.baja(id) }));
                 return json(res, r.codigo, r.cuerpo);
             }
             // La vuelta del consentimiento es pública: si el servidor no gestiona cuentas, se dice (no se finge que vale).
@@ -494,7 +521,7 @@ export function crearApi({
                 const nombre = resto.startsWith("/acciones/") ? resto.slice("/acciones/".length) : resto.replace(/^\//, "");
                 if (/^[a-z_]+$/.test(nombre)) {
                     const argumentos = crudo.length ? cuerpo() : {};
-                    const r = await idempotente(async () => ({ codigo: 200, cuerpo: await ejecutarAccion(nombre, argumentos, contexto) }));
+                    const r = await idempotente(accionDe(nombre, argumentos), async () => ({ codigo: 200, cuerpo: await ejecutarAccion(nombre, argumentos, contexto) }));
                     const salida = r.repetida ? { ...r.cuerpo, idempotente: true } : r.cuerpo;
                     return json(res, r.codigo, salida);
                 }

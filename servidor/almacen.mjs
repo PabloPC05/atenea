@@ -180,11 +180,14 @@ const ESQUEMA = `
     );
     CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT);
     -- La idempotencia del contrato (§5): repetir la misma clave en 24 h devuelve la misma respuesta sin repetir el efecto.
-    -- La clave es (clave, sujeto, ruta): la misma clave en dos acciones distintas no devuelve la respuesta de la otra
-    -- (auditoría del PR #2, punto 3.2). Y el estado deja reservar la clave antes de tocar el motor ("en_curso"), que es lo que
+    -- La clave es (clave, sujeto, **acción**): la misma clave en dos acciones distintas no devuelve la respuesta de la otra
+    -- (auditoría del PR #2, punto 3.2). La columna se llama "ruta" desde la primera versión del esquema, pero lo que guarda es la
+    -- acción, no la ruta con la que se pidió: POST /enviar y POST /acciones/enviar son la misma acción y comparten clave
+    -- (comprobación del PR #2, 3.1). Y el estado deja reservar la clave antes de tocar el motor ("en_curso"), que es lo que
     -- impide que dos peticiones a la vez hagan el efecto dos veces (punto 1.1a).
     -- La columna "envio" ata la reserva al envío que creó: si el proceso se muere después de crear el envío, repetir la misma
-    -- clave devuelve **aquel** envío en vez de crear otro (comprobación del PR #2, 3.4).
+    -- clave devuelve **aquel** envío en vez de crear otro (comprobación del PR #2, 3.4). La clave y su envío se escriben en la
+    -- misma transacción (guardarEnvioConClave), así que entre las dos no hay ninguna ventana (3.2).
     CREATE TABLE IF NOT EXISTS idempotencia (
         clave TEXT NOT NULL, sujeto TEXT NOT NULL, ruta TEXT NOT NULL DEFAULT '', creada INTEGER NOT NULL,
         estado TEXT NOT NULL DEFAULT 'hecha', respuesta TEXT, codigo INTEGER NOT NULL DEFAULT 200, envio TEXT,
@@ -195,14 +198,18 @@ const ESQUEMA = `
     -- «aceptado» es el proveedor diciendo que sí (el 250 del SMTP, el 200 de la API de Gmail): en cuanto vale 1, ese envío
     -- **salió** y no se vuelve a mandar nunca, pase lo que pase con la copia en Enviados (comprobación del PR #2, 2.1).
     -- «miradas» cuenta las veces que se ha buscado en Enviados un envío dudoso: son las que deciden si ya se puede dar por
-    -- «no está» y dejarlo para que el dueño decida, o si el proveedor no deja comprobarlo y hay que dejar de insistir (2.5).
+    -- «no está» y dejarlo para que su dueño decida, o si el proveedor no deja comprobarlo y hay que dejar de insistir (2.5).
+    -- «idem» es la Idempotency-Key que creó el envío (sujeto y clave, en JSON): con ella se reconoce el envío de una clave aunque
+    -- su reserva se quedara sin atar, y el reintento devuelve **aquel** en vez de mandar otro correo (comprobación del PR #2, 3.2).
     CREATE TABLE IF NOT EXISTS envios (
         id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, id_c TEXT, version INTEGER, message_id TEXT, estado TEXT NOT NULL,
         retiene_hasta INTEGER NOT NULL DEFAULT 0, creado INTEGER NOT NULL, actualizado INTEGER NOT NULL,
         intentos INTEGER NOT NULL DEFAULT 0, error TEXT, comprobado INTEGER NOT NULL DEFAULT 0,
-        aceptado INTEGER NOT NULL DEFAULT 0, miradas INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}'
+        aceptado INTEGER NOT NULL DEFAULT 0, miradas INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}', idem TEXT
     );
     CREATE INDEX IF NOT EXISTS envios_estado ON envios(estado, retiene_hasta);
+    -- El índice de «idem» lo crea la migración 9, no esto: una base de antes de esa versión no tiene la columna todavía, y el
+    -- esquema se ejecuta antes de migrar.
     -- Las versiones de un borrador: una edición vieja no pisa una nueva, y se sabe qué pasó con las demás.
     CREATE TABLE IF NOT EXISTS borradores (
         id_c TEXT PRIMARY KEY, cuenta TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, estado TEXT NOT NULL DEFAULT 'borrador',
@@ -307,7 +314,8 @@ const MIGRACIONES = [
     // - **El alfabeto**: una base creada por una compilación de antes de pasar al base32 de Crockford tiene `c_` con letras que
     //   el contrato no admite (`i`, `l`, `o`, `u`). Se recalculan con la derivación del §6 (por su `Message-ID`, o por el
     //   sustituto si no lo tiene), que es la misma que les habría tocado naciendo hoy. Si dos filas de la misma cuenta acaban
-    //   con el mismo `c_` (dos copias del mismo correo), se queda la última: la que ve el índice.
+    //   con el mismo `c_`, **se quedan las dos**: desde esta versión el índice no es único y son dos correos que el §6 llama
+    //   igual (comprobación del PR #2, 3.5: este comentario describía el borrado que ya no hace).
     // - **Un `c_` puede repetirse dentro de una cuenta**: el sustituto del §6 (cuenta + fecha + remitente + asunto) hace que dos
     //   correos distintos caídos en el mismo segundo sean «el mismo id». Antes el índice único obligaba a borrar uno de los dos
     //   —se perdía un correo—; ahora se quedan los dos, con el `c_` que les da el contrato, y la API dice cuál es cuál por su
@@ -341,6 +349,15 @@ const MIGRACIONES = [
     db => {
         const columnas = new Set(db.prepare("PRAGMA table_info(idempotencia)").all().map(c => c.name));
         if (!columnas.has("envio")) db.exec("ALTER TABLE idempotencia ADD COLUMN envio TEXT");
+    },
+    // 8 → 9: el envío se queda con la Idempotency-Key que lo creó (`idem`), y la clave se ata a él en la misma transacción
+    // (comprobación del PR #2, 3.1 y 3.2). Con la clave en la fila, el reintento reconoce el envío que ya hizo aunque la reserva
+    // se quedara sin apuntarlo: lo que dejaban una caída entre las dos escrituras de la versión de antes o una base migrada. Los
+    // envíos que ya estaban se quedan sin `idem`: de las claves viejas no se sabe a qué envío correspondían.
+    db => {
+        const columnas = new Set(db.prepare("PRAGMA table_info(envios)").all().map(c => c.name));
+        if (!columnas.has("idem")) db.exec("ALTER TABLE envios ADD COLUMN idem TEXT");
+        db.exec("CREATE INDEX IF NOT EXISTS envios_idem ON envios(idem)");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -356,6 +373,10 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     if (typeof ruta !== "string" || !ruta) throw new Error("abrirAlmacen: falta la ruta de la base");
     mkdirSync(dirname(ruta), { recursive: true, mode: 0o700 });
     const db = new DatabaseSync(ruta);
+    // Lo primero de todo, el `busy_timeout`: todo lo que sigue **escribe** en la cabecera de la base (los `PRAGMA`), y sin esto dos
+    // servicios que arrancan a la vez sobre la misma base (un reinicio del sistema, un despliegue) se caían al abrir con
+    // «database is locked», sin esperar a que el otro soltara (comprobación del PR #2, 3.5).
+    db.exec("PRAGMA busy_timeout = 5000");
     // `auto_vacuum = INCREMENTAL` se pide ANTES de crear ninguna tabla: en una base nueva queda escrito en su cabecera desde el
     // primer arranque, así que el fichero devuelve el sitio de lo borrado (la poda de eventos y de correo viejo) sin crecer para
     // siempre. En una que ya existe y nació con `auto_vacuum = NONE` el `PRAGMA` solo vale después de un `VACUUM`, así que se
@@ -365,7 +386,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     if (!vacia && Number(db.prepare("PRAGMA auto_vacuum").get()?.auto_vacuum ?? 0) !== 2) {
         log("la base ya existía sin auto_vacuum: se aplicará tras un VACUUM (o se borra y se vuelve a sincronizar)", { ruta });
     }
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON");
     // La base y sus ficheros del WAL, del usuario del servicio y de nadie más (0600): ahí va la copia de todo el correo. En NixOS lo
     // tapa `UMask`, pero en Docker y a mano nacía 0644 (auditoría del PR #2, punto 3.5).
     soloElDueno(ruta);
@@ -423,9 +444,14 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         }
     }
 
-    /** Una escritura en su transacción; si algo falla, no queda nada a medias. */
+    /**
+     * Una escritura en su transacción; si algo falla, no queda nada a medias. Empieza con **`BEGIN IMMEDIATE`** y no con el
+     * `BEGIN` diferido: estas transacciones leen y después escriben, y en SQLite subir el cerrojo a mitad devuelve `SQLITE_BUSY`
+     * **sin esperar** al `busy_timeout`, así que dos procesos sobre la misma base se estorbaban (`400 database is locked`, 3 de 60
+     * escrituras —comprobación del PR #2, 3.5—). Con `IMMEDIATE` el cerrojo se toma al empezar y, si lo tiene otro, se espera.
+     */
     const enTransaccion = fn => {
-        db.exec("BEGIN");
+        db.exec("BEGIN IMMEDIATE");
         try {
             const r = fn();
             db.exec("COMMIT");
@@ -1032,7 +1058,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     // --- idempotencia (contrato, §5) ----------------------------------------------------------------------------------
 
     /**
-     * La respuesta que ya se dio para una `Idempotency-Key` de este sujeto **y esta ruta**, o `null`. Se guarda el cuerpo y el
+     * La respuesta que ya se dio para una `Idempotency-Key` de este sujeto **y esta acción**, o `null`. Se guarda el cuerpo y el
      * código HTTP: repetir la clave devuelve exactamente lo mismo y no repite el efecto. Una clave que se quedó `en_curso` (la
      * petición que la reservó se murió) no es una respuesta: no cuenta.
      */
@@ -1047,6 +1073,19 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         return { codigo: f.codigo, respuesta: leerJson(f.respuesta, null), creada: f.creada, envio: f.envio ?? null };
     };
 
+    /** La identidad de una clave en la fila de su envío: el sujeto y la clave (la acción no, que un envío solo lo crea `enviar`). */
+    const identidadDeLaClave = ({ clave, sujeto }) => JSON.stringify([String(sujeto ?? ""), String(clave ?? "")]);
+
+    /**
+     * El envío que creó esa clave, si lo hay y sigue dentro de la ventana del §5. La fila del envío lleva su clave (`idem`) desde
+     * la migración 9: así se reconoce aunque la reserva no llegara a apuntarlo —la dejó a medias una caída entre las dos escrituras
+     * de la versión de antes, o un `SQLITE_BUSY`, o una base migrada— y el reintento devuelve **aquel** envío en vez de mandar otro
+     * correo (comprobación del PR #2, 3.2).
+     */
+    const envioDeLaClave = ({ clave, sujeto, ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000 }) =>
+        sql("SELECT id FROM envios WHERE idem = ? AND creado > ? ORDER BY creado LIMIT 1")
+            .get(identidadDeLaClave({ clave, sujeto }), ahora - vigenciaMs)?.id ?? null;
+
     /**
      * La clave, **reservada antes de hacer nada**: en una sola transacción se mira y, si no estaba, se apunta `en_curso`. Devuelve
      * `{ estado: "nueva" }` a quien se la queda, `{ estado: "hecha", codigo, respuesta }` si ya hay respuesta, y
@@ -1054,14 +1093,18 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      * hace que dos peticiones a la vez no hagan el efecto dos veces (auditoría del PR #2, punto 1.1a).
      *
      * Una reserva abandonada (el proceso se murió) caduca a los `abandonadaMs` y la siguiente petición se la queda. Pero si esa
-     * reserva tenía ya un **envío** apuntado (`atarIdempotencia`), no se tira: se contesta `{ estado: "atada", envio }` y quien
-     * llama devuelve aquel envío en vez de crear otro. Es lo que impide que un reintento con la misma clave pasados los cinco
-     * minutos mande el correo otra vez (comprobación del PR #2, 3.4).
+     * reserva —o el envío que creó, aunque no la apuntara— ya tiene un **envío**, no se tira: se contesta
+     * `{ estado: "atada", envio }` y quien llama devuelve aquel envío en vez de crear otro. Es lo que impide que un reintento con la
+     * misma clave pasados los cinco minutos mande el correo otra vez (comprobación del PR #2, 3.4 y 3.2).
      */
     const reservarIdempotencia = ({
-        clave, sujeto, ruta = "", ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000, abandonadaMs = 5 * 60_000
+        clave, sujeto, ruta = "", ahora = Date.now(), vigenciaMs = 24 * 60 * 60_000, abandonadaMs = 5 * 60_000,
+        // Solo `enviar` crea envíos: para las demás acciones no hay nada que buscar (y una clave reutilizada en otra acción no
+        // recibe la respuesta de un envío).
+        conEnvio = false
     }) =>
         enTransaccion(() => {
+            const suEnvio = () => (conEnvio ? envioDeLaClave({ clave, sujeto, ahora, vigenciaMs }) : null);
             const f = sql("SELECT * FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?")
                 .get(String(clave), String(sujeto), String(ruta));
             if (f) {
@@ -1071,9 +1114,30 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
                     if (f.estado === "hecha") return { estado: "hecha", codigo: f.codigo, respuesta: leerJson(f.respuesta, null), desde: f.creada, envio: f.envio ?? null };
                     return { estado: "en_curso", desde: f.creada };
                 }
-                // Se murió después de crear su envío: se devuelve aquel, y no se hace el efecto otra vez.
-                if (abandonada && !vieja && f.envio) return { estado: "atada", envio: f.envio, desde: f.creada };
+                // Se murió después de crear su envío: se devuelve aquel, y no se hace el efecto otra vez. Si la reserva no llegó a
+                // apuntarlo, se busca por la clave en la fila del envío y se apunta (es la ventana que dejaba el correo dos veces).
+                if (abandonada && !vieja) {
+                    const envio = f.envio ?? suEnvio();
+                    if (envio) {
+                        if (!f.envio) {
+                            sql("UPDATE idempotencia SET envio = ? WHERE clave = ? AND sujeto = ? AND ruta = ?")
+                                .run(String(envio), String(clave), String(sujeto), String(ruta));
+                        }
+                        return { estado: "atada", envio, desde: f.creada };
+                    }
+                }
                 sql("DELETE FROM idempotencia WHERE clave = ? AND sujeto = ? AND ruta = ?").run(String(clave), String(sujeto), String(ruta));
+            }
+            // Sin fila no se da la clave por nueva a ciegas: el envío puede estar ahí (una base migrada, o la versión de antes, que
+            // ataba la clave en una escritura aparte). Si está, esta clave ya hizo su efecto y se contesta aquel envío.
+            const yaHecho = suEnvio();
+            if (yaHecho) {
+                sql(
+                    `INSERT INTO idempotencia (clave, sujeto, ruta, creada, estado, respuesta, codigo, envio)
+                     VALUES (?, ?, ?, ?, 'en_curso', NULL, 200, ?)
+                     ON CONFLICT(clave, sujeto, ruta) DO UPDATE SET envio = excluded.envio`
+                ).run(String(clave), String(sujeto), String(ruta), ahora, String(yaHecho));
+                return { estado: "atada", envio: yaHecho, desde: ahora };
             }
             sql(
                 "INSERT INTO idempotencia (clave, sujeto, ruta, creada, estado, respuesta, codigo) VALUES (?, ?, ?, ?, 'en_curso', NULL, 200)"
@@ -1082,8 +1146,9 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         });
 
     /**
-     * Ata la clave al envío que acaba de crear: en cuanto existe el envío, un reintento con la misma clave (aunque la reserva se
-     * dé por abandonada) devuelve **ese** envío y no crea otro (comprobación del PR #2, 3.4).
+     * Ata la clave a su envío: en cuanto existe el envío, un reintento con la misma clave (aunque la reserva se dé por abandonada)
+     * devuelve **ese** envío y no crea otro (comprobación del PR #2, 3.4). Lo normal es que lo haga `guardarEnvioConClave`, dentro
+     * de la misma transacción que crea el envío; esto queda para atar una reserva a un envío que ya existía.
      */
     const atarIdempotencia = ({ clave, sujeto, ruta = "", envio }) =>
         sql("UPDATE idempotencia SET envio = ? WHERE clave = ? AND sujeto = ? AND ruta = ? AND estado = 'en_curso'")
@@ -1110,18 +1175,37 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     const guardarEnvio = e => {
         const ahora = Date.now();
         sql(
-            `INSERT INTO envios (id, cuenta, id_c, version, message_id, estado, retiene_hasta, creado, actualizado, intentos, error, comprobado, aceptado, miradas, datos)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO envios (id, cuenta, id_c, version, message_id, estado, retiene_hasta, creado, actualizado, intentos, error, comprobado, aceptado, miradas, datos, idem)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(id) DO UPDATE SET estado = excluded.estado, retiene_hasta = excluded.retiene_hasta, id_c = excluded.id_c,
                  actualizado = excluded.actualizado, intentos = excluded.intentos, error = excluded.error,
                  comprobado = excluded.comprobado, aceptado = excluded.aceptado, miradas = excluded.miradas, datos = excluded.datos`
         ).run(
             String(e.id), String(e.cuenta), e.id_c ?? null, e.version ?? null, e.message_id ?? null, String(e.estado ?? "retenido"),
             Number(e.retiene_hasta ?? 0), e.creado ?? ahora, ahora, Number(e.intentos ?? 0), e.error ?? null,
-            e.comprobado ? 1 : 0, e.aceptado ? 1 : 0, Number(e.miradas ?? 0), JSON.stringify(e.datos ?? {})
+            e.comprobado ? 1 : 0, e.aceptado ? 1 : 0, Number(e.miradas ?? 0), JSON.stringify(e.datos ?? {}), e.idem ?? null
         );
         return envio(e.id);
     };
+
+    /**
+     * Un envío nuevo y, en la **misma transacción**, la `Idempotency-Key` que lo creó: o quedan las dos cosas o ninguna. Antes se
+     * escribían por separado y el fallo del atado se tragaba, así que una caída (o un `SQLITE_BUSY`) entre las dos dejaba la
+     * reserva `en_curso` **sin `envio`** y el reintento pasados los cinco minutos mandaba el correo otra vez (comprobación del PR
+     * #2, 3.2). La fila del envío se queda además con su clave (`idem`), que es lo que permite reconocerlo si la reserva faltaba.
+     */
+    const guardarEnvioConClave = ({ envio: fila, clave = null }) => enTransaccion(() => {
+        const guardado = guardarEnvio(clave ? { ...fila, idem: identidadDeLaClave(clave) } : fila);
+        if (!clave) return guardado;
+        // Sin reserva a la que atar la clave no hay envío: mejor no crearlo que dejarlo sin ella.
+        if (!atarIdempotencia({ ...clave, envio: fila.id })) {
+            throw Object.assign(
+                new Error("no está la reserva de la Idempotency-Key de este envío: no se crea sin ella"),
+                { http: 409, codigoTexto: "sin_reserva" }
+            );
+        }
+        return guardado;
+    });
 
     const envio = id => {
         const f = sql("SELECT * FROM envios WHERE id = ?").get(String(id ?? ""));
@@ -1157,6 +1241,24 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     const deshacerEnvio = (id, { ahora = Date.now() } = {}) =>
         sql("UPDATE envios SET estado = 'deshecho', retiene_hasta = 0, actualizado = ? WHERE id = ? AND estado = 'retenido'")
             .run(ahora, String(id)).changes > 0;
+
+    /**
+     * Apunta un cambio en un envío **solo si la fila sigue siendo la que se leyó** (`WHERE id = ? AND estado = ? AND actualizado = ?`).
+     * Lo que se decidió mirando una copia que ya no es la de la base no se escribe: una pasada que estaba mirando un dudoso dejaba
+     * «dudoso» un correo que el dueño ya había reenviado y entregado, y el rescate de «enviando» escribía con la copia que traía
+     * (comprobación del PR #2, 3.3 y 3.5). Devuelve si escribió.
+     */
+    const guardarEnvioSi = (leido, cambios = {}) => {
+        const e = { ...leido, ...cambios };
+        return sql(
+            `UPDATE envios SET estado = ?, retiene_hasta = ?, actualizado = ?, intentos = ?, error = ?, comprobado = ?, aceptado = ?,
+                 miradas = ?, datos = ? WHERE id = ? AND estado = ? AND actualizado = ?`
+        ).run(
+            String(e.estado ?? "retenido"), Number(e.retiene_hasta ?? 0), Date.now(), Number(e.intentos ?? 0), e.error ?? null,
+            e.comprobado ? 1 : 0, e.aceptado ? 1 : 0, Number(e.miradas ?? 0), JSON.stringify(e.datos ?? {}),
+            String(leido.id), String(leido.estado), Number(leido.actualizado)
+        ).changes > 0;
+    };
 
     /**
      * Los envíos que se quedaron en `enviando` sin latido: el proceso se murió entre apuntarlo y hablar con el proveedor (un
@@ -1362,8 +1464,8 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         reglas, guardarRegla, borrarRegla,
         encolar, pendientes, cerrarCola, reintentarCola, colaPendiente, colaSinConfirmar, colaSinConfirmarFilas, descartarSinConfirmar,
         idempotencia, guardarIdempotencia, reservarIdempotencia, liberarIdempotencia, atarIdempotencia,
-        guardarEnvio, envio, enviosDe, enviosQueTocan, enviosDudososQueTocan, enviosSinLatido, tocarEnvio,
-        reservarEnvio, deshacerEnvio, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
+        guardarEnvio, guardarEnvioConClave, guardarEnvioSi, envio, enviosDe, enviosQueTocan, enviosDudososQueTocan,
+        enviosSinLatido, tocarEnvio, reservarEnvio, deshacerEnvio, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
         borrador, guardarBorradorVersion, reservarVersionBorrador, soltarVersionBorrador, marcarBorrador,
         anotarEvento, escuchar, eventos, limpiarEventos,
         estado, ponerEstado, crearEstadoOAuth, usarEstadoOAuth,
