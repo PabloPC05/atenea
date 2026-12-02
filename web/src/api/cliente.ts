@@ -59,8 +59,6 @@ type Opciones = {
     clave?: string;
     /** Para poder cancelar (al cambiar de vista, por ejemplo). */
     senal?: AbortSignal;
-    /** `true` en lo que es una escritura y hay que pedirle a la puerta el `Sec-Fetch-Site` (lo manda el navegador). */
-    crudo?: boolean;
 };
 
 /** Una petición a la API. Devuelve el JSON (o el texto si no era JSON) y lanza `FalloApi` con lo del contrato. */

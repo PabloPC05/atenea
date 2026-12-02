@@ -67,7 +67,6 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
             .finally(() => setCargando(false));
         return () => control.abort();
         // La lista se vuelve a pedir al cambiar de bandeja o cuando algo del buzón cambia (`version`).
-        // eslint-disable-next-line
     }, [clave, version]);
 
     // Al cambiar de bandeja, se limpia la selección y el foco.
@@ -104,7 +103,6 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
         );
         observador.observe(centinela);
         return () => observador.disconnect();
-        // eslint-disable-next-line
     }, [siguiente, correos.length]);
 
     // El foco de la lista, a la vista.

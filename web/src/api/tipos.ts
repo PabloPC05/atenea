@@ -159,7 +159,11 @@ export type ResultadoBusqueda = {
         titulo: string;
         resumen: string;
         fecha: string;
-        ruta_web?: string;
+        /** La ruta en la web de la app (§7), o `null` si la app no tiene web. */
+        ruta_web?: string | null;
+        /** De quién es el correo (`«Nombre» <dirección>`), como lo manda `buscar`. */
+        de?: string;
+        cuenta?: string;
     }[];
 };
 

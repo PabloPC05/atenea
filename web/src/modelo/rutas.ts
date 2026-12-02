@@ -156,6 +156,24 @@ export function aUrl(ruta: Ruta): string {
     }
 }
 
+/**
+ * La ruta de la web a partir del `ruta_web` de la API (contrato §7: la ruta pública, `/<app>/…`, o `null` si la app no tiene web).
+ * Se acepta como venga, con su prefijo y su consulta, y se lee con el mismo analizador que la barra de direcciones: así, el día
+ * que la API cambie la forma de sus rutas, esto sigue funcionando (auditoría del PR #3, punto 9).
+ */
+export function desdeRutaWeb(rutaWeb: string | null | undefined): Ruta | null {
+    const texto = String(rutaWeb ?? "").trim();
+    if (!texto) return null;
+    const prefijo = prefijoWeb();
+    let relativa = texto;
+    if (prefijo && (relativa === prefijo || relativa.startsWith(`${prefijo}/`))) relativa = relativa.slice(prefijo.length);
+    if (!relativa.startsWith("/")) relativa = `/${relativa}`;
+    const corte = relativa.indexOf("?");
+    const camino = corte === -1 ? relativa : relativa.slice(0, corte);
+    const params = new URLSearchParams(corte === -1 ? "" : relativa.slice(corte + 1));
+    return analizar(camino.length > 1 && camino.endsWith("/") ? camino.slice(0, -1) : camino, params);
+}
+
 /** La dirección completa (con el prefijo de la app) de una ruta. */
 export function enlace(ruta: Ruta): string {
     const prefijo = prefijoWeb();

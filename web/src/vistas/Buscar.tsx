@@ -5,9 +5,10 @@ import { useEffect, useState } from "preact/hooks";
 import { api, esSinSesion, mensajeDe } from "../api/cliente";
 import type { ResultadoBusqueda } from "../api/tipos";
 import { Enlace } from "../componentes/Enlace";
-import { alFallo } from "../estado/almacen";
+import { alFallo, nombreCorto } from "../estado/almacen";
 import { fechaCorta } from "../modelo/fechas";
-import { navegar } from "../modelo/rutas";
+import { nombreDe } from "../modelo/remitente";
+import { desdeRutaWeb, navegar } from "../modelo/rutas";
 
 export function Buscar({ q }: { q: string }) {
     const [texto, setTexto] = useState(q);
@@ -76,12 +77,19 @@ export function Buscar({ q }: { q: string }) {
                 <ul class="lista">
                     {resultado.resultados.map((fila) => (
                         <li key={fila.id} class="lista__fila">
-                            <Enlace ruta={{ tipo: "correo", id: fila.id, contexto: { carpeta: "recibidos" } }} clase="lista__enlace">
+                            {/* La ruta la manda la API (`ruta_web`, §7); si un día no la manda, se abre por su id. */}
+                            <Enlace
+                                ruta={desdeRutaWeb(fila.ruta_web) ?? { tipo: "correo", id: fila.id, contexto: { carpeta: "recibidos" } }}
+                                clase="lista__enlace"
+                            >
                                 <span class="lista__linea">
-                                    <span class="lista__quien">{fila.titulo || "(sin asunto)"}</span>
+                                    {/* Como en la lista: quien manda, no el asunto. */}
+                                    <span class="lista__quien">{nombreDe(fila.de ?? "") || "(sin remitente)"}</span>
                                     <span class="lista__fecha">{fechaCorta(fila.fecha)}</span>
                                 </span>
+                                <span class="lista__asunto">{fila.titulo || "(sin asunto)"}</span>
                                 <span class="lista__extracto">{fila.resumen}</span>
+                                {fila.cuenta ? <span class="lista__cuentaNombre">{nombreCorto(fila.cuenta)}</span> : null}
                             </Enlace>
                         </li>
                     ))}

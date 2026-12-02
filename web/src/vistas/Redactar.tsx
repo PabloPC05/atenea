@@ -158,7 +158,6 @@ export function Redactar({
             .finally(() => setCargando(false));
         return () => control.abort();
         // Solo al entrar en la pantalla (el id y el modo son la pantalla).
-        // eslint-disable-next-line
     }, [modo, id]);
 
     /** Los campos del mensaje, sin los adjuntos: los adjuntos van aparte porque no se mandan en cada guardado. */
@@ -237,7 +236,6 @@ export function Redactar({
             })();
         }, 1200);
         return () => clearTimeout(plazo);
-        // eslint-disable-next-line
     }, [carga, claveAdjuntos, adjuntosParaLaApi, hayAlgo, conflicto, resultado, enviando, cargando, borradorId, version]);
 
     // La cuenta atrás de la retención.
@@ -275,7 +273,6 @@ export function Redactar({
             vivo = false;
             clearInterval(reloj);
         };
-        // eslint-disable-next-line
     }, [resultado, quedan]);
 
     const puedeEnviar = datos.para.trim().length > 0 && datos.asunto.trim().length > 0 && !enviando && !resultado;

@@ -2,7 +2,7 @@
 // sin escribir nunca el dominio de la instalación.
 
 import { describe, expect, it } from "vitest";
-import { analizar, aUrl, enlace, esLaMisma, nombreDeCarpeta, prefijoWeb } from "../src/modelo/rutas";
+import { analizar, aUrl, desdeRutaWeb, enlace, esLaMisma, nombreDeCarpeta, prefijoWeb } from "../src/modelo/rutas";
 
 const params = (texto = "") => new URLSearchParams(texto);
 
@@ -88,6 +88,22 @@ describe("las direcciones de la web", () => {
         expect(esLaMisma(recibidos, { tipo: "cuentas" })).toBe(false);
         // Con una cuenta, la bandeja unificada no es la misma que la de la cuenta.
         expect(esLaMisma(recibidos, { tipo: "bandeja", contexto: { carpeta: "recibidos", cuenta: "ana@ejemplo.com" } })).toBe(false);
+    });
+
+    it("el `ruta_web` de la API (§7) se abre como una ruta más, venga con prefijo o sin él", () => {
+        // Lo que manda `buscar` del servidor: la ruta pública del correo, sin consulta.
+        expect(desdeRutaWeb("/correo/correo/c_3hq8z0v2k1ma")).toEqual({
+            tipo: "correo",
+            id: "c_3hq8z0v2k1ma",
+            contexto: { carpeta: "recibidos" }
+        });
+        // Con consulta, con la barra del final y sin el prefijo: lo mismo.
+        expect(desdeRutaWeb("/correo/correo/c_3hq8z0v2k1ma?c=enviados")).toMatchObject({ tipo: "correo", contexto: { carpeta: "enviados" } });
+        expect(desdeRutaWeb("/correo/c/enviados/")).toEqual({ tipo: "bandeja", contexto: { carpeta: "enviados" } });
+        expect(desdeRutaWeb("c/enviados")).toEqual({ tipo: "bandeja", contexto: { carpeta: "enviados" } });
+        // Sin web (la memoria, §7: `null`) no hay ruta.
+        expect(desdeRutaWeb(null)).toBeNull();
+        expect(desdeRutaWeb("")).toBeNull();
     });
 
     it("el nombre de una carpeta, en español", () => {

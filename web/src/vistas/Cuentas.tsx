@@ -44,6 +44,23 @@ const altaVacia: Alta = {
     secreto: ""
 };
 
+/** Cómo fue una prueba: «bien: IMAP contesta (12 carpetas) · SMTP contesta», en una frase y no en JSON. */
+export function resumenDePrueba(r: Record<string, unknown>): string {
+    const imap = r.imap as { ok?: boolean; carpetas?: number; error?: string } | undefined;
+    const smtp = r.smtp as { ok?: boolean; error?: string } | undefined;
+    const partes: string[] = [];
+    if (imap) {
+        partes.push(imap.ok
+            ? `IMAP contesta${typeof imap.carpetas === "number" ? ` (${imap.carpetas} carpetas)` : ""}`
+            : `IMAP falla${imap.error ? `: ${imap.error}` : ""}`);
+    }
+    if (smtp) partes.push(smtp.ok ? "SMTP contesta" : `SMTP falla${smtp.error ? `: ${smtp.error}` : ""}`);
+    if (partes.length > 0) return `${r.ok === true ? "bien" : "mal"}: ${partes.join(" · ")}`;
+    // Otra forma de la respuesta (no es la de este servidor): se dice lo que traiga, sin JSON.
+    const texto = [r.mensaje, r.estado, r.error].find((x) => typeof x === "string" && x.trim());
+    return typeof texto === "string" ? `bien: ${texto}` : "bien";
+}
+
 export function Cuentas() {
     const cuentas = useAlmacen((e) => e.cuentas);
     const direccionesCuentas = direcciones(cuentas);
@@ -94,7 +111,8 @@ export function Cuentas() {
         setPruebas((antes) => ({ ...antes, [cuenta.id]: "probando…" }));
         try {
             const r = await api.probarCuenta(cuenta.id);
-            setPruebas((antes) => ({ ...antes, [cuenta.id]: `bien: ${JSON.stringify(r)}` }));
+            // Lo que contesta `probar` es un resumen de cómo fue, no un JSON crudo (auditoría del PR #3, punto 9).
+            setPruebas((antes) => ({ ...antes, [cuenta.id]: resumenDePrueba(r) }));
         } catch (fallo) {
             setPruebas((antes) => ({ ...antes, [cuenta.id]: `mal: ${mensajeDe(fallo)}` }));
         }
