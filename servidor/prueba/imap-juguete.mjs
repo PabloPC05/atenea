@@ -473,7 +473,8 @@ export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidade
             const excluir = limpia.startsWith("HEADER.FIELDS.NOT");
             const salida = [];
             let incluir = false;
-            for (const linea of cabeceras.toString("utf8").split(CRLF)) {
+            // En latin1 (un byte, un carácter) para devolver los bytes de 8 bits de una cabecera tal cual, sean UTF-8 o no.
+            for (const linea of cabeceras.toString("latin1").split(CRLF)) {
                 if (!linea) continue;
                 if (/^[ \t]/.test(linea)) {
                     if (incluir) salida.push(linea);
@@ -484,7 +485,7 @@ export async function levantarImapJuguete({ puerto = 0, cuentas = [], capacidade
                 incluir = campos.includes(nombre) !== excluir;
                 if (incluir) salida.push(linea);
             }
-            return Buffer.from(salida.length ? `${salida.join(CRLF)}${CRLF}${CRLF}` : CRLF, "utf8");
+            return Buffer.from(salida.length ? `${salida.join(CRLF)}${CRLF}${CRLF}` : CRLF, "latin1");
         }
         return fuente;
     };

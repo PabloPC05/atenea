@@ -30,7 +30,8 @@
 //
 // Sin dependencias.
 
-import { corto } from "./almacen.mjs";
+import { corto, direccionesDeTexto } from "./almacen.mjs";
+import { nombreDeCabecera } from "./mime.mjs";
 import { esperaCreciente } from "./cuota.mjs";
 
 const DIA_MS = 86_400_000;
@@ -1043,11 +1044,17 @@ export function fechaDeCabecera(valor) {
     return Number.isFinite(t) ? t : null;
 }
 
-/** «Ana <ana@x.es>» → { nombre: "Ana", correo: "ana@x.es" }. */
+/**
+ * «Ana <ana@x.es>» → { nombre: "Ana", correo: "ana@x.es" }. El nombre sale **decodificado y limpio** (`=?UTF-8?B?…?=` →
+ * «Mamá»; sin saltos de línea, controles ni ángulos) y la dirección, sola. Aguanta nombres entre comillas con comas y comillas
+ * escapadas, y palabras codificadas con una coma dentro. Con varias direcciones, la primera.
+ */
 export function partirDe(valor) {
     const texto = String(valor ?? "").trim();
     if (!texto) return { nombre: null, correo: null };
-    const m = /^(?:"?([^"<]*)"?\s*)?<([^>]+)>$/.exec(texto);
-    if (m) return { nombre: m[1]?.trim() || null, correo: m[2].trim() };
-    return { nombre: texto.includes("@") ? null : texto, correo: texto.includes("@") ? texto : null };
+    const invalidos = [];
+    const [primera] = direccionesDeTexto(texto, invalidos);
+    if (primera) return { nombre: primera.name || null, correo: primera.address };
+    // Sin dirección dentro («Sin dirección»): lo que haya es el nombre, y no se inventa un correo.
+    return { nombre: nombreDeCabecera(invalidos[0] ?? texto) || null, correo: null };
 }

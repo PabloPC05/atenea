@@ -24,6 +24,7 @@ import { DatabaseSync } from "node:sqlite";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { esIdCorreo, idDeCorreo, normalizarMessageId } from "./ids.mjs";
+import { direccionLimpia, limpiarCabecera, nombreDeCabecera, protegerPalabras, textoDeCabecera } from "./mime.mjs";
 
 /** Los usos de carpeta que entiende la API (los mismos nombres que hoy en la CLI). */
 export const USOS = {
@@ -78,7 +79,10 @@ export const idGmail = (cuenta, gid) => `${cuenta}.g.${gid}`;
  * saber que «pepe» no era una dirección, no que salió sin él.
  */
 export function direccionesDeTexto(texto, invalidos = null) {
-    const entrada = String(texto ?? "");
+    // Las palabras codificadas (`=?UTF-8?B?…?=`) se esconden antes de partir (una coma o un ángulo dentro no cortan nada) y los
+    // nombres salen decodificados y limpios: sin saltos de línea, sin controles y sin `<` ni `>` (un nombre no puede parecer una
+    // dirección: la dirección va siempre aparte).
+    const { texto: entrada, restaurar } = protegerPalabras(texto);
     const trozos = [];
     let actual = "";
     let comillas = false;
@@ -108,7 +112,7 @@ export function direccionesDeTexto(texto, invalidos = null) {
         actual += c;
     }
     trozos.push(actual);
-    const sinComillas = nombre => nombre.trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1").trim();
+    const sinComillas = nombre => nombreDeCabecera(restaurar(nombre.trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1")));
     return trozos
         .map(trozo => {
             const v = trozo.trim();
@@ -116,17 +120,77 @@ export function direccionesDeTexto(texto, invalidos = null) {
             const conAngulos = /^(.*?)<([^<>]*)>\s*$/s.exec(v);
             let resultado = null;
             if (conAngulos) {
-                const address = conAngulos[2].trim();
+                const address = direccionLimpia(conAngulos[2]);
                 resultado = address.includes("@") ? { name: sinComillas(conAngulos[1]), address } : null;
             } else {
                 const conComentario = /^(\S+@\S+?)\s*\((.*)\)$/s.exec(v);
                 const address = (conComentario ? conComentario[1] : v).trim();
-                resultado = address.includes("@") && !/\s/.test(address) ? { name: conComentario ? conComentario[2].trim() : "", address } : null;
+                resultado = address.includes("@") && !/\s/.test(address)
+                    ? { name: conComentario ? nombreDeCabecera(restaurar(conComentario[2])) : "", address: direccionLimpia(address) }
+                    : null;
             }
-            if (!resultado) invalidos?.push(v);
+            if (!resultado) invalidos?.push(restaurar(v));
             return resultado;
         })
         .filter(Boolean);
+}
+
+/**
+ * Una lista de direcciones que ya es una lista (de `{ name, address }` o de `{ nombre, correo }`) con los nombres decodificados y
+ * limpios y las direcciones sin controles. Una entrada que es un texto («Ana <ana@x>») se parte con `direccionesDeTexto`.
+ */
+function limpiarListaDeDirecciones(lista) {
+    const salida = [];
+    for (const v of lista) {
+        if (typeof v === "string") {
+            salida.push(...direccionesDeTexto(v));
+        } else if (v && typeof v === "object") {
+            const copia = { ...v };
+            for (const c of ["name", "nombre"]) if (typeof copia[c] === "string") copia[c] = nombreDeCabecera(copia[c]);
+            for (const c of ["address", "correo"]) if (typeof copia[c] === "string") copia[c] = direccionLimpia(copia[c]);
+            salida.push(copia);
+        }
+    }
+    return salida;
+}
+
+/**
+ * Lo que llega del proveedor en las cabeceras, **en claro y limpio** antes de guardarlo (RFC 2047): el asunto, el nombre y la
+ * dirección del remitente, los nombres de `para`, `cc`, `cco` y `responder_a` y los nombres de los adjuntos. Se aplica a lo que
+ * viene en la ficha (guardar o cambiar campos sueltos) y no toca lo que no viene. Idempotente salvo en el caso absurdo de un texto
+ * ya decodificado que vuelve a parecer una palabra codificada.
+ *
+ * Un valor que no se entiende se deja como está: una cabecera mal formada **nunca** rompe la sincronización.
+ */
+export function normalizarCabeceras(m) {
+    const o = { ...m };
+    try {
+        if (typeof o.asunto === "string") o.asunto = textoDeCabecera(o.asunto);
+        if (typeof o.de_nombre === "string") o.de_nombre = nombreDeCabecera(o.de_nombre) || null;
+        // La dirección del remitente solo pierde controles e invisibles: una copia antigua puede guardar aquí «Ana <ana@x>» entero
+        // (el motor lo sabe leer) y quitarle los ángulos o los espacios la estropearía.
+        if (typeof o.de_correo === "string") o.de_correo = limpiarCabecera(o.de_correo) || null;
+        for (const campo of ["para", "cc", "cco", "responder_a"]) {
+            const valor = o[campo];
+            if (Array.isArray(valor)) o[campo] = limpiarListaDeDirecciones(valor);
+            else if (typeof valor === "string" && valor.trim().startsWith("[")) {
+                const lista = leerJson(valor, undefined);
+                // Un JSON de lista, el de la propia copia: se limpia por dentro. Si no era JSON, es una cabecera cruda y la parte
+                // `valoresDe` con `direccionesDeTexto`, que decodifica.
+                if (Array.isArray(lista)) o[campo] = JSON.stringify(limpiarListaDeDirecciones(lista));
+            }
+        }
+        if (o.adjuntos !== undefined && o.adjuntos !== null) {
+            const lista = Array.isArray(o.adjuntos) ? o.adjuntos : typeof o.adjuntos === "string" ? leerJson(o.adjuntos, null) : null;
+            if (Array.isArray(lista)) {
+                const limpia = lista.map(a => (a && typeof a.nombre === "string" ? { ...a, nombre: textoDeCabecera(a.nombre) } : a));
+                o.adjuntos = typeof o.adjuntos === "string" ? JSON.stringify(limpia) : limpia;
+            }
+        }
+    } catch {
+        return { ...m };
+    }
+    return o;
 }
 
 /** De qué cuenta es un id (o `null` si no tiene la forma de un id nuestro). */
@@ -413,6 +477,59 @@ const MIGRACIONES = [
     db => {
         const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
         if (!columnas.has("responder_a")) db.exec("ALTER TABLE mensajes ADD COLUMN responder_a TEXT");
+    },
+    // 10 → 11: las cabeceras de lo ya guardado, en claro (RFC 2047). Hasta ahora la copia guardaba `de`, `para`, `cc` y `responder_a`
+    // **sin decodificar** (`=?UTF-8?B?TWFtw6E=?=`) y el asunto solo se arreglaba al bajar el cuerpo. Se corrigen aquí, **sin volver a
+    // bajar el correo**: el asunto, el nombre del remitente, los nombres de las listas de direcciones y los de los adjuntos. Los
+    // `c_` no se tocan (ni `id_c` ni `message_id`: el contrato los fija al entrar). Y se reescribe el índice de búsqueda de todo lo
+    // que ya tenía asiento: tenía el texto codificado (y, desde que se bajaba el cuerpo, sin los destinatarios: se indexaba
+    // «[object Object]»), de modo que «Mamá» no se encontraba.
+    //
+    // Una fila que no se entiende se deja como está, y una cabecera mal formada no tira la migración.
+    db => {
+        const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        const necesarias = ["asunto", "de_nombre", "de_correo", "para", "cc", "cco", "responder_a", "adjuntos", "extracto", "cuerpo_texto"];
+        if (!necesarias.every(c => columnas.has(c))) return;
+        const conFts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'mensajes_fts'").get() !== undefined;
+        const leer = db.prepare(`SELECT rowid AS fila, ${necesarias.join(", ")} FROM mensajes WHERE rowid > ? ORDER BY rowid LIMIT 500`);
+        const poner = db.prepare(`UPDATE mensajes SET ${necesarias.slice(0, 8).map(c => `${c} = ?`).join(", ")} WHERE rowid = ?`);
+        const quitarAsiento = conFts ? db.prepare("DELETE FROM mensajes_fts WHERE rowid = ?") : null;
+        const ponerAsiento = conFts ? db.prepare("INSERT INTO mensajes_fts (rowid, texto) VALUES (?, ?)") : null;
+        /** Una lista de direcciones guardada: JSON de lista → limpia; cabecera cruda → se parte; `""`/`NULL` → como estaba. */
+        const direcciones = valor => {
+            if (typeof valor !== "string" || !valor.trim()) return valor;
+            const lista = leerJson(valor, undefined);
+            return JSON.stringify(Array.isArray(lista) ? limpiarListaDeDirecciones(lista) : direccionesDeTexto(valor));
+        };
+        let desde = 0;
+        for (;;) {
+            const filas = leer.all(desde);
+            if (!filas.length) break;
+            for (const f of filas) {
+                desde = f.fila;
+                let nueva;
+                try {
+                    nueva = {
+                        asunto: typeof f.asunto === "string" ? textoDeCabecera(f.asunto) : f.asunto,
+                        de_nombre: typeof f.de_nombre === "string" ? (nombreDeCabecera(f.de_nombre) || null) : f.de_nombre,
+                        de_correo: typeof f.de_correo === "string" ? (limpiarCabecera(f.de_correo) || null) : f.de_correo,
+                        para: direcciones(f.para), cc: direcciones(f.cc), cco: direcciones(f.cco), responder_a: direcciones(f.responder_a),
+                        adjuntos: normalizarCabeceras({ adjuntos: f.adjuntos }).adjuntos
+                    };
+                } catch {
+                    nueva = null;
+                }
+                if (nueva) {
+                    const cambia = Object.keys(nueva).some(c => nueva[c] !== f[c]);
+                    if (cambia) poner.run(nueva.asunto, nueva.de_nombre, nueva.de_correo, nueva.para, nueva.cc, nueva.cco, nueva.responder_a, nueva.adjuntos, f.fila);
+                }
+                if (conFts) {
+                    const v = nueva ?? f;
+                    quitarAsiento.run(f.fila);
+                    ponerAsiento.run(f.fila, normalizar([v.asunto, v.de_nombre, v.de_correo, v.para, v.cc, f.extracto, f.cuerpo_texto].filter(Boolean).join("\n")));
+                }
+            }
+        }
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -672,8 +789,13 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      * Guarda un mensaje (nuevo o actualizado: el id manda). Devuelve `{ nuevo, cambiado }` para que el sincronizador sepa si hay
      * que avisar de correo nuevo y el motor si tiene que escribir en el proveedor.
      */
-    const guardarMensaje = m => {
-        if (!m?.id || !m.cuenta) throw new Error("guardarMensaje: falta id o cuenta");
+    const guardarMensaje = bruto => {
+        if (!bruto?.id || !bruto.cuenta) throw new Error("guardarMensaje: falta id o cuenta");
+        // El `c_` de sustitución (un correo sin `Message-ID`) se saca de lo que dio el proveedor, **tal cual vino**, y no de lo que
+        // se guarda ya decodificado: así el mismo correo vuelve a dar el mismo `c_` que le dio una copia guardada antes de decodificar
+        // (los `c_` no cambian: contrato §6).
+        const idSustituto = bruto.id_c || idCDe(bruto);
+        const m = { ...normalizarCabeceras(bruto), id_c: idSustituto };
         const fila = DB_VALORES(valoresDe(m));
         return enTransaccion(() => {
             const previa = sql("SELECT rowid AS fila, * FROM mensajes WHERE id = ?").get(m.id);
@@ -785,7 +907,8 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     };
 
     /** Cambia campos sueltos de un mensaje (leído, destacado, carpetas, adjuntos, cuerpo…). Acepta el id de siempre o el `c_`. */
-    const actualizarMensaje = (idPedido, cambios) => {
+    const actualizarMensaje = (idPedido, cambiosBrutos) => {
+        const cambios = normalizarCabeceras(cambiosBrutos);
         const id = internoDe(idPedido);
         if (!id) return;
         const claves = Object.keys(cambios).filter(k => CAMPOS.includes(k) && k !== "id" && k !== "id_c");
@@ -801,7 +924,9 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             sql(`UPDATE mensajes SET ${claves.map(c => `${c} = ?`).join(", ")}, actualizado = ? WHERE id = ?`).run(
                 ...claves.map(c => fila[c]), fila.actualizado, id
             );
-            indexar(previa.fila, { ...leerMensaje(previa), ...cambios });
+            // El índice lleva la fila **como se guarda** (los destinatarios en su JSON), no la leída (listas de objetos, que no se
+            // pueden pasar a texto: el índice se quedaba sin ellos al bajar el cuerpo y «Mamá» en un `Para` no se encontraba).
+            indexar(previa.fila, fila);
         });
     };
 
