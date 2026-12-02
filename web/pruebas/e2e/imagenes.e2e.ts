@@ -3,9 +3,9 @@
 // Lo que se comprueba (auditoría del PR #3, punto 2): sin pulsar el botón, **cero** peticiones fuera del mismo origen; al pulsarlo,
 // solo las imágenes de **ese** correo y solo por `https:` (una `http:` no sale nunca).
 //
-// El HTML del correo se lo pone esta prueba en la respuesta de `acciones/leer`: hoy la API no manda `html` (lo cuenta el PR, es
-// cosa del servidor), y esto es exactamente lo que pintará la web el día que lo mande. Lo demás es el servidor de la rama y la
-// puerta de juguete, de verdad.
+// El `html` de estos dos correos se lo pone esta prueba en la respuesta de `acciones/leer` para mandar exactamente las imágenes que
+// mide (el servidor de la rama ya manda el suyo, y eso se comprueba en `lectura.e2e.ts`). Lo demás es el servidor de verdad y la
+// puerta de juguete.
 
 import { expect, test } from "@playwright/test";
 
@@ -41,7 +41,7 @@ function espiar(page: import("@playwright/test").Page): string[] {
     return fuera;
 }
 
-/** Pone el `html` que la API todavía no manda, con el que toca a cada correo. */
+/** Pone el `html` de cada correo, con las imágenes que se miden (las de este correo y no las del otro). */
 async function conHtml(page: import("@playwright/test").Page) {
     await page.route("**/api/v1/correo/acciones/leer", async (ruta) => {
         const id = (ruta.request().postDataJSON() as { id?: string } | null)?.id;

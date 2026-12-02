@@ -79,6 +79,7 @@ function correo({
     destacado = false,
     fecha,
     texto = "",
+    html = null,
     extracto,
     adjuntos = [],
     carpetas = ["INBOX"],
@@ -99,6 +100,8 @@ function correo({
         fecha,
         extracto: extracto ?? texto.replace(/\s+/g, " ").trim().slice(0, 120),
         cuerpo_texto: texto,
+        // El cuerpo en HTML, como lo guarda el servidor de verdad cuando el correo lo trae (`leer` lo devuelve tal cual).
+        cuerpo_html: html,
         cuerpo_ok: 1,
         leido: leido === true,
         destacado: destacado === true,
@@ -183,6 +186,10 @@ export async function levantarAplicacion({ carpeta = null } = {}) {
         leido: false,
         fecha: AHORA,
         texto: "Hola Ana:\n\nTe paso el presupuesto del trimestre, con el informe adjunto.\n\n¿Te cuadra?",
+        // Este va en HTML, como el «El presupuesto del trimestre…» de la prueba de integración: el servidor manda su `html` y la
+        // web pinta ese, no el texto (lo comprueba `lectura.e2e.ts`).
+        html: "<p>Hola Ana:</p><p>Te paso el presupuesto del trimestre, con el informe adjunto.</p>" +
+            "<p>Lo que va en <b>negrita</b> solo está en el HTML.</p><p>¿Te cuadra?</p>",
         adjuntos: [{ indice: 0, nombre: "informe.txt", tipo: "text/plain", tamano: 12 }]
     }));
     almacen.guardarMensaje(correo({

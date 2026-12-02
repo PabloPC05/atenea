@@ -44,7 +44,11 @@ export type Correo = {
     carpetas?: string[];
 };
 
-/** El correo entero (`leer`). `html` todavía no lo manda el servidor: cuando lo mande, se pinta saneado. */
+/**
+ * El correo entero (`leer`). `html` es el cuerpo tal cual viene del correo —el servidor no lo limpia—: se sanea antes de pintarlo
+ * y, si no hay, se pinta `texto`. `destacado` lo manda `leer` (como la lista), para que la vista de lectura sepa qué ofrecer
+ * aunque el correo no esté en la lista que se tiene cargada.
+ */
 export type CorreoEntero = {
     id: string;
     id_c?: string;
@@ -56,6 +60,7 @@ export type CorreoEntero = {
     asunto: string;
     texto: string;
     html?: string | null;
+    destacado?: boolean;
     adjuntos?: Adjunto[];
     carpetas?: string[];
     mensajes_en_hilo?: number;

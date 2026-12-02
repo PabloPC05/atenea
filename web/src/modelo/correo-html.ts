@@ -153,8 +153,8 @@ export function sanearCorreo(crudo: string, { imagenes = false }: { imagenes?: b
 }
 
 /**
- * Un texto sin formato (lo que manda la API hoy: `leer` da `texto`, no `html`) a HTML seguro: escapado y con sus saltos, sin
- * inventar estructura.
+ * Un texto sin formato (el `texto` de `leer`, que se usa cuando el correo no trae `html`) a HTML seguro: escapado y con sus
+ * saltos, sin inventar estructura.
  */
 export function textoAHtml(texto: string): string {
     const limpio = String(texto ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");

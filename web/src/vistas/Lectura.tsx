@@ -185,6 +185,11 @@ export function Lectura({
     ];
     const hayConversacion = conversacion.length > 1;
 
+    // Si está destacado lo dice `leer`, igual que la lista: así se sabe también cuando el correo se abre por su enlace y no está en
+    // la lista que hay cargada. El `destacado` de la fila queda de respaldo; al marcarlo se cambia aquí mismo, sin esperar al
+    // refresco de la lista.
+    const estaDestacado = correo.destacado ?? destacado === true;
+
     return (
         <div class="derecha">
             <div class="lectura">
@@ -210,14 +215,15 @@ export function Lectura({
                         <button
                             type="button"
                             disabled={marcando}
-                            aria-pressed={destacado === true}
+                            aria-pressed={estaDestacado}
                             onClick={() =>
-                                void conElCorreo(destacado ? "ya no está destacado" : "destacado", () =>
-                                    api.marcar([correo.id], { destacado: destacado !== true })
-                                )
+                                void conElCorreo(estaDestacado ? "ya no está destacado" : "destacado", async () => {
+                                    await api.marcar([correo.id], { destacado: !estaDestacado });
+                                    setCorreo((actual) => (actual ? { ...actual, destacado: !estaDestacado } : actual));
+                                })
                             }
                         >
-                            {destacado ? "Quitar destacado" : "Destacar"}
+                            {estaDestacado ? "Quitar destacado" : "Destacar"}
                         </button>
                         <button type="button" disabled={marcando} onClick={() => void conElCorreo("archivado", () => api.mover([correo.id], "archivo"))}>
                             Archivar
