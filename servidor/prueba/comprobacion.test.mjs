@@ -392,11 +392,14 @@ test("2.7: el mismo `c_` en dos cuentas: la API resuelve el de su cuenta para le
                 cuerpo: { ids: [c], destino: "Archivo", cuenta: "cccc333344" }, permisos: ["gestionar"]
             });
             assert.notEqual(movido.estado, 200, `mover con una cuenta que no es contestó 200: ${JSON.stringify(movido.json)}`);
+            // Y con un id que no está: no se hizo ninguno, así que es un 404 con el detalle por correo (ya no un 200 con
+            // `hechos: []`, que quien no miraba `errores` daba por hecho).
             const sinEse = await api.pedir("POST", "/api/v1/correo/acciones/mover", {
                 cuerpo: { ids: ["c_000000000000"], destino: "Archivo", cuenta: "aaaa111122" }, permisos: ["gestionar"]
             });
-            assert.equal(sinEse.json.hechos.length, 0);
-            assert.equal(sinEse.json.errores.length, 1, `un id que no está tiene que decirse: ${JSON.stringify(sinEse.json)}`);
+            assert.equal(sinEse.estado, 404, JSON.stringify(sinEse.json));
+            assert.deepEqual(sinEse.json.error.detalle.hechos, []);
+            assert.equal(sinEse.json.error.detalle.errores.length, 1, `un id que no está tiene que decirse: ${JSON.stringify(sinEse.json)}`);
 
             // Resolver con la cuenta.
             const resuelto = await api.pedir("GET", `/api/v1/correo/resolver/${c}?cuenta=ana@ejemplo.org`, { permisos: ["leer"] });

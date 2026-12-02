@@ -114,6 +114,8 @@ export function crearSincronizador({
     let parado = true;
     const relojes = new Set();
     const idle = new Map();
+    /** cuenta → lo que para su reloj: las cuentas que se siguen (las del arranque y las que se dan de alta después). */
+    const seguidas = new Map();
     let motorDelServicio = motor;
     let mimeDelServicio = null;
 
@@ -797,19 +799,39 @@ export function crearSincronizador({
         hecho = ciclo().catch(() => {});
     }
 
+    /**
+     * Empieza a seguir una cuenta: una pasada ahora, su reloj y, si es IMAP, su vigilancia (IDLE). Es lo que hace el arranque con
+     * cada cuenta, y lo que hace el alta por la API con la nueva: antes solo se hacía al arrancar, y una cuenta dada de alta por la
+     * API no tenía ni reloj ni IDLE hasta reiniciar el servicio. Con la sincronización parada (o una cuenta que ya se sigue, o que
+     * no es de un tipo que se sincronice) no hace nada. Devuelve si empezó.
+     */
+    function seguir(cuenta) {
+        if (parado || !cuenta || seguidas.has(cuenta.id)) return false;
+        if (cuenta.tipo !== "gmail" && cuenta.tipo !== "imap") return false;
+        sincronizar(cuenta.id).catch(() => {});
+        const pararReloj = unReloj(cuenta.tipo === "gmail" ? cadaGmailMs : cadaMs, () => sincronizar(cuenta.id));
+        seguidas.set(cuenta.id, pararReloj);
+        if (cuenta.tipo === "imap" && conIdle) vigilarCuenta(cuenta);
+        return true;
+    }
+
+    /**
+     * Deja de seguir una cuenta (la baja): su reloj se para y su IDLE se suelta (`DONE` y `LOGOUT`). Sin esto, la cuenta dada de
+     * baja seguía con su sesión abierta en el proveedor y su reloj fallando cada pasada hasta reiniciar.
+     */
+    async function dejar(cuentaId) {
+        seguidas.get(cuentaId)?.();
+        seguidas.delete(cuentaId);
+        const vigilancia = idle.get(cuentaId);
+        idle.delete(cuentaId);
+        await Promise.resolve(vigilancia?.parar()).catch(() => {});
+    }
+
     /** Arranca los bucles: una pasada ahora, los relojes de cada motor y la vigilancia de las cuentas IMAP. */
     async function arrancar() {
         parado = false;
         const cuentas = almacen.cuentas();
-        for (const cuenta of cuentas) {
-            if (cuenta.tipo !== "gmail" && cuenta.tipo !== "imap") continue;
-            sincronizar(cuenta.id).catch(() => {});
-            if (cuenta.tipo === "gmail") unReloj(cadaGmailMs, () => sincronizar(cuenta.id));
-            else {
-                unReloj(cadaMs, () => sincronizar(cuenta.id));
-                if (conIdle) vigilarCuenta(cuenta);
-            }
-        }
+        for (const cuenta of cuentas) seguir(cuenta);
         log("sincronización en marcha", { cuentas: cuentas.length, idle: conIdle });
     }
 
@@ -822,6 +844,7 @@ export function crearSincronizador({
         parado = true;
         for (const pararReloj of [...relojes]) pararReloj();
         relojes.clear();
+        seguidas.clear();
         const sesiones = [...idle.values()].map(v => Promise.resolve(v.parar()));
         idle.clear();
         for (const [, e] of estado) {
@@ -868,7 +891,10 @@ export function crearSincronizador({
             }];
         }));
 
-    return { arrancar, parar, sincronizar, alDia, bajarCuerpos, salud, ponerMotor, estado: () => estado, sincronizado: () => !parado };
+    return {
+        arrancar, parar, seguir, dejar, sincronizar, alDia, bajarCuerpos, salud, ponerMotor, estado: () => estado,
+        sincronizado: () => !parado
+    };
 }
 
 /** La fecha de una cabecera `Date` (RFC 2822), en milisegundos, o `null` si no se entiende. */

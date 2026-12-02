@@ -76,7 +76,7 @@ const fallo = (mensaje, http = 400, codigoTexto = "cuenta_mal", detalle) =>
  * microsoft: { cliente, secreto, inquilino } }`) y `publica` la dirección pública (la de la puerta), que es a donde vuelve el
  * consentimiento.
  */
-export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, publica = "", urls = {}, log = () => {} }) {
+export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, publica = "", urls = {}, sincronizador = null, log = () => {} }) {
     /** La respuesta pública de una cuenta: sin secretos, sin valores de configuración que sean secretos. */
     const publica_ = c => ({
         id: c.id,
@@ -171,6 +171,8 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
         }
         const guardada = almacen.guardarCuenta({ ...cuenta, config });
         log("cuenta añadida", { cuenta: guardada.id, tipo: guardada.tipo, permiso: config.oauth ? config.oauth.proveedor : "contrasena" });
+        // La cuenta nueva entra ya en la sincronización (su pasada, su reloj y su IDLE), sin esperar a que se reinicie el servicio.
+        sincronizador?.seguir?.(guardada);
         return { cuenta: publica_(guardada), ...(config.oauth ? { autorizar: `/api/v1/correo/cuentas/${guardada.id}/autorizar` } : {}) };
     }
 
@@ -193,10 +195,13 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
         } catch (e) {
             salida.imap = { ok: false, error: String(e.message || e) };
         }
-        // El SMTP: se conecta y se autentica, y se cierra sin mandar nada (`enviar` no se llama).
+        // El SMTP: se conecta y se autentica, y se cierra sin mandar nada (`enviar` no se llama). `conectores.smtp` solo **crea**
+        // el cliente (conecta al primer envío): sin el `conectar()` de aquí, la prueba decía `smtp.ok: true` con el servidor
+        // apagado o con una contraseña que no vale, porque no llegaba a hablar con él.
         try {
             const smtp = await conectores.smtp(cuenta);
             try {
+                await smtp.conectar();
                 salida.smtp = { ok: true, host: smtp.host ?? null };
             } finally {
                 await smtp.cerrar?.().catch(() => {});
@@ -211,6 +216,8 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
     /** La baja: fuera la cuenta, sus mensajes, sus carpetas y sus secretos. **Nada en el buzón del proveedor.** */
     function baja(id) {
         const cuenta = deId(id);
+        // Primero se deja de sincronizar (reloj e IDLE), y después se borra: nadie vigila una cuenta que ya no está.
+        sincronizador?.dejar?.(cuenta.id)?.catch?.(() => {});
         almacen.borrarCuenta(cuenta.id);
         for (const nombre of [`${cuenta.id}.clave`, `${cuenta.id}.refresco`]) {
             try {

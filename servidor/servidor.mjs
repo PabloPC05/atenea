@@ -179,7 +179,7 @@ export async function crearServicio({ config = configuracion(), log = config.log
 
     const cuentasApi = crearCuentasApi({
         almacen, conectores, secretos: config.secretos, clientes: config.oauth ?? {},
-        publica: config.publica, log
+        publica: config.publica, sincronizador, log
     });
 
     const clave = claveDePuerta(config.clavePuerta, log);
