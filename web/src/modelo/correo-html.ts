@@ -2,15 +2,17 @@
 //
 // Un correo lo escribe cualquiera, así que aquí no se pinta: se sanea con DOMPurify (empaquetado, nada de CDN) y se mete en un
 // `iframe` con `sandbox` **sin** `allow-scripts` ni `allow-same-origin` (ver `componentes/CorreoHtml.tsx`). Encima lleva su
-// propia CSP y la de la suite, que se hereda.
+// propia CSP, que es la segunda valla: la de la suite se hereda en el `iframe` y la de aquí solo puede quitar, nunca añadir.
 //
 // Lo que se hace con lo que trae un correo:
 //   · `script`, `style`, `iframe`, `object`, `embed`, `form`, `link`, `meta`, `base` y compañía: **fuera**, con su contenido si
 //     procede (`KEEP_CONTENT`): un `<script>` se va entero, no se pinta su código;
 //   · los manejadores `on*`, `javascript:`, `data:` en un enlace y cualquier `srcset`: fuera (DOMPurify no deja ninguno, y aquí
 //     se vuelve a mirar cada enlace);
-//   · las **imágenes remotas no se cargan** hasta que se pulse «mostrar imágenes»: se les quita el `src` y se deja su `alt`, así
-//     abrir un correo no avisa a nadie de que se ha abierto (ni la IP, ni la hora). Se cuentan para decirlo;
+//   · las **imágenes remotas no se cargan** hasta que se pulse «mostrar imágenes» **en ese correo**: se les quita el `src` y se
+//     deja su `alt`, así abrir un correo no avisa a nadie de que se ha abierto (ni la IP, ni la hora). Se cuentan para decirlo;
+//     solo las `https:` (una `http:` no se enseña nunca: la CSP no la deja) y las que vienen dentro del propio correo
+//     (`data:image/…`, que no piden nada a nadie) se pintan desde el principio;
 //   · los enlaces se quedan con `target="_blank"` y `rel="noopener noreferrer"`, y además se le pasan a la ventana para que se
 //     puedan abrir de verdad (dentro del `iframe` no hay permiso para abrir pestañas, a propósito).
 //
@@ -61,15 +63,24 @@ const escapar = (texto: string): string =>
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
 
-/** ¿Se puede pedir ese `src`/`href`? Solo `http`, `https` y `mailto` (contrato: nada de `javascript:` ni de `data:`). */
+/**
+ * ¿Se puede pedir ese `src`/`href`? Para un enlace, solo `http`, `https` y `mailto` (contrato: nada de `javascript:` ni de
+ * `data:`). Para una imagen (`imagenes: true`), solo `https:`: la CSP de la web no deja entrar ninguna imagen por `http:`.
+ */
 export function enlaceAdmitido(url: string, { imagenes = false }: { imagenes?: boolean } = {}): boolean {
     const limpia = String(url ?? "").trim();
     if (!limpia) return false;
     // Sin espacios ni caracteres de control por el medio (un `java\tscript:` no cuela).
     if (/[\u0000-\u001f\u007f]/.test(limpia)) return false;
-    if (imagenes) return /^https?:/i.test(limpia);
+    if (imagenes) return /^https:/i.test(limpia);
     return ESQUEMAS_DE_ENLACE.some((re) => re.test(limpia));
 }
+
+/**
+ * Una imagen que viene dentro del propio correo (`data:image/…`): no pide nada a nadie, así que se pinta siempre y no cuenta
+ * como oculta. Es lo que admite el `img-src` del `iframe` desde el principio.
+ */
+const esImagenDentro = (url: string): boolean => /^data:image\//i.test(String(url ?? "").trim());
 
 /**
  * Sanea el HTML de un correo. `imagenes: true` es cuando el dueño ha pulsado «mostrar imágenes»: entonces se les deja su `src`
@@ -99,12 +110,17 @@ export function sanearCorreo(crudo: string, { imagenes = false }: { imagenes?: b
     const vistos = new Set<string>();
 
     for (const img of Array.from(limpio.querySelectorAll("img"))) {
-        const src = img.getAttribute("src") ?? "";
-        const remota = enlaceAdmitido(src, { imagenes: true });
+        const src = (img.getAttribute("src") ?? "").trim();
         img.removeAttribute("srcset");
         img.removeAttribute("style");
+        // Lo que viene dentro del propio correo se pinta siempre (no avisa a nadie); lo remoto, solo si se ha pulsado el botón.
+        if (esImagenDentro(src)) {
+            img.setAttribute("src", src);
+            continue;
+        }
+        const remota = enlaceAdmitido(src, { imagenes: true });
         if (remota && imagenes) {
-            img.setAttribute("src", src.trim());
+            img.setAttribute("src", src);
             continue;
         }
         img.removeAttribute("src");
@@ -167,11 +183,16 @@ export function separarCita(texto: string): { principal: string; cita: string } 
     };
 }
 
-/** La CSP del documento del correo (se suma a la de la suite, que se hereda). */
+/**
+ * La CSP del documento del correo (se suma a la de la suite, que se hereda: la de las dos tiene que dejar pasar algo para que se
+ * cargue). Es la segunda valla de «mostrar imágenes»: mientras no se pulse, `img-src data:` no deja entrar **ninguna** imagen
+ * remota; al pulsar, se vuelve a pintar el documento con `img-src data: https:`, que solo añade `https:`. Nunca `http:`, y nunca
+ * nada que no sean imágenes.
+ */
 export function cspDelCorreo({ imagenes = false }: { imagenes?: boolean } = {}): string {
     return [
         "default-src 'none'",
-        `img-src ${imagenes ? "https: data:" : "data:"}`,
+        `img-src ${imagenes ? "data: https:" : "data:"}`,
         "style-src 'self'",
         "font-src 'none'",
         "media-src 'none'",

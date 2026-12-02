@@ -19,6 +19,8 @@ const MALICIOSO = `
   <style>body { background: url("https://avisar.example/x") }</style>
   <iframe src="https://avisar.example/marco"></iframe>
   <img src="https://avisar.example/pixel.gif" alt="logotipo">
+  <img src="http://avisar.example/sin-cifrar.gif" alt="sin cifrar">
+  <img src="data:image/png;base64,iVBORw0KGgo=" alt="dentro">
   <img src="x" onerror="window.__ataca = true">
   <a href="javascript:window.__ataca=true">pulsa</a>
   <a href="HTTPS://ejemplo.com/pagina" target="_top">una página</a>
@@ -49,16 +51,27 @@ describe("el HTML de un correo", () => {
 
     it("sin «mostrar imágenes», ninguna imagen remota tiene `src` (no se avisa a nadie al abrirlo)", () => {
         const saneado = sanearCorreo(MALICIOSO);
+        // La que se puede enseñar al pulsar es la `https:`. La `http:` no se enseña nunca (la CSP no la deja), así que no se
+        // cuenta como «oculta»; se descarta y se ve el hueco.
         expect(saneado.imagenesOcultas).toBe(1);
         expect(saneado.html).not.toMatch(/avisar\.example/);
         expect(saneado.html).toMatch(/data-imagen="oculta"/);
+        expect(saneado.html).toMatch(/data-imagen="descartada"/);
         // El texto alternativo no se pierde: se ve que ahí había algo.
         expect(saneado.html).toMatch(/logotipo/);
     });
 
-    it("con «mostrar imágenes», solo se dejan las `http(s)`", () => {
+    it("una imagen que viene dentro del correo (`data:image/…`) se pinta siempre: no pide nada a nadie", () => {
+        const saneado = sanearCorreo(MALICIOSO);
+        expect(saneado.html).toMatch(/src="data:image\/png;base64,iVBORw0KGgo="/);
+        // Y no engorda la cuenta del botón: el botón cuenta lo que va a pedir fuera.
+        expect(saneado.imagenesOcultas).toBe(1);
+    });
+
+    it("con «mostrar imágenes», solo se dejan las `https:` (ni una `http:`, ni basura)", () => {
         const saneado = sanearCorreo(MALICIOSO, { imagenes: true });
         expect(saneado.html).toMatch(/src="https:\/\/avisar\.example\/pixel\.gif"/);
+        expect(saneado.html).not.toMatch(/http:\/\/avisar\.example/);
         // Una imagen con basura de `src` no se carga ni pidiéndolo.
         expect(saneado.html).not.toMatch(/src="x"/);
     });
@@ -87,8 +100,10 @@ describe("el HTML de un correo", () => {
         expect(enlaceAdmitido("  java\tscript:alert(1)")).toBe(false);
         expect(enlaceAdmitido("file:///etc/passwd")).toBe(false);
         expect(enlaceAdmitido("")).toBe(false);
-        // Una imagen solo `http(s)`.
+        // Una imagen, solo `https:`: ni `http:` ni ninguna otra cosa.
         expect(enlaceAdmitido("mailto:ana@ejemplo.com", { imagenes: true })).toBe(false);
+        expect(enlaceAdmitido("http://ejemplo.com/a.gif", { imagenes: true })).toBe(false);
+        expect(enlaceAdmitido("https://ejemplo.com/a.gif", { imagenes: true })).toBe(true);
     });
 
     it("un correo vacío no rompe nada", () => {
@@ -103,17 +118,25 @@ describe("el HTML de un correo", () => {
         expect(documento).toMatch(/default-src 'none'/);
         expect(documento).toMatch(/img-src data:/);
         expect(documento).toMatch(/style-src 'self'/);
+        // Con «mostrar imágenes», el documento nuevo lleva la CSP que las deja (la de la suite las admite).
+        expect(documentoCorreo({ cuerpo: "<p>Hola</p>", imagenes: true, prefijo: "/correo" })).toMatch(/img-src data: https:/);
         expect(documento).toMatch(/<link rel="stylesheet" href="\/correo\/correo-email.css">/);
         // Ni un `<style>` propio: la CSP de la suite no lo dejaría.
         expect(documento).not.toMatch(/<style/i);
         expect(documento).not.toMatch(/style="/i);
     });
 
-    it("la CSP del correo pide las imágenes cuando se piden, y nunca scripts", () => {
-        expect(cspDelCorreo()).not.toMatch(/img-src https:/);
-        expect(cspDelCorreo({ imagenes: true })).toMatch(/img-src https: data:/);
+    it("la CSP del correo bloquea las imágenes remotas hasta que se piden, y al pedirlas solo añade `https:`", () => {
+        const sinPedir = cspDelCorreo();
+        const pedidas = cspDelCorreo({ imagenes: true });
+        expect(sinPedir).toMatch(/img-src data:/);
+        expect(sinPedir).not.toMatch(/https:/);
+        // Lo único que cambia al pulsar «mostrar imágenes» es el `img-src`, y lo único que añade es `https:`.
+        expect(pedidas).toMatch(/img-src data: https:/);
+        expect(pedidas.replace("data: https:", "data:")).toBe(sinPedir);
+        // Ni `http:`, ni nada que no sean imágenes, ni scripts.
         for (const imagenes of [false, true]) {
-            expect(cspDelCorreo({ imagenes })).not.toMatch(/script-src|unsafe/);
+            expect(cspDelCorreo({ imagenes })).not.toMatch(/http:|script-src|unsafe/);
         }
     });
 

@@ -51,6 +51,13 @@ npm run pruebas:e2e                   # de punta a punta (Playwright, contra el 
 Los juguetes (Gmail, IMAP, SMTP y la puerta) están en `servidor/prueba/` y `web/pruebas/e2e/juguete/`. No se habla con ningún
 proveedor de verdad, ni en desarrollo ni en las pruebas (contrato §11).
 
+Si el sistema no tiene las bibliotecas que pide el Chromium de Playwright en la ruta de siempre (en NixOS pasa), se le pasan solo a
+él:
+
+```sh
+ATENEA_PRUEBAS_LD_LIBRARY_PATH=/nix/store/…-glib-2.88.3/lib:/nix/store/… npm run pruebas:e2e
+```
+
 Las capturas del PR se rehacen con `npm run capturas` (escritorio y móvil, claro y oscuro) y quedan en `web/capturas/`.
 
 ## Arrancarlo

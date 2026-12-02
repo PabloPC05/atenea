@@ -3,8 +3,10 @@
 // Por qué así (es lo más peligroso de la web):
 //   · `sandbox` **vacío**: sin `allow-scripts` (no ejecuta javascript ni un `onerror`), sin `allow-same-origin` (no puede tocar la
 //     ventana, ni las cookies, ni el `localStorage`), sin `allow-forms`, sin `allow-top-navigation` y sin `allow-popups`;
-//   · el HTML llega saneado (`modelo/correo-html.ts`, DOMPurify) y las imágenes remotas sin `src` hasta que se pida;
-//   · el documento lleva su propia CSP, además de la de la suite, que se hereda;
+//   · el HTML llega saneado (`modelo/correo-html.ts`, DOMPurify) y las imágenes remotas sin `src` hasta que se pida **en este
+//     correo**: el botón es de aquí, así que cada mensaje tiene el suyo y lo que se enseña en uno no se carga en el otro;
+//   · el documento lleva su propia CSP, además de la de la suite, que se hereda: la de aquí no deja ninguna imagen remota hasta
+//     que se pulsa (y entonces solo `https:`), así que hace falta pulsar y que la de la suite también las admita;
 //   · fuera del `iframe` se enseñan los enlaces del correo, que sí se pueden abrir (dentro no hay permiso a propósito).
 //
 // Ni un `style="…"` en el marcado: la CSP de la suite es `style-src 'self'`.

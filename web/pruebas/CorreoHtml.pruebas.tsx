@@ -55,6 +55,30 @@ describe("el cuerpo de un correo", () => {
         expect(screen.queryByRole("button", { name: /Mostrar imágenes/ })).toBeNull();
     });
 
+    it("la CSP del iframe es la segunda valla: sin pulsar no deja ninguna imagen remota, y al pulsar solo añade `https:`", () => {
+        render(<CorreoHtml texto="hola" html={CON_IMAGEN} />);
+        // Sin pulsar: `img-src data:` y nada de `https:` (la de la suite deja `https:`, pero esta no).
+        expect(elDocumento()).toMatch(/img-src data:;/);
+        expect(elDocumento()).not.toMatch(/https:/);
+        fireEvent.click(screen.getByRole("button", { name: /Mostrar imágenes/ }));
+        expect(elDocumento()).toMatch(/img-src data: https:;/);
+        expect(elDocumento()).toMatch(/default-src 'none'/);
+        expect(elDocumento()).not.toMatch(/http:/);
+    });
+
+    it("una imagen por `http:` no se pinta ni se ofrece: la CSP no la deja, y el botón no promete lo que no puede", () => {
+        render(<CorreoHtml texto="hola" html={'<p>Hola</p><img src="http://avisar.example/sin-cifrar.gif" alt="sin cifrar">'} />);
+        expect(screen.queryByRole("button", { name: /Mostrar imágenes/ })).toBeNull();
+        expect(elDocumento()).not.toContain("sin-cifrar.gif");
+        expect(elDocumento()).toMatch(/data-imagen="descartada"/);
+    });
+
+    it("una imagen incrustada por el correo (`data:image/…`) se pinta desde el principio", () => {
+        render(<CorreoHtml texto="hola" html={'<p>Hola</p><img src="data:image/png;base64,iVBORw0KGgo=" alt="dentro">'} />);
+        expect(elDocumento()).toContain("data:image/png;base64,iVBORw0KGgo=");
+        expect(screen.queryByRole("button", { name: /Mostrar imágenes/ })).toBeNull();
+    });
+
     it("los enlaces del correo se abren desde la ventana, con `noopener noreferrer`", () => {
         render(<CorreoHtml texto="hola" html={'<p>Mira <a href="https://ejemplo.com/pagina">esto</a></p>'} />);
         const enlace = screen.getByRole("link", { name: "esto" });
