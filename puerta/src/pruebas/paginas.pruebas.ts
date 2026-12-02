@@ -487,3 +487,123 @@ test('la hoja de estilo pasa el contraste AA (4,5:1) en claro y en oscuro, tambi
   // Y ningún botón vuelve al blanco fijo sobre el verde que en oscuro es claro.
   assert.doesNotMatch(CSS_APP, /background: var\(--acento\);\s*color: #fff/);
 });
+
+/** Un trozo de página de mentira: lo justo para correr el JavaScript de la web sin navegador. */
+class Elemento {
+  hidden = false;
+  textContent = '';
+  className = '';
+  value = '';
+  disabled = false;
+  open = false;
+  href = '';
+  children: Elemento[] = [];
+  manejadores: Record<string, (evento?: unknown) => unknown> = {};
+  addEventListener(tipo: string, manejador: (evento?: unknown) => unknown): void {
+    this.manejadores[tipo] = manejador;
+  }
+  appendChild(hijo: Elemento): Elemento {
+    this.children.push(hijo);
+    return hijo;
+  }
+  setAttribute(): void {}
+  removeAttribute(): void {}
+}
+
+async function reposo(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await new Promise((listo) => setTimeout(listo, 10));
+}
+
+test('el testigo de recuperación sale de la dirección en cuanto se usa, y al salir se ve «Entrar», no «Recuperación»', async () => {
+  const elementos = new Map<string, Elemento>();
+  const el = (id: string): Elemento => {
+    let e = elementos.get(id);
+    if (!e) {
+      e = new Elemento();
+      elementos.set(id, e);
+    }
+    return e;
+  };
+  const direcciones: string[] = [];
+  const llamadas: string[] = [];
+  let dentro = false;
+  const respuesta = (estado: number, cuerpo: unknown) => ({
+    ok: estado < 400,
+    status: estado,
+    text: async () => (cuerpo === undefined ? '' : JSON.stringify(cuerpo)),
+  });
+  const peticion = async (ruta: string): Promise<ReturnType<typeof respuesta>> => {
+    llamadas.push(ruta);
+    if (ruta.startsWith('auth/sesion?') || ruta === 'auth/sesion') {
+      return respuesta(200, {
+        necesitaConfigurar: false,
+        sesion: dentro ? { id: 's' } : null,
+        passkeys: 1,
+        ...(dentro ? { apps: [], servidor: 'https://atenea.ejemplo.com' } : {}),
+      });
+    }
+    if (ruta === 'auth/registro/opciones') {
+      return respuesta(200, {
+        desafio: 'd',
+        opciones: { challenge: 'AAAA', rp: { id: 'atenea.ejemplo.com', name: 'Atenea' }, user: { id: 'AAAA', name: 'a', displayName: 'a' }, pubKeyCredParams: [] },
+      });
+    }
+    if (ruta === 'auth/registro/verificar') {
+      dentro = true;
+      return respuesta(200, { passkey: 'p', sesion: { id: 's' } });
+    }
+    if (ruta === 'auth/salir') {
+      dentro = false;
+      return respuesta(204, undefined);
+    }
+    if (ruta === '/api/v1/dispositivos') return respuesta(200, { total: 0, dispositivos: [] });
+    if (ruta === '/api/v1/passkeys') return respuesta(200, { passkeys: [] });
+    return respuesta(404, { error: { mensaje: `sin ruta ${ruta}` } });
+  };
+  const credencial = {
+    id: 'i',
+    rawId: new ArrayBuffer(4),
+    type: 'public-key',
+    response: { clientDataJSON: new ArrayBuffer(2), attestationObject: new ArrayBuffer(2), getTransports: () => [] },
+    getClientExtensionResults: () => ({}),
+  };
+  const ubicacion = { search: '?recuperacion=TESTIGO-SECRETO', pathname: '/atenea/', hash: '', origin: 'https://atenea.ejemplo.com', href: 'https://atenea.ejemplo.com/atenea/?recuperacion=TESTIGO-SECRETO', replace: () => {} };
+  const historial = {
+    replaceState: (_estado: unknown, _titulo: string, direccion: string): void => {
+      direcciones.push(direccion);
+      ubicacion.search = '';
+      ubicacion.href = `https://atenea.ejemplo.com${direccion}`;
+    },
+  };
+  const documento = {
+    getElementById: el,
+    createElement: () => new Elemento(),
+    querySelectorAll: () => [],
+  };
+
+  new Function('document', 'location', 'history', 'fetch', 'navigator', 'window', JS_APP)(
+    documento,
+    ubicacion,
+    historial,
+    peticion,
+    { credentials: { create: async () => credencial } },
+    { PublicKeyCredential: class {} },
+  );
+  await reposo();
+  // Con el enlace en la dirección, se ofrece recuperar.
+  assert.equal(el('recuperacion').hidden, false);
+  assert.equal(el('entrar').hidden, true);
+
+  await el('boton-recuperar').manejadores['click']?.();
+  await reposo();
+  assert.equal(el('dentro').hidden, false, 'tras recuperar se está dentro');
+  // El testigo ya no está en la dirección (ni en el historial: se sustituye la entrada, no se añade otra).
+  assert.deepEqual(direcciones, ['/atenea/']);
+  assert.ok(!ubicacion.href.includes('TESTIGO'), ubicacion.href);
+
+  await el('boton-salir').manejadores['click']?.();
+  await reposo();
+  assert.equal(el('entrar').hidden, false, 'al salir se ofrece entrar');
+  assert.equal(el('recuperacion').hidden, true, 'y no se vuelve a ofrecer un enlace gastado');
+  assert.equal(el('dentro').hidden, true);
+});

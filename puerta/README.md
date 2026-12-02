@@ -255,7 +255,7 @@ nix build .#puerta              # el paquete, con su LICENSE dentro
 ## Pruebas
 
 ```sh
-npm test          # desde la raíz del repo: compila y pasa todo (187 pruebas, con las del contrato)
+npm test          # desde la raíz del repo: compila y pasa todo (188 pruebas, con las del contrato)
 ```
 
 Lo que se prueba: el reparto y el prefijo que se quita, la firma (buena, mala, caducada y con el cuerpo
