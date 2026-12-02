@@ -35,11 +35,12 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
   reanudables**: si se corta la red, sigue donde lo dejó.
 - **Organizar**: crear carpeta, renombrar, mover, copiar, a la papelera y recuperar, con selección múltiple y atajos.
 - **Ver** una vista previa de PDF, imágenes y texto; descargar; y **detalles** de cada archivo con su ID, su ruta, su
-  tamaño, sus fechas, su cita `[doc: f_… · ruta]` (con botón de copiar) y sus usos.
+  tamaño, sus fechas, su cita `[doc: f_… · ruta]` (con botón de copiar) y sus usos, que se le piden a la memoria
+  (`GET /api/v1/memoria/usos/<id>`, contrato §6) y, si no está, se dice.
 - **Compartir**: crear un enlace con caducidad y, si se quiere, de un solo uso, copiarlo, ver los del archivo y revocarlos.
 - **En vivo**: la carpeta abierta se pone al día sola con los eventos del servidor, y también en claro y en oscuro.
-- La página del enlace (la que abre quien lo recibe, sin sesión) y la vista previa las sirve el servidor con una página
-  sencilla y la misma hoja de estilo.
+- La página del enlace (la que abre quien lo recibe, sin sesión y por un enlace firmado como lo anónimo) y la vista
+  previa las sirve el servidor con una página sencilla y la misma hoja de estilo.
 
 Cómo se construye y se prueba, en [`web/README.md`](web/README.md). Todo lo del servidor está contado en
 [`docs/API.md`](docs/API.md).
@@ -55,7 +56,7 @@ npm run pruebas
 ```
 
 Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro: el servidor no tiene dependencias de
-npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 130 pruebas (una se salta sola si no hay `pdftotext`,
+npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 146 pruebas (una se salta sola si no hay `pdftotext`,
 y lo dice).
 
 La web:
@@ -95,9 +96,11 @@ Con NixOS:
 
 O a mano (`npm start`), con las variables de [`docs/API.md`](docs/API.md#2-configuración).
 
-El servidor escucha en `127.0.0.1:8792` y **solo atiende peticiones firmadas por la puerta**: delante va la puerta del
-repo `atenea`, que es lo único expuesto. La web va servida por el mismo proceso: la puerta le pasa las peticiones de
-`/archivos/…` con la cabecera `X-Atenea-Ruta-Original`, y el servidor contesta con la web o con la API según la ruta.
+El servidor escucha en `127.0.0.1:8792` y **solo atiende peticiones firmadas por la puerta** (lo único exento es
+`/salud`): delante va la puerta del repo `atenea`, que es lo único expuesto. La web va servida por el mismo proceso: la
+puerta le pasa las peticiones de `/archivos/…` **firmadas** y con la cabecera `X-Atenea-Ruta-Original`, y el servidor
+contesta con la web o con la API según la ruta. Lo público (un enlace para compartir) llega firmado con sujeto `anonimo`
+y sin permisos, como manda el §3.
 
 ## Para pasar el índice del sistema anterior
 
@@ -116,8 +119,8 @@ Sin `--simular`, lo adopta de verdad: los IDs no cambian, las citas no se pierde
 - `servidor/src/api.mjs` — las rutas.
 - `servidor/src/puerta.mjs` — la firma y los permisos.
 - `servidor/src/enlaces.mjs`, `operaciones.mjs`, `texto.mjs` — compartir, lo que se hace con los archivos y leerlos.
-- `servidor/src/web.mjs` — la web y las páginas públicas: los estáticos, el `<base>` de la web, la vista previa (`/ver/…`)
-  y la página de un enlace para compartir.
+- `servidor/src/web.mjs` — la web y las páginas públicas: los estáticos, el `<base>` y el `<meta>` de la ruta en la web,
+  la vista previa (`/ver/…`) y la página de un enlace para compartir.
 - `servidor/pruebas/` — las pruebas, y `pruebas/conformidad.mjs` para pasar la batería de la puerta cuando exista.
 - `web/` — la web (Preact y Vite): las vistas, el cliente de la API, las subidas por trozos y la hoja de estilos. Su
   [`README`](web/README.md) cuenta cómo se construye y cómo se prueba, y `web/capturas/` enseña cómo se ve.

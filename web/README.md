@@ -10,10 +10,16 @@ no sabe su dominio: todo va en rutas relativas y el servidor le pone un `<base h
 directo a una carpeta o a un archivo (`/archivos/Universidad/tasa.pdf`) se puede recargar y abrir.
 
 La puerta sigue delante: quita el prefijo de la app, firma la petición y le deja al servidor la cabecera
-`X-Atenea-Ruta-Original`. Por esa cabecera el servidor sabe que la petición viene por la web (y no por la API). La sesión
-es la de la puerta: si la API contesta 401, la web manda al navegador a `/`, que es donde se entra. La **vista previa**
-(`/ver/<id>`, la del `<iframe>` del PDF y el `<img>` de una imagen) va firmada como el resto de la API y pide el permiso
-`leer`; los estáticos y el `index.html` no, que esos los pide el navegador para pintar.
+`X-Atenea-Ruta-Original`. Por esa cabecera el servidor sabe que la petición viene por la web (y no por la API). **Todo va
+firmado** (contrato §3), también la web y la página de un enlace: la puerta firma las rutas públicas con sujeto `anonimo`
+y sin permisos, y solo `/salud` se mira sin firma. La sesión es la de la puerta: si la API contesta 401, la web manda al
+navegador a `/`, que es donde se entra. La **vista previa** (`/ver/<id>`, la del `<iframe>` del PDF y el `<img>` de una
+imagen) va firmada como el resto de la API y pide el permiso `leer`.
+
+El servidor pone en el `index.html` lo que ya sabe de la ruta (`<meta name="atenea-que-es">`: `carpeta`, `archivo` o
+`nada`), porque una dirección no distingue una carpeta de un archivo: así recargar una carpeta no pregunta por lo que ya
+está escrito. Y los **usos** de un documento —qué notas lo citan— se le piden a la memoria (`GET
+/api/v1/memoria/usos/<id>`, contrato §6), no a Archivos: si no está instalada o no contesta, la web lo dice.
 
 La página de un enlace para compartir la sirve el servidor en `/compartido/<token>` —la misma dirección que da la API al
 crear el enlace—, y se ve sin sesión: el token es la credencial.
@@ -35,9 +41,9 @@ Para el servidor: `ATENEA_ARCHIVOS_WEB` dice dónde está `web/dist` (por defect
 
 ```bash
 cd web
-npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (70)
+npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (75)
 npm run tipos     # TypeScript, sin emitir nada
-npm run e2e       # de punta a punta, con Playwright (15 de escritorio y 3 de móvil: 18 en total)
+npm run e2e       # de punta a punta, con Playwright (18 de escritorio y 3 de móvil: 21 en total)
 ```
 
 Las de punta a punta levantan un servidor de verdad y una **puerta de juguete** (`e2e/puerta-juguete.mjs`, la firma del

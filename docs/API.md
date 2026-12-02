@@ -133,6 +133,9 @@ X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
   las dos salen de la misma petición.
 - **Los permisos** los decide la puerta y aquí solo se comprueban: `gestionar` incluye `enviar` y `leer`, y `enviar`
   incluye `leer`. Un permiso que no existe no da nada. Si falta el que hace falta: **403** `sin_permiso`.
+- **`anonimo` es un sujeto del contrato** (§3): es el de una ruta pública, va sin permisos y no lee nada. Una cabecera
+  `X-Atenea-Permisos` **vacía** no es una cabecera que falte (es la de lo anónimo); un `anonimo` **con** permisos se
+  rechaza con 401, porque la puerta no le da ninguno.
 
 ### Qué permiso pide cada acción
 
@@ -144,14 +147,21 @@ X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
 
 ### Lo que está exento de firma
 
-- `GET /salud`: para el sistema que vigila el servicio. No dice nada de nadie (ni una ruta, ni un nombre).
-- `/compartido/<token>` (y `/publico/<token>`, que se mantiene como alias): los enlaces para compartir. **El token es la
-  credencial.** El contrato (§3, v0.3) dice que la puerta pasa las rutas públicas con `X-Atenea-Sujeto: anonimo` y sin
-  permisos; aquí se atienden antes de mirar la firma, así que valen las dos formas (firmadas como `anonimo` o sin firmar
-  si la puerta las deja pasar).
-- Los **estáticos de la web**, el `index.html` de cualquier ruta de `/<app>/` y la hoja de la página pública: son lo que
-  el navegador pide para pintar la app, y no los pide nadie con una firma; la puerta es la que decide quién entra por la
-  web (tiene la sesión). La **vista previa** (`/ver/<id>`) no está en esta lista: va firmada como el resto de la API (§6).
+**Solo `GET /salud`**: para el sistema que vigila el servicio. No dice nada de nadie (ni una ruta, ni un nombre, ni
+cuántos archivos hay) y contesta `{ "estado", "app", "version" }` y nada más. El índice, su papelera y el último escaneo
+se miran firmados y con el permiso `leer`, por `GET /`.
+
+Lo demás **va firmado, también la web y lo público** (§3: los servidores de las apps solo aceptan peticiones firmadas por
+la puerta).
+
+- **La web** —los estáticos, el `index.html` de cualquier ruta de `/<app>/` y la hoja de la página pública— llega con la
+  firma del dueño: la puerta tiene su sesión y firma por ella. Sin firma no se sirve nada de la web (401 `sin_firma`), ni
+  el `index.html`.
+- **Los enlaces para compartir** (`/compartido/<token>`, y `/publico/<token>` como alias) llegan con la firma de lo
+  anónimo: `X-Atenea-Sujeto: anonimo` y `X-Atenea-Permisos` **vacía**. Se aceptan como cualquier otra firma; **el token
+  sigue siendo la credencial**, y como lo anónimo no tiene permisos, la API y la vista previa le contestan 403.
+- La **vista previa** (`/ver/<id>`) va firmada y pide el permiso `leer`, como el resto de la API (§6). Se mira con `GET`
+  o `HEAD`; con otro método, 405.
 
 ---
 
@@ -196,11 +206,11 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 | `GET` | `/id?ruta=…` | El ID de una ruta (lo registra si no estaba). |
 | `GET` | `/ruta?id=…` | Dónde está ahora un documento y sus datos. |
 | `GET` | `/resolver/<id>` | De un ID a su documento, con la cita de la memoria (§6). |
-| `GET` | `/usos/<id>` | Qué notas lo citan (§6). **De momento vacío**: lo dará la memoria. |
+| `GET` | `/usos/<id>` | Qué notas lo citan (§6). **Vacío**: los usos los da la memoria, y la web se los pide a ella (`GET /api/v1/memoria/usos/<id>`). Se mantiene para no romper a quien ya lo llamara. |
 | `GET` | `/papelera?limite=&despues=` | Lo que hay en la papelera y cuándo se purga. |
 | `GET` | `/compartir?limite=&despues=&todos=1` | Los enlaces creados (sin el token). |
 | `GET` | `/eventos` | Los eventos en flujo (SSE, §8). |
-| `GET` | `/salud` | Si está vivo. Sin firma. |
+| `GET` | `/salud` | Si está vivo: `{ estado, app, version }`. Sin firma, y sin decir nada más (ni el índice, ni la papelera). |
 
 **`/archivos`** devuelve:
 
@@ -356,14 +366,15 @@ de valer.
 
 ### La página del enlace, la vista previa y la web
 
-Lo que se ve en el navegador lo sirve este mismo proceso, en el mismo puerto. Lo que es de la **web** —los estáticos, el
-`index.html` de cualquier ruta y la página de un enlace público— **no lleva la firma del §4.4**: quien entra por la web es
-el dueño con su sesión, y la puerta es la que decide si pasa. La **vista previa** es la excepción: va firmada como el
-resto de la API y pide el permiso `leer`, porque un documento no se enseña por su ID porque lo diga una cabecera que la
-puerta no firma. Por eso lo primero que se mira en una petición es de quién es:
+Lo que se ve en el navegador lo sirve este mismo proceso, en el mismo puerto. **Todo va firmado** (§3): la web y la
+página de un enlace llegan con la firma de la puerta —la del dueño con su sesión o, en una ruta pública, la de lo
+anónimo—, y la vista previa con la del dueño y el permiso `leer`, porque un documento no se enseña por su ID porque lo
+diga una cabecera que la puerta no firma. Lo primero que se mira en una petición es de quién es:
 
 - `GET /compartido/<token>` con `Accept: text/html` y **sin** `?descargar=1` → una página HTML con el nombre, el tamaño y
-  el botón de descargar, con la hoja común (`GET /compartido/compartido.css`). Los bytes siguen yendo por el mismo
+  el botón de descargar, con la hoja común (`GET /compartido/compartido.css`). El nombre y el tamaño son los del
+  **documento del enlace, por su ID** (§6): si se renombra, la página sigue enseñando el suyo, y si otro archivo ocupa la
+  ruta que se guardó al crear el enlace, no enseña el del otro. Los bytes siguen yendo por el mismo
   `/compartido/<token>` de siempre: `?descargar=1` (o un cliente que no pide HTML) recibe el archivo, no la página. La
   web no contesta estas rutas cuando no son la página: se aparta y las sirve el §6, para que un `index.html` no se las
   coma. `/publico/<token>` y `/publico/compartido.css` hacen lo mismo: son el nombre de la primera versión del servidor.
@@ -374,7 +385,15 @@ puerta no firma. Por eso lo primero que se mira en una petición es de quién es
 - La **web** (`/archivos/…`): la puerta quita el prefijo y deja `X-Atenea-Ruta-Original: /archivos/…`. Por esa cabecera el
   servidor sabe que la petición es de la web y contesta los estáticos (con su tipo y su caché), el `index.html` para
   cualquier otra ruta —así un enlace directo a una carpeta o a un archivo se puede recargar y la web decide qué enseñar— o
-  la vista previa. Sin esa cabecera, la petición es de la API y se firma como siempre.
+  la vista previa. Sin esa cabecera, la petición es de la API. La cabecera no va firmada, así que solo elige entre dos
+  formas de la **misma** petición firmada; lo que se sirve lo decide la ruta que se firmó.
+- Un estático de `/estaticos/` que no está es un **404**, no el `index.html`: si falta un trozo del paquete (una caché
+  rancia, un despliegue a medias), el navegador tiene que ver que falta y no recibir HTML donde espera un módulo. Las
+  demás rutas sí vuelven a la web. Los nombres se buscan decodificados (`/con%20espacio.js` es `con espacio.js`).
+- El `index.html` lleva lo que el servidor **ya sabe de la ruta**, en un `<meta name="atenea-que-es" content="…">`:
+  `carpeta`, `archivo` o `nada`. Una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo, y la web lo
+  lee al arrancar: si es una carpeta, la lista sin preguntar por `/id?ruta=` (que contestaba 422), y si es un archivo, lo
+  abre. Los estáticos llevan su tipo y su caché; el `index.html`, `no-store`.
 - Todo lo que sirve la web lleva la **CSP** de `web-comun.md`: `default-src 'self'; script-src 'self'; style-src 'self';
   img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'`. Nada de fuera y nada en línea.
 
@@ -532,8 +551,8 @@ Y dice `nombresDelDisco`: las filas en las que el índice trae el nombre en una 
 siguiente no los reconoce y el ID se pierde— y salen en el informe con las dos formas, para poder mirarlos. Un nombre que
 no está en el disco en ninguna de las dos formas no entra aquí: se adopta tal cual viene.
 
-Las **citas** (`doc_refs`) se conservan en la tabla `citas` aunque `usos` todavía devuelva vacío: cuando la memoria
-llegue, no se habrá perdido nada.
+Las **citas** (`doc_refs`) se conservan en la tabla `citas` aunque `/usos` devuelva vacío: cuando la memoria llegue, no
+se habrá perdido nada, y quien quiera los usos de verdad se los pide a ella (§6, v0.6).
 
 ---
 
@@ -543,7 +562,8 @@ llegue, no se habrá perdido nada.
 
 - **Una firma vale una sola vez** (§4.4): las aceptadas se recuerdan la ventana (60 s) y repetirlas es un 401. Ver §3.
 - **Las rutas públicas** (§3) van con `X-Atenea-Sujeto: anonimo` y sin permisos, y es la app la que comprueba el token.
-  Aquí son `/compartido/<token>` y se atienden antes de mirar la firma: valen firmadas como `anonimo` o sin firmar.
+  Aquí son `/compartido/<token>` y llegan firmadas así: se acepta esa firma (la cabecera de permisos vacía) y el token es
+  la credencial. Sin firma no se atiende nada, ni lo público: solo `/salud`.
 - **El dominio es configuración, nunca código** (v0.3): aquí es `ATENEA_ARCHIVOS_URL_PUBLICA`, y no hay ningún dominio
   escrito en el código ni en las pruebas (solo `atenea.ejemplo.com` en los ejemplos).
 - **Rutas raras y cabeceras del cliente** (§3): las corta la puerta, no esta app; aquí no se acepta ninguna `X-Atenea-*`
@@ -561,8 +581,9 @@ llegue, no se habrá perdido nada.
 1. **La ruta que se firma** cuando la puerta quita el prefijo: no dice si se firma la de fuera o la de dentro. Se
    aceptan las dos.
 2. **Cómo se llama la cabecera del token de idempotencia**: se usa `Idempotency-Key`, que es lo que dice el contrato.
-3. **`usos`**: el contrato dice que lo da la memoria; aquí devuelve vacío con una nota, y las citas adoptadas quedan
-   guardadas esperándola.
+3. **`usos`**: el contrato dice que lo da la memoria, y la web se los pide ahí desde la v0.6 (§6). El `/usos` de Archivos
+   sigue devolviendo vacío con una nota (sobra cuando la memoria esté en todas las instalaciones); las citas adoptadas
+   quedan guardadas esperándola.
 4. **La batería de conformidad** de la puerta (`atenea/paquetes/contrato`) todavía no existe (en `atenea` solo están
    `docs/CONTRATO.md` y `docs/DOMINIO.md`). Mientras tanto:
    - `pruebas/contrato.test.mjs` comprueba el contrato por secciones (114 pruebas en total con las demás).
@@ -575,7 +596,7 @@ llegue, no se habrá perdido nada.
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (130 pruebas)
+npm run pruebas            # node --test (146 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -589,15 +610,15 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/adopcion.test.mjs` | Adoptar un índice de juguete con el esquema del anterior: ningún ID cambia, las citas llegan, el origen no se toca, los nombres en NFD se respetan, simular no escribe (ni crea el índice), un ID mal formado se rechaza y el informe cuenta lo que de verdad ha pasado. |
 | `pruebas/operaciones.test.mjs` | El grupo heredado (con un grupo de verdad distinto del del proceso), mover, copiar, no pisar, la papelera y la recuperación de archivos y carpetas. |
 | `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
-| `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle, el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
+| `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle (también la de lo anónimo, con los permisos vacíos), el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
 | `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
-| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID y una búsqueda que no para el servidor. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice, `/ver` solo con GET y HEAD, y una búsqueda que no para el servidor. |
 | `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
 | `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |
-| `pruebas/web.test.mjs` | La web: los estáticos, el `<base>`, la vista previa (y que SVG y HTML no se sirven en línea), la página del enlace en su ruta canónica, la CSP y lo que no es de la web. |
+| `pruebas/web.test.mjs` | La web: los estáticos (con su nombre codificado y sin enlaces simbólicos), el `<base>` y el `<meta>` de lo que se sabe de la ruta, la vista previa (y que SVG y HTML no se sirven en línea), la página del enlace en su ruta canónica y por el ID del documento, el 404 de un estático que falta, la CSP y lo que no es de la web. |
 
 ---
 
