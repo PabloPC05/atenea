@@ -218,15 +218,17 @@ for clave in correo archivos memoria; do
 done
 ```
 
-Sin esos archivos el módulo **no evalúa** (hay una aserción por cada app encendida): mejor que arrancar cuatro servicios en
-bucle.
+Que existan **no se comprueba al evaluar** (en una evaluación pura, la de `nixos-rebuild --flake`, Nix no ve nada fuera del
+almacén): si falta alguno, systemd se niega a arrancar esa pieza (`status=243/CREDENTIALS` en su registro) y las demás
+siguen. Créalos antes del `nixos-rebuild`.
 
 ### 2. El flake
 
 `ejemplo/flake.nix` es un flake completo para copiar (`ejemplo/configuracion.nix` es el `configuration.nix` de mentira que
 importa; se cambia entero por el de tu máquina): coge cada pieza de su repo como **entrada del flake** y le pasa su paquete
 al módulo. El módulo vive en `instalacion/`, así que su entrada lleva `?dir=instalacion`, y el paquete de la puerta entra
-por otra URL (la raíz del repo): una URL da una sola raíz.
+por otra URL (la raíz del repo): una URL da una sola raíz. Todas las entradas siguen al `nixpkgs` del flake (`follows`): así
+hay un solo Node y una sola versión de las bibliotecas, y no una por pieza.
 
 ```sh
 sudo nixos-rebuild switch --flake .#servidor
@@ -235,7 +237,7 @@ sudo nixos-rebuild switch --flake .#servidor
 Lo que hace falta entender:
 
 - `services.atenea.enable = true`, `dominio` (**no tiene valor por defecto: sin él, no evalúa**) y, por cada pieza, su
-  `paquete` (el `packages.<sistema>.default` de su flake) y su `puerto`. Los puertos por defecto son los del contrato:
+  `paquete` (el `packages.<sistema>.default` de su flake; el de la puerta es `packages.<sistema>.puerta`) y su `puerto`. Los puertos por defecto son los del contrato:
   8790, 8791, 8792 y 8781 (este último es la escucha de Atenea de la memoria; el del MCP, 8782, no se publica).
 - `escucha` (por defecto `127.0.0.1`): dónde escuchan las piezas. Es lo que pide el contrato §3, con el proxy en la misma
   máquina.
@@ -416,13 +418,16 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
   buscar, crear una carpeta, subir un archivo (también uno de 20 MiB, por trozos), bajarlo por su enlace con el mismo sha256 y
   crear una nota; `down` y `up` (y un `docker kill` de las cuatro) no pierden nada; solo la puerta publica puerto, y en
   `127.0.0.1`; ningún contenedor es root ni tiene capacidades; y las claves no salen en `docker inspect` ni en los registros.
-  **Con NixOS no**: el módulo se evalúa (`pruebas/nix-eval.sh`) pero no se ha levantado una máquina con él.
+  **Con NixOS**: el módulo evalúa el sistema entero (`pruebas/nix-eval.sh`) y se levantó en una máquina virtual con los paquetes
+  reales (`pruebas/nix-real.sh`); **con Docker, el compose** se levantó entero y la comprobación de `compose-config.sh` mira que
+  deja lo que cada servidor espera y que no es ciega (se le meten fallos a propósito y los tiene que ver).
 
 ## Las pruebas de esta carpeta
 
 ```sh
 ./pruebas/compose-config.sh    # el compose: es válido, deja lo que los servidores esperan y la comprobación no es ciega
 ./pruebas/nix-eval.sh          # el módulo: el sistema entero evalúa y cada servicio deja lo suyo
+./pruebas/nix-real.sh          # el módulo con los paquetes REALES: el ejemplo evalúa en modo puro, construyen y arrancan en una VM
 ```
 
 - **`compose-config.sh`** crea las tres claves con `generar-secretos.sh` en una carpeta temporal (sin tocar `secretos/`) y mira sus permisos (carpeta
@@ -448,11 +453,21 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
   genera (con las dos formas del enlace de archivos y, si hay `.p8`, el bloque `avisos`) y comprueba que cada servicio lleva lo
   suyo y no la `ATENEA_CLAVE_COMPARTIDA_ARCHIVO` genérica. Con `dominioApi` y `rutaPuerta`, que la puerta recibe los dos
   orígenes y su ruta, el correo el de la web y los archivos el de la API. Y comprueba que el módulo **rechaza** lo que tiene que rechazar: sin
-  dominio, sin alguna de las tres claves, con una `.p8` que no está, con la `.p8` pero sin `equipo`, `keyId` o `tema`, y sin
-  ninguna pieza.
+  dominio, con la `.p8` pero sin `equipo`, `keyId` o `tema`, y sin ninguna pieza (que falte el archivo de una clave no se rechaza
+  al evaluar, porque en una evaluación pura no se ve fuera del almacén: lo comprueba la máquina virtual de `nix-real.sh`).
 
-Ninguna necesita red (salvo nix la primera vez, para bajar nixpkgs), ninguna construye una imagen y ninguna toca servicios
-reales.
+- **`nix-real.sh`** es la de verdad, con los paquetes de cada repo (carpetas en `ATENEA_REAL_PUERTA`, `ATENEA_REAL_CORREO`,
+  `ATENEA_REAL_ARCHIVOS` y `ATENEA_REAL_MEMORIA`, o sus ramas de GitHub si no se dicen) y en tres fases (`ejemplo`, `paquetes`,
+  `vm`): (1) `ejemplo/flake.nix` evalúa **en modo puro** con los cuatro paquetes reales; (2) los cuatro construyen; y (3) una
+  máquina virtual de NixOS (`nixosTest`, con KVM; `pruebas/real/`) arranca la suite con el módulo y comprueba los usuarios y
+  los permisos de cada carpeta, que cada servicio corre con el suyo y sin capacidades, que solo escuchan en `127.0.0.1`, que
+  hay una clave por app (distintas) y entran por `LoadCredential` (ni en el entorno, ni en `systemctl show`, ni en el
+  registro), que cada app solo acepta la firma con **su** clave, que la puerta firma bien a las tres (`/api/v1/buscar` sin
+  `caidas`), las rutas públicas y lo que no lo es, y que **todo sigue ahí** tras reiniciar los servicios y tras reiniciar la
+  máquina. Otra máquina, sin claves, comprueba que systemd se niega a arrancar. Tarda unos minutos y construye dependencias de
+  npm (una cosa pesada cada vez); no toca la configuración de esta máquina.
+
+Las dos primeras no necesitan más red que la de nix la primera vez, no construyen nada pesado y no tocan servicios reales.
 
 ## Qué hay aquí
 
@@ -468,4 +483,4 @@ reales.
 | `Caddyfile.dos-dominios.ejemplo` + `nginx-dos-dominios.conf.ejemplo` | El proxy con la web dentro de otra web y la API en otro dominio (contrato v0.7): qué rutas van a la puerta y cuáles no. |
 | `flake.nix` + `nix/modulo.nix` | El módulo de NixOS que enciende las cuatro piezas juntas, con la configuración real de cada una. |
 | `ejemplo/flake.nix` + `ejemplo/configuracion.nix` | Un flake completo de ejemplo: cada pieza como entrada, sus paquetes al módulo, y un `configuration.nix` de mentira para que evalúe tal cual. |
-| `pruebas/` | Las dos comprobaciones de arriba, con lo que usan (`sistema.nix`, `comprobar-compose.mjs`, `mutaciones-compose.mjs`, `comprobar-nix.mjs`). |
+| `pruebas/` | Las comprobaciones de arriba, con lo que usan (`sistema.nix`, `comprobar-compose.mjs`, `mutaciones-compose.mjs`, `comprobar-nix.mjs` y `real/` con la máquina virtual). |

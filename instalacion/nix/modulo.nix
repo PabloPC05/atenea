@@ -185,6 +185,8 @@ let
         Group = usuarioDe pieza;
         StateDirectory = estadoDe pieza;
         StateDirectoryMode = "0700";
+        # Lo que cree la pieza (la base de datos, sus archivos de WAL…) es solo suyo, aunque la carpeta ya lo proteja.
+        UMask = "0077";
         WorkingDirectory = datosDe pieza;
         Restart = "on-failure";
         RestartSec = 5;
@@ -208,13 +210,6 @@ let
         CapabilityBoundingSet = "";
       };
     };
-
-  /** Las claves que tienen que existir: las de las apps encendidas (y la de cada app que la puerta firma). */
-  clavesNecesarias = lib.unique (
-    lib.optional cfg.correo.enable cfg.claveCorreoArchivo
-    ++ lib.optional cfg.archivos.enable cfg.claveArchivosArchivo
-    ++ lib.optional cfg.memoria.enable cfg.claveMemoriaArchivo
-  );
 in
 {
   options.services.atenea = {
@@ -447,24 +442,17 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    # Que existan los archivos de las claves **no** se comprueba aquí: `builtins.pathExists` sobre una ruta de fuera del
+    # almacén da siempre `false` en una evaluación pura (la de `nixos-rebuild --flake`, la de una construcción remota o
+    # la de un `nixosTest`), así que la aserción rechazaba también las claves que sí estaban. Si falta alguna, systemd
+    # no arranca esa pieza y lo dice en su registro («Failed to set up credentials», `status=243/CREDENTIALS`; no dice cuál falta: es la de `LoadCredential` de esa pieza): `LoadCredential` es la
+    # comprobación, y ocurre donde están las claves, que es la máquina del servicio.
     assertions = [
       {
         assertion = cfg.puerta.enable || cfg.correo.enable || cfg.archivos.enable || cfg.memoria.enable;
         message = "services.atenea.enable está encendido pero no hay ninguna pieza encendida.";
       }
     ]
-    ++ map (archivo: {
-      assertion = builtins.pathExists archivo;
-      message = ''
-        services.atenea: no existe la clave compartida «${archivo}». Créala antes de arrancar
-        (`openssl rand -hex 32 > ${archivo}` y `chmod 0400 ${archivo}`): sin ella la puerta y esa app no se creen
-        (contrato §4.4). Cada app tiene la suya: `claveCorreoArchivo`, `claveArchivosArchivo` y `claveMemoriaArchivo`.
-      '';
-    }) clavesNecesarias
-    ++ lib.optional (cfg.apns.claveArchivo != null) {
-      assertion = builtins.pathExists cfg.apns.claveArchivo;
-      message = "services.atenea.apns.claveArchivo («${cfg.apns.claveArchivo}») no existe: sin la `.p8` no hay avisos al iPhone (contrato §8).";
-    }
     ++ lib.optional (cfg.apns.claveArchivo != null) {
       assertion = cfg.apns.equipo != "" && cfg.apns.keyId != "" && cfg.apns.tema != "";
       message = ''
