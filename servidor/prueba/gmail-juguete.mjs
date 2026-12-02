@@ -153,7 +153,7 @@ export async function levantarGmailJuguete({ puerto = 0, cuentas = [], log = () 
             internalDate: String(m.fecha), sizeEstimate: m.fuente.length
         };
         if (formato === "metadata") {
-            const nombres = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References", "In-Reply-To", "Content-Type"];
+            const nombres = ["From", "To", "Cc", "Reply-To", "Subject", "Date", "Message-ID", "References", "In-Reply-To", "Content-Type"];
             return {
                 ...base,
                 payload: {

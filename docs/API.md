@@ -197,6 +197,14 @@ El `Reply-To` se guarda al sincronizar. Una copia de antes de guardarlo se lo pr
 
 **Adjuntos por referencia.** En `adjuntos`, además de `{ nombre, tipo, base64 }`, vale `{ de, indice }` (y `nombre` o `tipo` si se quieren cambiar): el adjunto `indice` del correo `de`, leído por el servidor. Es lo que usa la web para reenviar sin bajar los bytes y volver a subirlos; en `enviar` y en `guardar_borrador` (que guarda los bytes). Una referencia a algo que no hay (un correo que no está, un adjunto que no existe, un `indice` que falta) es un error 4xx con el motivo, **antes** de mandar nada.
 
+### Nombres y asuntos con acentos
+
+Todo lo que sale de la API (`buscar`, `correos`, `leer`, `hilo`, `preparar`, los avisos y los eventos) lleva el asunto, los nombres de `de`, `para`, `cc` y `responder_a` y los nombres de los adjuntos **en claro**: las palabras codificadas del correo (RFC 2047: `=?UTF-8?B?TWFtw6E=?=` → «Mamá») y los parámetros extendidos (RFC 2231: `filename*=UTF-8''Informe%20a%C3%B1o.pdf`) se decodifican **al guardar la ficha**, antes de bajar el cuerpo, por IMAP (también el de Microsoft 365) y por Gmail. Aguanta B y Q, cualquier juego de caracteres, palabras partidas (también en mitad de un carácter), mezcladas con texto, mal formadas y UTF-8 sin codificar; una cabecera que no se entiende se queda como vino y nunca rompe la sincronización. La búsqueda encuentra «Mamá» escribiendo «Mamá» o «mama».
+
+Lo decodificado sale **limpio**: sin saltos de línea ni controles (cada uno es un espacio), sin los caracteres invisibles o de dirección de escritura (`U+202E`…) y, en los nombres, sin `<` ni `>`: un nombre no puede parecer una dirección, que va siempre aparte (`Nombre <dirección>`).
+
+La copia que ya estaba guardada se corrige con una migración del esquema (la 11), **sin volver a bajar el correo**; los `c_` no cambian.
+
 ### Envíos
 
 `enviar` **retiene** el mensaje unos segundos (`ATENEA_CORREO_RETENCION`, 5 por defecto) para poder deshacerlo:

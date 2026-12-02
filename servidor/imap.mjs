@@ -180,7 +180,15 @@ function normalizarFlag(flag) {
 function cabecerasDe(datos) {
     const cabeceras = {};
     if (!Buffer.isBuffer(datos)) return cabeceras;
-    const texto = datos.toString("utf8").replace(/\r\n/g, "\n");
+    // Las cabeceras son ASCII, pero algunos servidores y clientes meten bytes de 8 bits sin codificar: UTF-8 si lo es y, si no, latin1
+    // (un byte = un carácter), que es lo que casi siempre quería decir. Decodificar a la fuerza como UTF-8 los dejaba en «�».
+    let crudo;
+    try {
+        crudo = new TextDecoder("utf-8", { fatal: true }).decode(datos);
+    } catch {
+        crudo = datos.toString("latin1");
+    }
+    const texto = crudo.replace(/\r\n/g, "\n");
     const lineas = texto.split("\n");
     let nombre = null;
     let valor = "";

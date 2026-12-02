@@ -61,12 +61,24 @@ const LATIN1 = /^(iso[-_]?8859[-_]?1|latin[-_]?1|latin1|cp819|l1|iso-ir-100|ansi
 const ASCII = /^(us[-_]?ascii|ascii|iso[-_]?646[a-z-]*|ansi_x3\.4-1968|iso-ir-6)$/;
 const CP1252 = /^(windows[-_]?1252|cp[-_]?1252|x-cp1252|win-1252)$/;
 
-/** Bytes de un cuerpo → texto, con el charset que diga la cabecera. Lo raro se intenta en UTF-8 y si no, cp1252. */
+/**
+ * Bytes de un cuerpo (o de una palabra codificada) → texto, con el charset que diga la cabecera. Los tres de siempre (latin1, cp1252,
+ * ASCII) van a mano; cualquier otro que conozca el sistema (ISO-8859-15, KOI8-R, Shift_JIS, GB2312, Big5, EUC-KR, UTF-16…) se
+ * decodifica con `TextDecoder`. Lo que nadie conoce se intenta en UTF-8 y si no, cp1252. **Nunca lanza.**
+ */
 function decodificarTexto(bytes, charset) {
-    const juego = String(charset ?? "utf-8").trim().toLowerCase().replace(/^["']|["']$/g, "");
+    // `utf-8*es` (RFC 2231: el idioma va detrás del `*`) y las comillas de algunos clientes.
+    const juego = String(charset ?? "utf-8").trim().toLowerCase().replace(/^["']|["']$/g, "").replace(/\*.*$/, "") || "utf-8";
     if (LATIN1.test(juego)) return bytes.toString("latin1");
     if (CP1252.test(juego)) return decodificarCp1252(bytes);
     if (ASCII.test(juego)) return bytes.toString("latin1");
+    if (!/^utf-?8$/.test(juego)) {
+        try {
+            return new TextDecoder(juego).decode(bytes);
+        } catch {
+            /* un juego que el sistema no conoce: se prueba como UTF-8 */
+        }
+    }
     try {
         return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
@@ -160,20 +172,22 @@ function deshacerCte(bytes, cte) {
 // --- palabras codificadas (RFC 2047) y parámetros (RFC 2231) -------------------------------------------
 
 const PALABRA = /=\?([^?\s]+)\?([BbQq])\?([^?]*)\?=/g;
+/** Una o varias palabras codificadas seguidas (separadas solo por espacio en blanco): se tratan como una sola. */
+const RACHA_DE_PALABRAS = /=\?[^?\s]+\?[BbQq]\?[^?]*\?=(?:[ \t\r\n]+=\?[^?\s]+\?[BbQq]\?[^?]*\?=)*/g;
 
-function decodificarPalabra(juego, modo, datos) {
-    const bytes = modo.toUpperCase() === "B"
+function bytesDePalabra(modo, datos) {
+    return modo.toUpperCase() === "B"
         ? decodificarBase64(datos)
         : decodificarQuotedPrintable(datos.replace(/_/g, " "));
-    return decodificarTexto(bytes, juego);
 }
 
 /**
  * Una cabecera con bytes de 8 bits a pelo (sin palabra codificada, como hacen las CLIs viejas) llega en latin1 aunque
- * sus bytes sean UTF-8. Se prueban como UTF-8 y, si no cuadran, se quedan como están: adivinar más es empeorarlo.
+ * sus bytes sean UTF-8. Se prueban como UTF-8 y, si no cuadran, se quedan como están: adivinar más es empeorarlo. Una
+ * cadena con algún carácter por encima de 0xFF ya viene decodificada: no se toca.
  */
 function arreglarOchoBits(texto) {
-    if (!/[\x80-\xff]/.test(texto)) return texto;
+    if (!/[\x80-\xff]/.test(texto) || /[^\x00-\xff]/.test(texto)) return texto;
     try {
         return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(texto, "latin1"));
     } catch {
@@ -182,21 +196,97 @@ function arreglarOchoBits(texto) {
 }
 
 /**
- * Quita las palabras codificadas (`=?ISO-8859-1?Q?Reuni=F3n?=`) de cualquier cabecera. El espacio en blanco entre dos
- * palabras codificadas seguidas no cuenta (RFC 2047), que es justo lo que deja `codificarAsunto` al partir un asunto
- * largo y lo que deja el plegado de una cabecera. Los bytes de 8 bits sueltos se arreglan si son UTF-8.
+ * Quita las palabras codificadas (`=?ISO-8859-1?Q?Reuni=F3n?=`) de cualquier cabecera. Aguanta lo que se ve en el correo real:
+ *
+ *   - el espacio en blanco entre dos palabras codificadas seguidas no cuenta (RFC 2047), que es lo que deja `codificarAsunto` al
+ *     partir un asunto largo y el plegado de una cabecera;
+ *   - **un carácter partido entre dos palabras** (los bytes de la `á` repartidos en dos): las palabras seguidas con el mismo juego
+ *     se juntan en bytes y se decodifican a la vez, no cada una por su lado (que daría `�`);
+ *   - B y Q, cualquier juego de caracteres, `utf-8*es` (con el idioma), mezcladas con texto, y las mal formadas se quedan como
+ *     estaban (una base64 que no lo es, una palabra sin cerrar, un modo que no es B ni Q);
+ *   - los bytes de 8 bits sueltos se arreglan si son UTF-8.
+ *
+ * **Nunca lanza**: una cabecera rara no puede romper la sincronización.
  */
 export function decodificar(valor) {
     if (valor === null || valor === undefined) return "";
-    return arreglarOchoBits(String(valor))
-        .replace(/(\?=)[ \t\r\n]+(?==\?)/g, "$1")
-        .replace(PALABRA, (todo, juego, modo, datos) => {
-            try {
-                return decodificarPalabra(juego, modo, datos);
-            } catch {
-                return todo;
+    let texto = arreglarOchoBits(String(valor));
+    if (!texto.includes("=?")) return texto;
+    // `\r\n ` plegado entre dos palabras: es solo el pliegue.
+    texto = texto.replace(/(\?=)[ \t\r\n]+(?==\?)/g, "$1");
+    try {
+        let salida = "";
+        let ultimo = 0;
+        let grupo = null;
+        const volcar = () => {
+            if (!grupo) return;
+            salida += decodificarTexto(Buffer.concat(grupo.trozos), grupo.juego);
+            grupo = null;
+        };
+        for (const m of texto.matchAll(PALABRA)) {
+            const [todo, juego, modo, datos] = m;
+            const bytes = bytesDePalabra(modo, datos);
+            const mismoJuego = grupo && m.index === ultimo && grupo.juego === juego.toLowerCase();
+            if (mismoJuego) grupo.trozos.push(bytes);
+            else {
+                volcar();
+                salida += texto.slice(ultimo, m.index);
+                grupo = { juego: juego.toLowerCase(), trozos: [bytes] };
             }
-        });
+            ultimo = m.index + todo.length;
+        }
+        volcar();
+        return salida + texto.slice(ultimo);
+    } catch {
+        return texto;
+    }
+}
+
+/** Los controles (saltos de línea, tabuladores, NUL, C1…) y los separadores de línea y de párrafo de Unicode. */
+const CONTROLES = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+/**
+ * Lo invisible o que cambia el sentido de la escritura: el guion blando, los espacios de ancho cero, las marcas de dirección y
+ * los controles bidireccionales (`U+202E` «de derecha a izquierda» es el que da vuelta a `gpj.exe`), el joiner de palabras y los
+ * selectores de aislamiento. Se quedan el ZWJ y el ZWNJ (`U+200C`/`U+200D`): sin ellos se rompen los emojis compuestos y la
+ * escritura persa.
+ */
+const INVISIBLES = /[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/g;
+
+/**
+ * Un texto de cabecera ya decodificado, **limpio**: sin saltos de línea ni controles (cada uno es un espacio), sin lo invisible o
+ * bidireccional y con los espacios juntos. Lo decodificado no puede meter líneas en lo que se pinta, ni una cabecera nueva en lo
+ * que se vuelve a escribir.
+ */
+export function limpiarCabecera(texto) {
+    return String(texto ?? "").replace(CONTROLES, " ").replace(INVISIBLES, "").replace(/\s+/g, " ").trim();
+}
+
+/** Decodificada y limpia: lo que se guarda de un asunto, y lo que se enseña. */
+export const textoDeCabecera = valor => limpiarCabecera(decodificar(valor));
+
+/**
+ * El nombre de una persona o de un adjunto, listo para enseñar: como `textoDeCabecera`, y sin `<` ni `>`, para que **un nombre no
+ * pueda parecer una dirección** (`Banco <soporte@banco.example>` + la dirección de verdad entre ángulos son dos direcciones a
+ * la vista). La dirección va siempre aparte, entre ángulos.
+ */
+export const nombreDeCabecera = valor => textoDeCabecera(valor).replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+
+/** Una dirección de correo, sin controles, espacios ni ángulos (no se decodifica: no lleva palabras codificadas). */
+export const direccionLimpia = valor => String(valor ?? "").replace(CONTROLES, "").replace(INVISIBLES, "").replace(/[\s<>]/g, "");
+
+/**
+ * Esconde las palabras codificadas de una cabecera de direcciones detrás de un marcador, para poder partirla por comas y
+ * ángulos sin que un `,`, un `<` o unas comillas **dentro** de una palabra codificada (los remitentes las mandan sin escapar)
+ * la corten por donde no toca. `restaurar(texto)` las devuelve ya decodificadas. Una racha de palabras seguidas es un solo
+ * marcador.
+ */
+export function protegerPalabras(valor) {
+    const rachas = [];
+    const texto = arreglarOchoBits(String(valor ?? "")).replace(/[\ue000\ue001]/g, "").replace(RACHA_DE_PALABRAS, racha => {
+        rachas.push(racha);
+        return `\ue000${rachas.length - 1}\ue001`;
+    });
+    return { texto, restaurar: t => String(t ?? "").replace(/\ue000(\d+)\ue001/g, (todo, n) => decodificar(rachas[Number(n)] ?? "")) };
 }
 
 /**
@@ -377,7 +467,9 @@ function partirDisposicion(valor) {
  * comillas, direcciones sueltas, palabras codificadas y grupos (`Amigos: a@x, b@y;`).
  */
 export function partirDirecciones(valor) {
-    const texto = partirLinea(valor);
+    // Las palabras codificadas se esconden antes de partir: una coma, un ángulo o unas comillas dentro de una no cortan nada.
+    const { texto: crudo, restaurar } = protegerPalabras(valor);
+    const texto = partirLinea(crudo);
     if (!texto) return [];
     const trozos = [];
     let actual = "";
@@ -390,15 +482,6 @@ export function partirDirecciones(valor) {
             i += 1;
             continue;
         }
-        // Una palabra codificada es atómica: una coma dentro de ella no separa direcciones.
-        if (c === "=" && texto[i + 1] === "?") {
-            const fin = texto.indexOf("?=", i + 2);
-            if (fin !== -1) {
-                actual += texto.slice(i, fin + 2);
-                i = fin + 1;
-                continue;
-            }
-        }
         if (c === "\"") comillas = !comillas;
         if (c === "<" && !comillas) angulos = true;
         if (c === ">" && !comillas) angulos = false;
@@ -410,28 +493,30 @@ export function partirDirecciones(valor) {
         actual += c;
     }
     trozos.push(actual);
-    return trozos.map(trozo => unaDireccion(trozo)).filter(Boolean);
+    return trozos.map(trozo => unaDireccion(trozo, restaurar)).filter(Boolean);
 }
 
-function unaDireccion(trozo) {
+function unaDireccion(trozo, restaurar) {
     const texto = trozo.trim();
     if (!texto) return null;
+    // El nombre sale decodificado y limpio (sin saltos, sin controles ni ángulos: no puede hacerse pasar por una dirección).
+    const nombreDe = crudo => nombreDeCabecera(restaurar(crudo));
     // Grupo: `Amigos: a@x` (la etiqueta no lleva @, si no sería otra cosa).
     const grupo = /^([^@<>"]*):\s*(.+)$/.exec(texto);
-    if (grupo && !grupo[1].includes("@")) return unaDireccion(grupo[2]);
+    if (grupo && !grupo[1].includes("@")) return unaDireccion(grupo[2], restaurar);
     const conAngulos = /^(?:"((?:[^"\\]|\\.)*)"|([^<]*?))?\s*<([^<>]*)>\s*$/.exec(texto);
     if (conAngulos) {
-        const nombre = decodificar(String(conAngulos[1] ?? conAngulos[2] ?? "").replace(/\\(.)/g, "$1")).trim();
-        const correo = conAngulos[3].trim().replace(/^mailto:/i, "");
+        const nombre = nombreDe(String(conAngulos[1] ?? conAngulos[2] ?? "").replace(/\\(.)/g, "$1"));
+        const correo = direccionLimpia(conAngulos[3].trim().replace(/^mailto:/i, ""));
         if (correo) return { nombre, correo };
         return nombre ? { nombre, correo: "" } : null;
     }
     // Sin ángulos: `a@x` o `a@x (Comentario)`.
     const conComentario = /^([^\s()]+@[^\s()]+)\s*(?:\(([^)]*)\))?$/.exec(texto);
-    if (conComentario) return { nombre: decodificar(conComentario[2] ?? "").trim(), correo: conComentario[1] };
-    if (/^[^\s,;]+@[^\s,;]+$/.test(texto)) return { nombre: "", correo: texto };
+    if (conComentario) return { nombre: nombreDe(conComentario[2] ?? ""), correo: direccionLimpia(conComentario[1]) };
+    if (/^[^\s,;]+@[^\s,;]+$/.test(texto)) return { nombre: "", correo: direccionLimpia(texto) };
     // Ni idea de qué es: se queda el texto como nombre, sin inventar un correo.
-    return { nombre: decodificar(texto).trim(), correo: "" };
+    return { nombre: nombreDe(texto), correo: "" };
 }
 
 // --- html → texto ---------------------------------------------------------------------------------------
@@ -710,9 +795,11 @@ function recorrer(parte, salida, profundidad) {
 
 // El `filename` de `Content-Disposition` manda sobre el `name` del `Content-Type`: una hoja puede traer los dos y no decir lo mismo,
 // y el que el cliente espera es el de la disposición (auditoría del 2026-11-30, §3, punto que el encargo pedía arreglar).
-const nombreDeLaHoja = hoja => valorParametro(hoja.parametrosDisposicion, "filename")
+const nombreDeLaHoja = hoja => limpiarCabecera(
+    valorParametro(hoja.parametrosDisposicion, "filename")
     || valorParametro(hoja.parametros, "name")
-    || "";
+    || ""
+);
 
 const esTexto = hoja => hoja.tipo === "text";
 /** Cuerpo = texto sin nombre de fichero y sin `Content-Disposition: attachment`; lo demás es un fichero. */
@@ -795,7 +882,7 @@ export function analizar(fuente) {
 
     return {
         cabeceras,
-        asunto: decodificar(cabeceras.subject ?? ""),
+        asunto: textoDeCabecera(cabeceras.subject ?? ""),
         de,
         para: partirDirecciones(cabeceras.to ?? ""),
         cc: partirDirecciones(cabeceras.cc ?? ""),

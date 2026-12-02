@@ -234,7 +234,7 @@ test("preparar: la migración añade la columna del Reply-To a una base de la ve
     let almacen = null;
     try {
         almacen = abrirAlmacen({ ruta, log: () => {} });
-        assert.equal(VERSION_ESQUEMA, 10, "el esquema es el 10: el 9 más la columna `responder_a`");
+        assert.ok(VERSION_ESQUEMA >= 10, "el esquema es el 10 o más: el 9 más la columna `responder_a`");
         // Una base de la 9: sin la columna.
         almacen.db.exec("ALTER TABLE mensajes DROP COLUMN responder_a");
         almacen.db.exec("PRAGMA user_version = 9");
@@ -242,7 +242,7 @@ test("preparar: la migración añade la columna del Reply-To a una base de la ve
         almacen = abrirAlmacen({ ruta, log: () => {} });
         const columnas = almacen.db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name);
         assert.ok(columnas.includes("responder_a"), "falta la columna del Reply-To");
-        assert.equal(almacen.db.prepare("PRAGMA user_version").get().user_version, 10);
+        assert.equal(almacen.db.prepare("PRAGMA user_version").get().user_version, VERSION_ESQUEMA);
     } finally {
         almacen?.cerrar();
         rmSync(carpeta, { recursive: true, force: true });
