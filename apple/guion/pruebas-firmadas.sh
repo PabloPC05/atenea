@@ -19,6 +19,6 @@ xcodebuild -project "$AQUI/AteneaCorreo.xcodeproj" -scheme AteneaCorreo \
     CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
     CODE_SIGN_IDENTITY="-" CODE_SIGN_STYLE=Manual \
     CODE_SIGN_ENTITLEMENTS="$AQUI/Entitlements/AteneaCorreo-adhoc.entitlements" \
-    test
+    -skip-testing:AteneaCorreoUITests test
 
 echo "Pruebas firmadas pasadas."

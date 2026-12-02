@@ -125,7 +125,8 @@ public enum FechaCorta {
         let formateador = DateFormatter()
         formateador.locale = Locale(identifier: "es_ES")
         formateador.timeZone = .current
-        if calendario.isDateInToday(fecha) {
+        // «Hoy» es respecto al `ahora` que se pasa (no al reloj): si no, la misma fecha cambia de forma de un día para otro.
+        if calendario.isDate(fecha, inSameDayAs: ahora) {
             formateador.dateFormat = "HH:mm"
             return formateador.string(from: fecha)
         }

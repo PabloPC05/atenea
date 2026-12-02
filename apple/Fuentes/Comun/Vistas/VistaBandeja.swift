@@ -59,6 +59,24 @@ public struct VistaBandeja<Fila: View>: View {
                     }
                     #endif
             }
+            // El cursor del §5: si el servidor dice que hay más, se puede pedir la página siguiente sin saltarse ningún correo.
+            if estado.siguiente != nil {
+                Button {
+                    Task { await estado.cargarMas() }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if estado.cargando {
+                            ProgressView()
+                        } else {
+                            Text("Cargar más")
+                        }
+                        Spacer()
+                    }
+                }
+                .buttonStyle(.plain)
+                .listRowSeparator(.hidden)
+            }
         }
         .listStyle(.plain)
         .searchable(text: $estado.consulta, prompt: "Buscar en el correo")
@@ -133,7 +151,8 @@ public struct VistaBuzones: View {
                 Label(buzon.titulo, systemImage: buzon.simbolo)
                 Spacer(minLength: 4)
                 if buzon == .entrada, estado.total > 0 {
-                    Text(estado.total.formatted())
+                    // Con páginas por cargar el número es el de lo que ya está: se dice con un «+» en vez de mentir con el total.
+                    Text(estado.total.formatted() + (buzon == estado.buzon && estado.siguiente != nil ? "+" : ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -62,6 +62,27 @@ public struct ClienteCorreo: Sendable {
         return try await accion("leer", argumentos)
     }
 
+    /// `GET /api/v1/correo/correos`: la lista paginada del contrato (§5), con el cursor **opaco** de la puerta.
+    ///
+    /// Es la ruta con la que se pasa de página: devuelve `siguiente` (una cadena) y se le devuelve tal cual en `despues`. La acción
+    /// `buscar` no sirve para eso: su cursor es un objeto de la copia, no el del contrato, y la app no tiene por qué saberlo.
+    public func correos(
+        cuenta: String? = nil,
+        carpeta: String? = nil,
+        consulta: String? = nil,
+        limite: Int = 50,
+        despues: String? = nil
+    ) async throws -> PaginaDeCorreos {
+        let parametros: [String: String?] = [
+            "limite": String(min(max(limite, 1), 200)),
+            "despues": despues,
+            "carpeta": carpeta,
+            "cuenta": cuenta,
+            "q": consulta,
+        ]
+        return try await cliente.pedir(en: Self.app, metodo: "GET", ruta: "/correos", consulta: parametros)
+    }
+
     /// `hilo`: la conversación entera, del más viejo al más nuevo.
     public func hilo(id: String) async throws -> [MensajeDeHilo] {
         try await accion("hilo", ["id": .texto(id)])
@@ -99,12 +120,31 @@ public struct ClienteCorreo: Sendable {
         var argumentos: [String: ValorJSON] = ["ids": .lista(ids.map(ValorJSON.texto))]
         argumentos["leido"] = leido.map(ValorJSON.booleano)
         argumentos["destacado"] = destacado.map(ValorJSON.booleano)
-        return try await accion("marcar", argumentos)
+        let resultado: ResultadoAccion = try await accion("marcar", argumentos)
+        try resultado.exigirQueSeHizoAlgo()
+        return resultado
     }
 
     /// `mover`: a una carpeta, o a uno de los usos de siempre (`archivar`, `papelera`, `entrada`, `spam`).
+    ///
+    /// «Archivar» se manda como `archivo`: el servidor resuelve los usos `archivo`/`archive` a la carpeta de Archivo de la cuenta
+    /// (su `USOS_MOVER`), y con `archivar` a secas lo trataba como el nombre literal de una carpeta y el proveedor contestaba
+    /// «no existe la carpeta de destino». La app sigue diciendo «archivar» por dentro, que es el nombre del prototipo.
     public func mover(ids: [String], destino: String) async throws -> ResultadoAccion {
-        try await accion("mover", ["ids": .lista(ids.map(ValorJSON.texto)), "destino": .texto(destino)])
+        let resultado: ResultadoAccion = try await accion(
+            "mover",
+            ["ids": .lista(ids.map(ValorJSON.texto)), "destino": .texto(Self.destinoParaElServidor(destino))]
+        )
+        try resultado.exigirQueSeHizoAlgo()
+        return resultado
+    }
+
+    /// El nombre que entiende el servidor de un uso de los de siempre.
+    public static func destinoParaElServidor(_ destino: String) -> String {
+        switch destino.lowercased() {
+        case "archivar": return "archivo"
+        default: return destino
+        }
     }
 
     /// `etiquetar`: poner o quitar una carpeta o etiqueta.
@@ -193,6 +233,39 @@ public struct ClienteCorreo: Sendable {
         var argumentos: [String: ValorJSON] = [:]
         argumentos["cuenta"] = cuenta.map(ValorJSON.texto)
         return argumentos
+    }
+}
+
+/// Una página de la lista del correo (`GET /correos`): lo que trae y el cursor para la siguiente, tal cual lo dio el servidor.
+public struct PaginaDeCorreos: Hashable, Sendable, Decodable {
+    public var mensajes: [MensajeResumen]
+    /// El cursor opaco de la página siguiente (`null` en la última).
+    public var siguiente: String?
+
+    public init(mensajes: [MensajeResumen] = [], siguiente: String? = nil) {
+        self.mensajes = mensajes
+        self.siguiente = siguiente
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case correos, siguiente
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let contenedor = try decoder.container(keyedBy: CodingKeys.self)
+        mensajes = try contenedor.decodeIfPresent([MensajeResumen].self, forKey: .correos) ?? []
+        // El contrato (§5) dice que el cursor es **siempre una cadena**; si algún servidor lo mandara como objeto, se descarta en
+        // vez de romper la lista entera (la primera página se ve igual y se puede volver a pedir sin cursor).
+        siguiente = try? contenedor.decodeIfPresent(String.self, forKey: .siguiente)
+    }
+}
+
+extension ResultadoAccion {
+    /// Un `{ "hechos": [], "errores": [{ "id", "error" }] }` **no** es un éxito: el servidor no pudo con lo que se le pidió
+    /// (una carpeta que no existe, un permiso, un correo que ya no está) y la app tiene que decirlo, no dar el cambio por hecho.
+    func exigirQueSeHizoAlgo() throws {
+        guard hechos.isEmpty, let primero = errores.first else { return }
+        throw ErrorAtenea(codigo: "no_se_pudo", mensaje: primero.error, estado: 200)
     }
 }
 

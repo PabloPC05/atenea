@@ -56,6 +56,9 @@ targets:
           - UIInterfaceOrientationLandscapeRight
         NSCameraUsageDescription: La cámara se usa solo para leer el QR de emparejar y dar de alta este aparato en tu instalación.
         ITSAppUsesNonExemptEncryption: false
+        # Para las pruebas contra la puerta de verdad en 127.0.0.1 (HTTP solo dentro de este Mac).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo
@@ -81,10 +84,43 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: Atenea · AGPL-3.0
+        # Para las pruebas contra la puerta de verdad en 127.0.0.1 (HTTP solo dentro de este Mac).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.mac
         CODE_SIGN_ENTITLEMENTS: Entitlements/AteneaCorreo.entitlements
+
+  # Las pruebas de interfaz: la app de verdad, tocada como la tocaría una persona (emparejar, abrir el HTML, archivar). Van contra
+  # los servidores de verdad (`guion/pruebas-reales.sh`); sin ellos se saltan.
+  AteneaCorreoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Pruebas/UI
+    dependencies:
+      - target: AteneaCorreo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.ui
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AteneaCorreo
+        SWIFT_STRICT_CONCURRENCY: complete
+
+  AteneaCorreoMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Pruebas/UI
+    dependencies:
+      - target: AteneaCorreoMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.mac.ui
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AteneaCorreoMac
+        SWIFT_STRICT_CONCURRENCY: complete
 
   # Las pruebas van dentro de la app (`@testable import`), no compilando otra vez su código: así se prueba el binario que se
   # entrega, y el juguete del servidor es el mismo producto de AteneaKit que usan las pruebas del paquete.
@@ -140,6 +176,7 @@ schemes:
       config: Debug
       targets:
         - AteneaCorreoPruebas
+        - AteneaCorreoUITests
 
   AteneaCorreoMac:
     build:
@@ -152,3 +189,4 @@ schemes:
       config: Debug
       targets:
         - AteneaCorreoMacPruebas
+        - AteneaCorreoMacUITests

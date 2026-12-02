@@ -25,6 +25,7 @@ ATENEAKIT_RUTA=/ruta/a/atenea/apple/AteneaKit ./guion/compilar.sh
 ./guion/compilar.sh             # iPhone (simulador) y Mac, sin firmar
 ./guion/pruebas.sh              # las pruebas en el Mac y en el simulador
 ./guion/pruebas-firmadas.sh     # lo mismo en el simulador, firmado ad-hoc (para el Llavero de verdad)
+./guion/pruebas-reales.sh       # contra la puerta y el correo de verdad (antes: pruebas-reales/arrancar.sh --limpio)
 ```
 
 Sin firmar no hay derecho al Llavero: emparejar fallaría en el último paso. Para que se pueda probar igual, la app usa
@@ -48,10 +49,12 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 | `Fuentes/Comun/Modelo/EstadoApp.swift` | todo lo que la app sabe y hace: la bandeja, el mensaje abierto, el envío, la cola sin conexión, los eventos |
 | `Fuentes/Comun/Modelo/Redaccion.swift` | el borrador, responder y reenviar, las direcciones, las citas y las fechas |
 | `Fuentes/Comun/Modelo/CopiaCorreo.swift` | la copia del correo en el aparato (sobre la copia local de AteneaKit) |
-| `Fuentes/Comun/Vistas/` | la bandeja con el color de cada cuenta, la lectura con la conversación, redactar, los ajustes y el emparejamiento |
+| `Fuentes/Comun/Vistas/` | la bandeja con el color de cada cuenta y el «cargar más», la lectura con la conversación y el HTML aislado (`VistaCuerpoHTML`), redactar, los ajustes y el emparejamiento |
 | `Fuentes/iOS/` | la app del iPhone: pestañas, deslizar para archivar o marcar, y el lector de QR |
 | `Fuentes/macOS/` | la app del Mac: tres columnas y atajos de teclado |
-| `Pruebas/` | las pruebas y el servidor de juguete (una puerta y un correo de mentira, en `127.0.0.1`) |
+| `Pruebas/` | las pruebas, el servidor de juguete (una puerta y un correo de mentira, en `127.0.0.1`) y las de verdad (`Soporte/ServidoresReales.swift`) |
+| `Pruebas/UI/` | las XCUITest: la del iPhone empareja, abre y archiva contra los servidores de verdad; la del Mac, escrita y saltada aquí |
+| `pruebas-reales/` | el arnés: los juguetes de IMAP y SMTP, el dueño de la instalación y los guiones para levantar la puerta y el correo de verdad (ver [`pruebas-reales/README.md`](pruebas-reales/README.md)) |
 
 ## Decisiones
 
@@ -59,6 +62,17 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   `POST /api/v1/correo/acciones/<accion>` (el servidor acepta también `POST /api/v1/correo/<accion>`) con el objeto de argumentos en
   el cuerpo, y la app acepta que el resultado venga suelto o dentro de `{"resultado": …}`. Es el único sitio de la app que sabe de
   rutas (`ClienteCorreo`): si el servidor decide montarlo de otra manera, se cambia ahí y nada más.
+- **La bandeja se pide por páginas**: `GET /api/v1/correo/correos` con `cuenta`, `carpeta`, `consulta`, `limite` y el cursor opaco
+  que devuelve la página anterior, en vez de `buscar` para todo. De ahí sale `PaginaDeCorreos` (`correos`, `siguiente`), que la
+  bandeja usa de 50 en 50 con el botón «Cargar más»; al añadir la página siguiente se descarta lo que ya estaba (ni duplicados ni
+  huecos). El `siguiente` **no** se guarda como cursor de la copia: es la posición de una consulta concreta, no la de la colección.
+- **«Archivar» se manda como `archivo`**: la app dice «archivar» en sus acciones y el cliente lo traduce al nombre de carpeta que
+  entiende el servidor (`destinoParaElServidor`). Si el servidor aprende a llamarlo de otra forma, se cambia en un sitio.
+- **Una escritura que el servidor no hace es un error**: `mover` y `marcar` contestan con `hechos` y `errores`; si no hay ni un
+  hecho y sí errores, el cliente lanza el `ErrorAtenea` del primer error en vez de dar el cambio por bueno y dejar la pantalla
+  mintiendo.
+- **HTTP solo para `127.0.0.1`**: las dos `Info.plist` llevan `NSAllowsLocalNetworking` y nada de `NSAllowsArbitraryLoads`; una
+  instalación de verdad se habla por HTTPS (§4.4). Es lo que deja probar contra la puerta y el correo reales en esta máquina.
 - **El código y el QR** (§4.2, v0.4): el QR es **el código y nada más**, los ocho caracteres del alfabeto de Crockford
   (`ABCD2345`); la dirección de la instalación se escribe en la pantalla, que la app ya sabe a quién habla. El código se puede
   escribir a mano y se lee como dice el contrato: da igual mayúsculas o minúsculas, `I` y `L` valen por `1`, `O` por `0`, y los
@@ -85,6 +99,10 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   de la lista, en el nombre de la cuenta y en la cabecera del mensaje. Sin dos cuentas del mismo color.
 - **La lectura enseña la conversación**: el mensaje, el citado recogido en un desplegable y, si el mensaje tiene hilo, los anteriores
   en orden. Debajo, la cita del contrato (`[correo: c_… · fecha · «asunto»]`) para copiarla a la memoria.
+- **El HTML del mensaje se pinta aislado** (`VistaCuerpoHTML`): un `WKWebView` con un `WKContentWorld` sin JavaScript, sin almacén
+  de datos, con `default-src 'none'` en la política de contenido (ni imágenes remotas ni fuentes ni marcos: nada sale del aparato al
+  abrir un correo) y sin navegar a ningún sitio: los enlaces se enseñan, no se siguen. Si el mensaje trae `html`, se ve el HTML y el
+  texto queda en un desplegable; si no, solo el texto.
 - **Adaptada a cada plataforma**: en el iPhone, pestañas, una lista que se lleva el ancho y deslizar para archivar (derecha) o marcar
   y destacar (izquierda); en el Mac, tres columnas (buzones, bandeja, lectura), selección con el teclado y atajos: ⌘N nuevo, ⌘R
   responder, ⇧⌘R reenviar, ⌫ archivar, ⇧⌘L no leído, ⌘, ajustes.
@@ -113,24 +131,36 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 
 ## Pruebas
 
-58 pruebas por plataforma, con XCTest, contra el servidor de juguete (el producto `AteneaKitJuguete` y `Pruebas/Soporte`):
+73 pruebas por plataforma, con XCTest. Las de siempre van contra un servidor de juguete (el producto `AteneaKitJuguete` y
+`Pruebas/Soporte`); las de integración, contra la puerta y el servidor del correo de verdad, y esas se saltan solas si no están
+arriba:
 
 ```sh
-./guion/pruebas.sh
+./guion/pruebas.sh              # 65 pasan y 8 se saltan (no hay servidores)
+./guion/pruebas-reales.sh       # las 73, las 8 contra la puerta y el correo de verdad
 ```
 
 - **Cliente del correo** (18): cuentas, carpetas, búsqueda con sus filtros de carpeta, límite y destacados, leer (y marcar leído),
   hilo, preparar respuesta y reenvío, enviar (idempotencia comprobada, `envio` y `estado`), un envío dudoso, mover, marcar, adjuntos,
   deshacer por el `envio`, la salud, los usos y los errores (sin clave, acción que no existe, falta el destinatario).
-- **Estado de la app** (25): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
+- **Estado de la app** (27): cargar, abrir y guardar en la copia, archivar, leer sin conexión **con la fecha y la cita bien**,
   enviar y deshacer, la cola sin conexión **sin revertir la vista**, el vaciado automático al arrancar, el envío dudoso y su salida
   («ya lo he mirado»), el 401 que pide emparejar, los eventos sin martillear, **el flujo que se abre al emparejar**, el código del
-  §4.2 leído como dice el contrato, `correo_nuevo`, no marcar leído sin `gestionar`, el token de avisos, el color estable y la copia
-  fuera de las copias de seguridad.
+  §4.2 leído como dice el contrato, `correo_nuevo`, no marcar leído sin `gestionar`, el token de avisos, el color estable, la copia
+  fuera de las copias de seguridad y **la bandeja por páginas** (el «cargar más» sin duplicados y la búsqueda sin cursor).
 - **Redacción** (8): direcciones escritas de mil maneras, el borrador listo o no (con asunto), responder y reenviar, las citas, las
-  fechas y la cita del contrato.
+  fechas y la cita del contrato; **«hoy» se mide contra la fecha que se pasa**, no contra el reloj.
 - **Vistas** (7): las filas, las bandas de aviso, el hueco vacío, la barra lateral, la bandeja y la **banda de estado de la raíz** se
   pintan con `ImageRenderer` sin romperse; y el color de cada cuenta es siempre el mismo.
+- **Cuerpo HTML** (5): el HTML se pinta en un mundo sin JavaScript, con la política `default-src 'none'`, sin almacén y sin seguir
+  enlaces; y `html` se lee y se escribe en el modelo (también cuando el servidor no lo manda).
+- **Integración real** (8, se saltan sin `ATENEA_REAL_*`): la bandeja de las dos cuentas, la paginación sin huecos ni repetidos, el
+  hilo con el HTML aislado, destacar y archivar, responder y reenviar con su deshacer, un envío que llega al SMTP, los eventos con
+  su latido y la app sin conexión (con la puerta caída) que encola y manda al volver. Cada una inyecta sus propios correos con un
+  UUID para poder repetirse.
+- **Interfaz del iPhone** (`Pruebas/UI`, XCUITest): empareja escribiendo el servidor y el código, comprueba que están las dos
+  cuentas, abre un mensaje con HTML (y que hay un `webView`) y archiva. Se pasa en el simulador contra los servidores de verdad
+  (`guion/pruebas-reales.sh`); `guion/pruebas.sh` la salta porque sin servidores no hay a quién emparejar.
 
 ## Lo que no se ha podido probar (y habría que mirar)
 
@@ -138,12 +168,13 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   está escrito (permiso, registro, token a la puerta), pero no se ha visto un aviso llegar a un iPhone.
 - **El lector de QR**: el simulador no tiene cámara, así que la parte de la cámara no se ha ejecutado nunca; el código se puede
   escribir a mano y el analizador del QR sí está probado con `Invitacion`.
-- **La firma de la puerta y la clave compartida** (§4.4) son de la puerta y del servidor del correo: la app solo manda su clave de
-  dispositivo. Las pruebas usan un juguete que comprueba esa clave y nada más.
-- **Los avisos de punta a punta**: el derecho está en el proyecto y el destino compila, pero sin certificado ni alta en APNs no se ha
-  visto un token ni un aviso. El registro se ha probado contra el juguete.
-- **La firma ad-hoc**: `guion/pruebas-firmadas.sh` está escrito para probar el Llavero de verdad, pero las pruebas de esta entrega se
-  han pasado **sin firmar** (con el repliegue a memoria).
-- **La interfaz, a mano**: se comprueba que las vistas se pintan (`ImageRenderer`) y que las dos apps compilan, pero no hay XCUITest.
-- **El aspecto fino**: se ha comprobado que las vistas se pintan y que las dos apps compilan, pero no hay pruebas de interfaz
-  (XCUITest) ni capturas de referencia.
+- **La interfaz en el Mac**: `Pruebas/UI` tiene también la versión de macOS, pero en esta máquina no se puede pasar: sin sesión
+  gráfica, el `xcodebuild` arranca la app como «Disabled» y la prueba no encuentra ventana. Se salta sola (y `guion/pruebas.sh` la
+  salta siempre) y queda escrita para pasarla en una máquina con sesión.
+- **La firma de la puerta y la clave compartida** (§4.4) son de la puerta y del servidor del correo, no de la app: se prueban de
+  punta a punta contra los servidores de verdad (el arnés firma las peticiones como la puerta), pero la app solo manda su clave de
+  dispositivo.
+- **Gmail y Microsoft**: el servidor habla IMAP y SMTP contra un juguete; no se ha probado contra un buzón de verdad, que es lo que
+  haría falta para ver cómo se porta con las rarezas de cada proveedor.
+- **El aspecto fino**: se comprueba que las vistas se pintan (`ImageRenderer`) y que la interfaz del iPhone funciona de verdad, pero
+  no hay capturas de referencia ni pruebas de contraste.

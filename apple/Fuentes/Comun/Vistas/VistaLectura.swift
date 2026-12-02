@@ -48,10 +48,29 @@ public struct VistaLectura: View {
                 }
 
                 let partes = Citas.sinCitar(mensaje.texto)
-                Text(partes.texto.isEmpty ? "(sin texto)" : partes.texto)
-                    .font(.body)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let html = mensaje.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    // El HTML del correo va **aislado** en su web view: sin scripts, sin red y sin navegar. El texto de siempre se
+                    // queda debajo, por si el HTML no se puede ver o no dice lo mismo.
+                    VistaCuerpoHTML(html: html)
+                        .frame(maxWidth: .infinity)
+                        .background(.quaternary.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+                    if !partes.texto.isEmpty {
+                        DisclosureGroup("Ver el texto del correo") {
+                            Text(partes.texto)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.top, 6)
+                        }
+                        .font(.callout)
+                    }
+                } else {
+                    Text(partes.texto.isEmpty ? "(sin texto)" : partes.texto)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
 
                 if !partes.citado.isEmpty {
                     DisclosureGroup(isExpanded: $citaAbierta) {

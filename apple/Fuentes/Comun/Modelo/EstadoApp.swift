@@ -113,6 +113,10 @@ public final class EstadoApp {
     public var carpetas: [CarpetasDeCuenta] = []
     public var mensajes: [MensajeResumen] = []
     public var total = 0
+    /// El cursor de la página siguiente de la bandeja (`null` si ya está todo), tal cual lo dio el servidor (§5).
+    public var siguiente: String?
+    /// Cuántos correos se piden por página al pasar de página.
+    public var tamanoDePagina = 50
     public var buzon: Buzon = .entrada
     public var cuentaFiltrada: String?
     public var consulta = ""
@@ -313,41 +317,87 @@ public final class EstadoApp {
     }
 
     /// Trae la bandeja del buzón que se está mirando.
+    ///
+    /// Los buzones de una carpeta se piden a `GET /correos`, la lista paginada del contrato (§5): la primera página deja el cursor
+    /// `siguiente` y `cargarMas()` pide la de después con él. La búsqueda, los no leídos, los destacados y los borradores van con la
+    /// acción `buscar`, que no pagina (su total es exacto y no hay más páginas que pedir).
     public func cargarBandeja() async {
         guard let cliente else { return }
         cargando = true
         defer { cargando = false }
         do {
+            var cursor: String?
             let resultado: (mensajes: [MensajeResumen], total: Int)
             if !consulta.trimmingCharacters(in: .whitespaces).isEmpty {
                 resultado = try await cliente.buscar(
                     consulta: consulta,
                     cuenta: cuentaFiltrada,
                     carpeta: buzon.carpeta,
-                    limite: 100
+                    limite: tamanoDePagina
                 )
             } else if buzon == .borradores {
-                let lista = try await cliente.borradores(cuenta: cuentaFiltrada, limite: 100)
+                let lista = try await cliente.borradores(cuenta: cuentaFiltrada, limite: tamanoDePagina)
                 resultado = (lista, lista.count)
-            } else {
+            } else if buzon == .noLeidos || buzon == .destacados {
                 resultado = try await cliente.buscar(
                     cuenta: cuentaFiltrada,
                     carpeta: buzon.carpeta,
-                    limite: 100,
+                    limite: tamanoDePagina,
                     noLeidos: buzon == .noLeidos,
                     destacados: buzon == .destacados
                 )
+            } else {
+                let pagina = try await cliente.correos(
+                    cuenta: cuentaFiltrada,
+                    carpeta: buzon.carpeta,
+                    limite: tamanoDePagina,
+                    despues: nil
+                )
+                resultado = (pagina.mensajes, pagina.mensajes.count)
+                cursor = pagina.siguiente
             }
             mensajes = resultado.mensajes
             total = resultado.total
+            siguiente = cursor
             sinConexion = false
             ultimaActualizacion = Date()
             try await copia?.guardarBandeja(mensajes)
         } catch {
+            siguiente = nil
             await caerEnLaCopia(error) { copia in
                 self.mensajes = (try? await copia.bandeja()) ?? []
                 self.total = self.mensajes.count
             }
+        }
+    }
+
+    /// Pide la página siguiente de la bandeja y la añade al final, sin repetir lo que ya está.
+    ///
+    /// El cursor lo da el servidor y se le devuelve tal cual (§5): la app no lo interpreta. Si el buzón que se mira ha cambiado
+    /// desde que se cargó la primera página (o hay una búsqueda puesta), no se hace nada: se pide la bandeja entera otra vez.
+    @discardableResult
+    public func cargarMas() async -> Int {
+        guard let cliente, let despues = siguiente, !cargando else { return 0 }
+        cargando = true
+        defer { cargando = false }
+        do {
+            let pagina = try await cliente.correos(
+                cuenta: cuentaFiltrada,
+                carpeta: buzon.carpeta,
+                limite: tamanoDePagina,
+                despues: despues
+            )
+            let conocidos = Set(mensajes.map { "\($0.cuenta)|\($0.id)" })
+            let nuevos = pagina.mensajes.filter { !conocidos.contains("\($0.cuenta)|\($0.id)") }
+            mensajes.append(contentsOf: nuevos)
+            total = mensajes.count
+            siguiente = pagina.siguiente
+            sinConexion = false
+            try await copia?.guardarBandeja(nuevos)
+            return nuevos.count
+        } catch {
+            if let error = error as? ErrorAtenea { avisar(error.mensaje, esError: true) } else { sinConexion = true }
+            return 0
         }
     }
 

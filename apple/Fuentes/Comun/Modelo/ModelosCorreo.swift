@@ -219,6 +219,11 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
     public var mensajesEnHilo: Int
     /// Si está destacado, como lo dice la API (`destacado`); no se deduce de las carpetas de IMAP.
     public var destacado: Bool
+    /// El cuerpo en HTML, **tal cual lo manda el servidor** (`null` si el correo solo trae texto).
+    ///
+    /// El servidor no lo limpia a propósito (su `docs/API.md` lo dice): lo aísla quien lo pinta. Aquí eso es
+    /// `VistaCuerpoHTML` (un `WKWebView` sin scripts, sin red y sin navegación) y nunca un `Text` con el HTML dentro.
+    public var html: String?
 
     public init(
         id: String,
@@ -232,7 +237,8 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         adjuntos: [Adjunto] = [],
         carpetas: [String] = [],
         mensajesEnHilo: Int = 1,
-        destacado: Bool = false
+        destacado: Bool = false,
+        html: String? = nil
     ) {
         self.id = id
         self.cuenta = cuenta
@@ -246,6 +252,7 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         self.carpetas = carpetas
         self.mensajesEnHilo = mensajesEnHilo
         self.destacado = destacado
+        self.html = html
     }
 
     public var remitente: String {
@@ -257,7 +264,7 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, cuenta, fecha, de, para, cc, asunto, texto, adjuntos, carpetas, destacado
+        case id, cuenta, fecha, de, para, cc, asunto, texto, adjuntos, carpetas, destacado, html
         case mensajesEnHilo = "mensajes_en_hilo"
     }
 
@@ -275,6 +282,8 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         carpetas = try contenedor.decodeIfPresent([String].self, forKey: .carpetas) ?? []
         mensajesEnHilo = try contenedor.decodeIfPresent(Int.self, forKey: .mensajesEnHilo) ?? 1
         destacado = try contenedor.decodeIfPresent(Bool.self, forKey: .destacado) ?? false
+        // El servidor manda `html: null` cuando el correo solo trae texto.
+        html = try contenedor.decodeIfPresent(String.self, forKey: .html)
     }
 }
 

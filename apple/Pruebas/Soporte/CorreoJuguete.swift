@@ -53,6 +53,8 @@ public final class CorreoJuguete: @unchecked Sendable {
         var carpeta: String
         var hilo: String
         var messageID: String
+        /// El cuerpo en HTML, como lo manda el servidor de verdad (`null` si solo hay texto).
+        var html: String? = nil
     }
 
     public init(
@@ -82,7 +84,8 @@ public final class CorreoJuguete: @unchecked Sendable {
                 destacado: false,
                 carpeta: "Recibidos",
                 hilo: "hilo-\(indice)",
-                messageID: "<\(fila.id)@ejemplo.com>"
+                messageID: "<\(fila.id)@ejemplo.com>",
+                html: nil
             )
         }
 
@@ -122,6 +125,13 @@ public final class CorreoJuguete: @unchecked Sendable {
     /// Las peticiones recibidas.
     public var recibidas: [ServidorJuguete.Solicitud] {
         bloqueo.withLock { peticiones }
+    }
+
+    /// Le pone HTML a un mensaje del juguete (como el `html` que manda el servidor de verdad).
+    public func ponerHTML(_ html: String, en id: String) {
+        bloqueo.withLock {
+            if let indice = mensajes.firstIndex(where: { $0.id == id }) { mensajes[indice].html = html }
+        }
     }
 
     /// Cómo está un mensaje (para comprobar que se ha archivado o marcado).
@@ -167,6 +177,10 @@ public final class CorreoJuguete: @unchecked Sendable {
         }
         guard solicitud.cabecera("Authorization") == "Bearer \(clave)" else {
             return .error(401, "sin_sesion", "hace falta la clave del dispositivo")
+        }
+        // `GET /api/v1/correo/correos`: la lista paginada del contrato (§5), con su cursor opaco (`cursor-<n>`).
+        if solicitud.metodo == "GET", solicitud.camino == "/api/v1/correo/correos" {
+            return listaPaginada(solicitud.consulta)
         }
         if solicitud.camino.hasPrefix("/api/v1/correo/usos/") {
             return .json(#"{"id":"c_000000000001","cita":"[correo: c_000000000001 · 2026-11-26 · «Presupuesto de noviembre»]","usos":["Diario/2026-11-26.md"]}"#)
@@ -240,6 +254,26 @@ public final class CorreoJuguete: @unchecked Sendable {
         }
     }
 
+    /// Una página de la lista del contrato (§5): `limite`, `despues` (el cursor `cursor-<n>`) y `siguiente`.
+    private func listaPaginada(_ consulta: [String: String]) -> ServidorJuguete.Respuesta {
+        let limite = min(max(Int(consulta["limite"] ?? "") ?? 50, 1), 200)
+        let carpeta = consulta["carpeta"] ?? "Recibidos"
+        let cuenta = consulta["cuenta"]
+        let desde = max(Int((consulta["despues"] ?? "").replacingOccurrences(of: "cursor-", with: "")) ?? 0, 0)
+        let lista = bloqueo.withLock {
+            mensajes.filter { mensaje in
+                if Self.carpetaDeUso(carpeta) != mensaje.carpeta { return false }
+                if let cuenta, mensaje.cuenta.lowercased() != cuenta.lowercased() { return false }
+                return true
+            }
+        }
+        let trozo = Array(lista.dropFirst(desde).prefix(limite))
+        let siguiente = desde + trozo.count < lista.count ? "cursor-\(desde + trozo.count)" : nil
+        let filas = trozo.map(fila).joined(separator: ",")
+        let cursor = siguiente.map { "\"\($0)\"" } ?? "null"
+        return .json(#"{"correos":[\#(filas)],"siguiente":\#(cursor)}"#)
+    }
+
     private func fila(_ mensaje: Mensaje) -> String {
         return #"""
         {"id":"\#(mensaje.id)","cuenta":"\#(mensaje.cuenta)","fecha":"\#(mensaje.fecha)","de":"\#(mensaje.de)","para":"\#(mensaje.para)","asunto":"\#(escaparTexto(mensaje.asunto))","extracto":"\#(escaparTexto(mensaje.extracto))","leido":\#(mensaje.leido),"destacado":\#(mensaje.destacado),"carpetas":["\#(mensaje.carpeta)"]}
@@ -308,7 +342,7 @@ public final class CorreoJuguete: @unchecked Sendable {
             return .error(404, "no_encontrado", "ese correo no está")
         }
         return .json("""
-        {"id":"\(mensaje.id)","cuenta":"\(mensaje.cuenta)","fecha":"\(mensaje.fecha)","de":"\(mensaje.de)","para":"\(mensaje.para)","asunto":"\(escapar(mensaje.asunto))","texto":"\(escaparTexto(mensaje.texto))","destacado":\(mensaje.destacado),"carpetas":["\(mensaje.carpeta)"],"mensajes_en_hilo":1}
+        {"id":"\(mensaje.id)","cuenta":"\(mensaje.cuenta)","fecha":"\(mensaje.fecha)","de":"\(mensaje.de)","para":"\(mensaje.para)","asunto":"\(escapar(mensaje.asunto))","texto":"\(escaparTexto(mensaje.texto))","destacado":\(mensaje.destacado),"carpetas":["\(mensaje.carpeta)"],"mensajes_en_hilo":1,"html":\(mensaje.html.map { "\"\(escaparTexto($0))\"" } ?? "null")}
         """)
     }
 
@@ -405,7 +439,9 @@ public final class CorreoJuguete: @unchecked Sendable {
     private func mover(_ argumentos: [String: Any]) -> ServidorJuguete.Respuesta {
         let ids = argumentos["ids"] as? [String] ?? []
         let destino = argumentos["destino"] as? String ?? "archivar"
-        let carpeta = destino == "archivar" ? "Archivo" : destino == "papelera" ? "Papelera" : destino
+        let pedido = destino.lowercased()
+        let carpeta = (pedido == "archivar" || pedido == "archivo" || pedido == "archive") ? "Archivo"
+            : pedido == "papelera" ? "Papelera" : destino
         var hechos: [String] = []
         bloqueo.withLock {
             for id in ids {

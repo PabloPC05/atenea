@@ -473,4 +473,46 @@ final class EstadoAppPruebas: XCTestCase {
         let valores = try carpeta.resourceValues(forKeys: [.isExcludedFromBackupKey])
         XCTAssertEqual(valores.isExcludedFromBackup, true, "los cuerpos del correo no van a la copia de iCloud")
     }
+
+    /// La bandeja de una carpeta se pide con la lista paginada del §5, y `cargarMas()` no repite ni se salta ninguno.
+    func testLaBandejaPasaDePaginaSinRepetirNiSaltarseCorreos() async throws {
+        let filas = (1 ... 7).map { indice in
+            (
+                id: String(format: "c_%012d", indice),
+                cuenta: indice % 2 == 0 ? "ana@ejemplo.com" : "leo@ejemplo.com",
+                fecha: "2026-11-2\(indice)T09:30:00Z",
+                de: "Leo <leo@ejemplo.com>",
+                asunto: "Correo \(indice)",
+                texto: "Cuerpo \(indice)"
+            )
+        }
+        let juguete = try CorreoJuguete(mensajes: filas)
+        let estado = try montar(juguete)
+        estado.tamanoDePagina = 3
+
+        await estado.cargarBandeja()
+        XCTAssertEqual(estado.mensajes.count, 3)
+        XCTAssertNotNil(estado.siguiente)
+
+        var vueltas = 0
+        while estado.siguiente != nil, vueltas < 10 {
+            let nuevos = await estado.cargarMas()
+            XCTAssertGreaterThanOrEqual(nuevos, 0)
+            vueltas += 1
+        }
+        XCTAssertNil(estado.siguiente)
+        XCTAssertEqual(estado.mensajes.count, 7)
+        XCTAssertEqual(Set(estado.mensajes.map(\.id)).count, 7, "no puede repetir correos al pasar de página")
+        XCTAssertEqual(estado.total, 7)
+    }
+
+    /// Con una búsqueda puesta no hay cursor: la acción `buscar` no pagina y la app no inventa páginas.
+    func testUnaBusquedaNoDejaCursor() async throws {
+        let juguete = try CorreoJuguete()
+        let estado = try montar(juguete)
+        estado.consulta = "cerrado"
+        await estado.cargarBandeja()
+        XCTAssertNil(estado.siguiente)
+        XCTAssertEqual(estado.mensajes.count, 1)
+    }
 }
