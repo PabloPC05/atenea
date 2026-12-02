@@ -12,8 +12,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    // Un mapa de código, para depurar en el navegador; no se enseña a quien no lo pida.
-    sourcemap: true,
+    // Sin mapa de código: un `.map` es el código fuente entero de la web, legible, y el servidor lo servía al lado de
+    // su `.js` con la misma huella. Lo que se sirve es lo que hace falta para pintar, y nada más.
+    sourcemap: false,
     assetsDir: 'estaticos',
   },
 });

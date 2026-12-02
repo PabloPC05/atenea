@@ -4,8 +4,14 @@
 // repositorio y la puerta de juguete de `e2e/servidores.mjs`.
 
 import { expect, test, type Page } from '@playwright/test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 test.skip(({ isMobile }) => isMobile === true, 'el recorrido completo se prueba en el navegador de escritorio');
+
+/** La carpeta que sirve el servidor: la construcción de la web (`web/dist`). */
+const DIST = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 
 /** La fila de la lista de una cosa, por su nombre. */
 const fila = (page: Page, nombre: string) => page.getByRole('row', { name: new RegExp(nombre.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) });
@@ -337,6 +343,24 @@ test.describe('compartir', () => {
     await expect(enlace).toBeVisible();
     await enlace.getByRole('button', { name: 'Revocar' }).click();
     await expect(fila(page, 'tasa.pdf')).toContainText('Revocado');
+  });
+});
+
+test.describe('lo que se sirve', () => {
+  test('la construcción no deja mapas de código: el código fuente no viaja', async ({ page }) => {
+    // Un `.map` es el código fuente entero de la web, legible, y se servía al lado de su `.js` con la misma huella
+    // (`/archivos/estaticos/index-….js.map`: 200, `application/json` y ~202 kB). La construcción de producción ya no
+    // los hace: ni el archivo, ni la línea `sourceMappingURL` del `.js`, ni el 200 de pedirlo.
+    const estaticos = join(DIST, 'estaticos');
+    expect(readdirSync(estaticos).filter((nombre) => nombre.endsWith('.map')), 'ningún mapa de código').toEqual([]);
+
+    const guiones = readdirSync(estaticos).filter((nombre) => nombre.endsWith('.js'));
+    expect(guiones.length, 'la construcción tiene su JavaScript').toBeGreaterThan(0);
+    for (const guion of guiones) {
+      expect(readFileSync(join(estaticos, guion), 'utf8'), `${guion} no apunta a un mapa`).not.toContain('sourceMappingURL');
+      const mapa = await page.request.get(`/archivos/estaticos/${guion}.map`);
+      expect(mapa.status(), `«${guion}.map» no se sirve`).toBe(404);
+    }
   });
 });
 
