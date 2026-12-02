@@ -39,20 +39,27 @@ escribir(raizDocumentos, "Universidad/tasa.pdf", "%PDF-1.4\nuna tasa\n");
 escribir(raizDocumentos, "Universidad/acta.html", "<script>alert(1)</script>");
 escribir(raizDocumentos, "secreto.txt", "no se puede servir esto");
 
-/** El índice de mentira: dos documentos con su ID, como los daría el de verdad. */
+/** El índice de mentira: los documentos con su ID y su tamaño, como los daría el de verdad. */
 const documentos = new Map([
-  ["f_7k2m9xqa", { id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", borrado: null }],
-  ["f_tasa0pdf", { id: "f_tasa0pdf", ruta: "Universidad/acta.html", borrado: null }],
-  ["f_papelera", { id: "f_papelera", ruta: "Universidad/tasa.pdf", borrado: "2026-11-30T10:00:00Z" }],
+  ["f_7k2m9xqa", { id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", tamano: 18_233, borrado: null }],
+  ["f_tasa0pdf", { id: "f_tasa0pdf", ruta: "Universidad/acta.html", tamano: 26, borrado: null }],
+  ["f_papelera", { id: "f_papelera", ruta: "Universidad/tasa.pdf", tamano: 18_233, borrado: "2026-11-30T10:00:00Z" }],
+  // El documento de `tok-renombrado`, ya en otra ruta, y el que ocupa la ruta que se guardó al crear el enlace.
+  ["f_renombra", { id: "f_renombra", ruta: "Universidad/nueva.pdf", tamano: 4096, borrado: null }],
+  ["f_ocupante", { id: "f_ocupante", ruta: "Universidad/vieja.pdf", tamano: 48, borrado: null }],
 ]);
 
 /** Los enlaces de mentira: uno vivo, uno caducado y uno ya gastado. */
 const enlaces = new Map([
-  ["tok-vivo", { id: "e_uno", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
-  ["tok-caducado", { id: "e_dos", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: "2020-01-01T00:00:00Z", usos: 1, usos_hechos: 0, revocado: null }],
-  ["tok-gastado", { id: "e_tres", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 1, revocado: null }],
-  ["tok-revocado", { id: "e_cuatro", tipo: "descarga", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: "2026-11-30T10:00:00Z" }],
-  ["tok-subida", { id: "e_cinco", tipo: "subida", ruta: null, carpeta: "Universidad", nombre: "matricula.pdf", caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 5, usos_hechos: 0, revocado: null }],
+  ["tok-vivo", { id: "e_uno", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-caducado", { id: "e_dos", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: "2020-01-01T00:00:00Z", usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-gastado", { id: "e_tres", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 1, revocado: null }],
+  ["tok-revocado", { id: "e_cuatro", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: "2026-11-30T10:00:00Z" }],
+  ["tok-subida", { id: "e_cinco", tipo: "subida", archivo_id: null, ruta: null, carpeta: "Universidad", nombre: "matricula.pdf", caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 5, usos_hechos: 0, revocado: null }],
+  // El documento del enlace está en la papelera: la página se enseña, pero sin tamaño.
+  ["tok-papelera", { id: "e_siete", tipo: "descarga", archivo_id: "f_papelera", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
+  // El enlace se creó sobre `Universidad/vieja.pdf`; el documento se renombró y otro archivo ocupa esa ruta.
+  ["tok-renombrado", { id: "e_seis", tipo: "descarga", archivo_id: "f_renombra", ruta: "Universidad/vieja.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
 ]);
 
 const indiceFalso = { porId: (id) => documentos.get(id) ?? null };
@@ -222,6 +229,56 @@ test("la página de un enlace se enseña en su ruta canónica, /compartido/<toke
   assert.match(await alias.text(), /<h1>tasa\.pdf<\/h1>/);
 });
 
+test("la página del enlace mira el documento por su ID, no por la ruta que se guardó", async () => {
+  // El enlace es del documento (§6), no de su ruta: si se renombra, la página tiene que seguir enseñando el nombre y el
+  // tamaño del suyo, y si otro archivo ocupa la ruta vieja, no puede enseñar el del otro (que es lo que hacía: 48 B con
+  // el nombre del enlace). La descarga ya iba por el ID (`documentoDelEnlace`); la página se había quedado con la ruta.
+  const pagina = await pedir("/compartido/tok-renombrado", { rutaOriginal: "/archivos/compartido/tok-renombrado", acepta: "text/html" });
+  assert.equal(pagina.status, 200);
+  const html = await pagina.text();
+  assert.match(html, /<h1>nueva\.pdf<\/h1>/, "el nombre del documento, el de ahora");
+  assert.match(html, /4 KB · un archivo compartido contigo/, "y su tamaño, el del índice");
+  assert.ok(!html.includes("vieja.pdf"), "la ruta que se guardó no se enseña");
+  assert.ok(!html.includes("48 B"), "ni el tamaño del archivo que ocupa esa ruta ahora");
+
+  // Un documento en la papelera no tiene tamaño que enseñar (la descarga dirá que no está).
+  const enPapelera = await pedir("/compartido/tok-papelera", { rutaOriginal: "/archivos/compartido/tok-papelera", acepta: "text/html" });
+  assert.equal(enPapelera.status, 200);
+  assert.match(await enPapelera.text(), /Un archivo compartido contigo\./);
+});
+
+test("el index.html dice lo que ya se sabe de la ruta, y un estático que falta es un 404", async () => {
+  // Una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo, y preguntarlo por la API deja un 422 en
+  // la consola cada vez que se recarga una carpeta. El servidor ya lo sabe: lo dice en un `<meta>` del `index.html`.
+  for (const [ruta, tipo] of [
+    ["/", "carpeta"],
+    ["/Universidad", "carpeta"],
+    ["/Universidad/tasa.pdf", "archivo"],
+    ["/no-existe", "nada"],
+  ]) {
+    const html = await (await pedir(ruta)).text();
+    assert.match(html, new RegExp(`<meta name="atenea-que-es" content="${tipo}">`), `«${ruta}» es ${tipo}`);
+  }
+
+  // Un estático que no está es un 404 (hallazgo G): un módulo a medias desplegado no puede llegar como HTML.
+  const falta = await pedir("/estaticos/no-existe.js");
+  assert.equal(falta.status, 404);
+  assert.equal((await falta.json()).error.codigo, "no_encontrado");
+
+  // Y uno que sí está, se sirve aunque su nombre venga codificado (`%20`): antes se buscaba el nombre crudo en el disco.
+  escribir(carpetaWeb, "con espacio.js", "console.log('con espacios');");
+  try {
+    for (const ruta of ["/con espacio.js", "/con%20espacio.js"]) {
+      const respuesta = await pedir(ruta, { acepta: "text/javascript" });
+      assert.equal(respuesta.status, 200, `«${ruta}» es un estático`);
+      assert.equal(respuesta.headers.get("content-type"), "text/javascript; charset=utf-8");
+      assert.equal(await respuesta.text(), "console.log('con espacios');");
+    }
+  } finally {
+    rmSync(join(carpetaWeb, "con espacio.js"), { force: true });
+  }
+});
+
 test("la web no se come lo público: sin querer la página, los bytes los da el servidor", async () => {
   // Quien pide bytes (curl, la app, el previsualizador de un enlace) sigue recibiendo los bytes: la web se aparta y
   // contesta la API. Aquí el que hace de servidor es el 404 de `montarServidor`, y lo que se mira es que **no** sea el
@@ -329,10 +386,11 @@ test("una dirección mal codificada es un 404, no un 500", async () => {
     assert.equal(respuesta.headers.get("content-security-policy"), CSP);
   }
 
-  // Y en una ruta estática tampoco se rompe: se cae en la web, como cualquier ruta que no existe.
+  // Y en una ruta estática tampoco se rompe: no es un estático, así que es un 404 (y no el index.html, que es lo que
+  // pide el hallazgo G para todo lo que tiene pinta de estático).
   const estatico = await pedir("/estaticos/%zz.js");
-  assert.equal(estatico.status, 200, "no es un estático: lo decide la web");
-  assert.match(await estatico.text(), /<base href="\/archivos\/">/);
+  assert.equal(estatico.status, 404, "una ruta de estáticos que no es un estático es un 404");
+  assert.equal((await estatico.json()).error.codigo, "no_encontrado");
 });
 
 test("la hoja de la página pública se sirve sin sesión y es la de la suite", async () => {

@@ -7,10 +7,11 @@
 // nunca sabe su dominio: todo va en rutas relativas, y el `<base href>` que se pone aquí las deja bien también desde
 // una ruta honda como `/archivos/Universidad/tasa.pdf`.
 //
-// Lo público no lleva la firma del §4.4: la página de un enlace (en su ruta canónica, `/compartido/<token>`) y la hoja
-// de esa página se ven sin sesión, porque el token es la credencial. Los estáticos de la web tampoco se firman: los pide
-// el navegador para pintar la app. La vista previa (`/ver/<id>`) sí va firmada, como el resto de la API, y la comprueba
-// `servidor.mjs` —aquí solo se pinta—, porque el documento de otro no se enseña por llevar una cabecera cualquiera.
+// Todo esto va **detrás de la firma de la puerta** (§3, §4.4), como el resto de la app: la comprueba `servidor.mjs`
+// antes de llegar aquí, y la puerta firma también lo anónimo —la página de un enlace (en su ruta canónica,
+// `/compartido/<token>`) y su hoja, con sujeto `anonimo` y sin permisos—, porque el token es la credencial. Aquí solo se
+// pinta: la vista previa (`/ver/<id>`) se sirve después de comprobar la firma y el permiso «leer», porque el documento
+// de otro no se enseña por llevar una cabecera cualquiera.
 //
 // Y solo se sirve en línea lo que el navegador puede enseñar sin ejecutar nada (PDF, imágenes y texto).
 
@@ -202,17 +203,36 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
   }
 
   /**
+   * Una ruta de la web troceada y decodificada (`/Notas/Idea%20con%20acentos.md` → `["Notas", "Idea con acentos.md"]`),
+   * o `null` si algún trozo viene mal. Los estáticos y el archivo del disco de una ruta se buscan con esto: `absolutaDe`
+   * no decodifica, y un nombre con espacios o acentos llegaba tal cual (`%20`) y no se encontraba.
+   */
+  function trozosDecodificados(ruta) {
+    const trozos = [];
+    for (const trozo of ruta.split("/")) {
+      if (trozo.length === 0) continue;
+      const decodificado = trozoDecodificado(trozo);
+      if (decodificado === null) return null;
+      trozos.push(decodificado);
+    }
+    return trozos;
+  }
+
+  /**
    * Sirve un archivo de la web si está en `dist`; si no, devuelve `false`.
    *
    * La ruta la resuelve `absolutaDe`, el mismo ayudante que usan los documentos: rechaza `..`, un enlace simbólico en
    * el último tramo y cualquier camino real que se salga de la carpeta. Antes se comprobaba con cadenas
-   * (`startsWith`), que deja pasar un `ln -s /etc/hostname web/dist/fuga.txt`.
+   * (`startsWith`), que deja pasar un `ln -s /etc/hostname web/dist/fuga.txt`. Y los trozos se decodifican antes
+   * (`/con%20espacio.js` es `con espacio.js`): sin eso, un nombre con espacios o acentos no se encontraba.
    */
   function estatico(req, res, ruta) {
+    const trozos = trozosDecodificados(ruta);
+    if (trozos === null) return false;
     let absoluta;
     let relativa;
     try {
-      ({ absoluta, relativa } = absolutaDe(carpeta, ruta));
+      ({ absoluta, relativa } = absolutaDe(carpeta, trozos.join("/")));
     } catch {
       return false;
     }
@@ -293,13 +313,13 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
       return true;
     }
 
-    let tamano = null;
-    try {
-      tamano = statSync(absolutaDe(config.raiz, fila.ruta).absoluta).size;
-    } catch {
-      // El documento puede haber desaparecido: la página se enseña igual y la descarga dirá que no está.
-    }
-    const nombre = nombreDe(fila.ruta);
+    // El documento, **por su ID** y no por la ruta que se guardó al crear el enlace: si se renombró, la página sigue
+    // enseñando el nombre y el tamaño del suyo; si otro archivo ocupa la ruta vieja, no enseña el del otro. Es lo
+    // mismo que hace la descarga (`documentoDelEnlace` en `servidor.mjs`).
+    const documento = fila.archivo_id ? indice.porId(fila.archivo_id) : null;
+    const vivo = documento !== null && documento.borrado === null;
+    const nombre = nombreDe(vivo ? documento.ruta : fila.ruta);
+    const tamano = vivo ? documento.tamano : null;
     const usos = Number(fila.usos);
     responderHtml(
       res,
@@ -382,12 +402,36 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     return null;
   }
 
+  /**
+   * Lo que el servidor ya sabe de la ruta de esta página: si es una carpeta, un archivo o no está. Se le dice a la web
+   * en el `index.html`, porque una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo y preguntarlo
+   * por la API deja un 422 en la consola cada vez que se recarga una carpeta.
+   */
+  function queEs(relativa) {
+    const trozos = trozosDecodificados(relativa);
+    if (trozos === null) return "nada";
+    if (trozos.length === 0) return "carpeta";
+    let datos;
+    try {
+      datos = statSync(absolutaDe(config.raiz, trozos.join("/")).absoluta);
+    } catch {
+      return "nada";
+    }
+    return datos.isDirectory() ? "carpeta" : "archivo";
+  }
+
+  /** El index.html con lo que ya se sabe de la ruta, en un `<meta>` del `<head>` (la web lo lee al arrancar). */
+  function conLoQueEs(paginaWeb, tipo) {
+    return paginaWeb.replace("</head>", `<meta name="atenea-que-es" content="${tipo}">\n</head>`);
+  }
+
   /** Atiende lo que es de la web. Devuelve `true` si lo ha contestado. */
   async function atender(req, res, { metodo, ruta, url }) {
     if (metodo !== "GET" && metodo !== "HEAD") return false;
 
     // Lo público se ve sin sesión y antes que nada: la hoja de la página del enlace y la página en sí. Va primero por
-    // dos cosas: no lleva firma, y su prefijo canónico no lo puede contestar el `index.html` de la web.
+    // dos cosas: su prefijo canónico no lo puede contestar el `index.html` de la web, y la petición ya viene firmada
+    // (la firma la comprueba `servidor.mjs` antes de llegar aquí; lo anónimo, con sujeto `anonimo` y sin permisos).
     if (HOJAS_PUBLICAS.has(ruta)) return servirHoja(req, res);
     const enlace = ENLACE_PUBLICO.exec(ruta);
     if (enlace !== null) {
@@ -412,6 +456,11 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     // Un estático de los que deja la construcción (con su tipo y su caché).
     if (relativa !== "/" && estatico(req, res, relativa)) return true;
 
+    // Un estático que no está es un 404, no el `index.html`: si un día falta un trozo del paquete (una caché rancia, un
+    // despliegue a medias), el navegador tiene que ver que falta, y no recibir HTML donde espera un módulo. El resto de
+    // las rutas sí vuelven a la web, que es lo que deja recargar un enlace a una carpeta o a un archivo.
+    if (relativa.startsWith(`/${CARPETA_ESTATICOS}/`)) throw noEsta(`No existe el estático ${relativa}.`);
+
     // Cualquier otra ruta es la web: el index.html, para que un enlace directo a una carpeta o a un archivo se
     // pueda recargar y la web decida qué enseñar.
     const paginaWeb = index();
@@ -419,7 +468,7 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
       responderHtml(res, 503, "<p>La web de Archivos no está construida todavía: compílala con «npm run build» en la carpeta web/.</p>");
       return true;
     }
-    responderHtml(res, 200, paginaWeb);
+    responderHtml(res, 200, conLoQueEs(paginaWeb, queEs(relativa)));
     return true;
   }
 
