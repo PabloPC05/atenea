@@ -588,8 +588,8 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   ruta("GET", /^\/$/, "leer", () => ({
     app: "archivos",
     version,
-    // La versión del contrato que esta app cumple: lo que se mira para saber si una pieza está al día (hoy, la v0.5).
-    contrato: "v0.5",
+    // La versión del contrato que esta app cumple: lo que se mira para saber si una pieza está al día (hoy, la v0.6).
+    contrato: "v0.6",
     ...indice.estadisticas(),
   }));
 

@@ -501,9 +501,9 @@ llegue, no se habrá perdido nada.
 
 ---
 
-## 10. El contrato: lo que dice (v0.5) y lo que queda abierto
+## 10. El contrato: lo que dice (v0.6) y lo que queda abierto
 
-`GET /` dice la versión que esta app cumple: `"contrato": "v0.5"`. **Lo que las v0.2 a v0.5 añadieron, y aquí ya está:**
+`GET /` dice la versión que esta app cumple: `"contrato": "v0.6"`. **Lo que las v0.2 a v0.6 añadieron, y aquí ya está:**
 
 - **Una firma vale una sola vez** (§4.4): las aceptadas se recuerdan la ventana (60 s) y repetirlas es un 401. Ver §3.
 - **Las rutas públicas** (§3) van con `X-Atenea-Sujeto: anonimo` y sin permisos, y es la app la que comprueba el token.
@@ -519,6 +519,11 @@ llegue, no se habrá perdido nada.
   seguir donde se quedó. La puerta los junta como `<app>:<id>`; eso es cosa suya.
 - **El id de una nota y `ruta_web` nula** (v0.5, §6 y §7): son de la memoria; Archivos da IDs a documentos y siempre tiene
   web, así que no le tocan.
+- **Los usos de un `f_…` los da la memoria** (v0.6, §6): `/usos/<id>` contesta `usos: []` con una nota, y las citas
+  adoptadas se quedan guardadas esperándola.
+- **Los campos de la búsqueda son cadenas** (v0.6, §7): `resumen` es `""` en una coincidencia por el nombre, nunca `null`.
+- **Lo grande, por trozos por debajo del tope de la puerta** (v0.6, §5): el trozo por defecto es de 16 MB (25 es el tope de
+  la puerta), y un `PUT` de 8 MiB se acepta.
 
 **Lo que sigue sin decir, y cómo se ha resuelto:**
 
