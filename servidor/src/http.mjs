@@ -35,18 +35,29 @@ export function responderJson(res, estado, datos, cabeceras = {}) {
  */
 const CORTES_DE_QUIEN_LLAMA = new Set(["ECONNRESET", "EPIPE", "ERR_STREAM_PREMATURE_CLOSE", "ABORT_ERR", "ERR_CANCELED"]);
 
+/** Lo que ya no está en el disco: no es un fallo del servidor, es que lo han movido o borrado (404, como el contrato). */
+const YA_NO_ESTA = new Set(["ENOENT", "ENOTDIR"]);
+
 /** El error, con la forma del contrato: `{ error: { codigo, mensaje } }`. */
 export function responderFallo(res, fallo) {
   const conocido = fallo instanceof Fallo;
   const corte = !conocido && CORTES_DE_QUIEN_LLAMA.has(fallo?.code);
-  const estado = conocido ? fallo.estado : corte ? 400 : 500;
+  const seFue = !conocido && !corte && YA_NO_ESTA.has(fallo?.code);
+  const estado = conocido ? fallo.estado : corte ? 400 : seFue ? 404 : 500;
   const cuerpo = conocido
     ? fallo.cuerpo()
     : corte
       ? { error: { codigo: "peticion_cortada", mensaje: "La petición se cortó a medias." } }
-      : { error: { codigo: "error_interno", mensaje: "Algo ha fallado en el servidor. Está en su registro." } };
-  if (estado >= 500 && !corte) console.error("[archivos]", fallo?.stack ?? fallo);
-  // Si ya se habían enviado las cabeceras (una descarga a medias), no hay nada que contestar.
+      : seFue
+        ? { error: { codigo: "no_encontrado", mensaje: "El archivo ya no está: lo han movido o borrado mientras se leía." } }
+        : { error: { codigo: "error_interno", mensaje: "Algo ha fallado en el servidor. Está en su registro." } };
+  if (estado >= 500) console.error("[archivos]", fallo?.stack ?? fallo);
+  // Si ya se habían enviado las cabeceras (una descarga a medias), no hay nada que contestar: se corta, que si no quien
+  // llama se queda esperando un cuerpo que no va a llegar.
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
   responderJson(res, estado, cuerpo, estado === 401 ? { "www-authenticate": 'Atenea realm="archivos"' } : {});
 }
 

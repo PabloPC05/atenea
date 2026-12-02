@@ -120,7 +120,7 @@ async function principal() {
     urlPublica: "https://atenea.ejemplo.com",
     claveFirma: CLAVE,
     maxSubida: 1024 * 1024 * 1024,
-    maxTrozo: 64 * 1024 * 1024,
+    maxTrozo: 16 * 1024 * 1024,
     maxEnlace: 100 * 1024 * 1024,
     papeleraDias: 30,
     escaneoMs: 0,

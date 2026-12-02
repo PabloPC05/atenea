@@ -5,7 +5,7 @@
 // Es el fallo que se colaba con `copyFileSync` en el sistema anterior.
 
 import assert from "node:assert/strict";
-import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { abrirIndice } from "../src/indice/indice.mjs";
@@ -187,6 +187,32 @@ test("una carpeta entera se tira y se recupera, con los IDs de lo que llevaba", 
     assert.equal(indice.porId(idNota).borrado, null);
     assert.equal(indice.porId(idDato).ruta, "Proyecto/sub/dato.csv");
     assert.equal(readFileSync(join(raiz, "Proyecto/sub/dato.csv"), "utf8"), "1,2,3");
+  });
+});
+
+test("tirar a la papelera algo cuya carpeta es hoy un enlace no mueve el archivo de fuera", async () => {
+  // `aLaPapelera` armaba la ruta con `join(raiz, rel)`, sin pasar por `absolutaDe`: si una fila del índice apunta
+  // debajo de una carpeta que hoy es un enlace simbólico (la dejó la adopción, o el escaneo la vio antes de que alguien
+  // la cambiara), tirarla movía a la papelera un archivo de fuera de la raíz. Es el mismo defecto que tenía
+  // `crearPadres`, y era una escritura fuera de la raíz, y destructiva.
+  await conOperaciones(async ({ indice, operaciones, raiz, carpeta }) => {
+    const fuera = join(carpeta, "de-fuera");
+    mkdirSync(fuera, { recursive: true });
+    const victima = join(fuera, "otro.txt");
+    writeFileSync(victima, "no es de la carpeta de archivos");
+    // La fila, como la dejaría un escaneo de antes: viva, con su ID, apuntando debajo de «fuga».
+    indice.bd
+      .prepare("INSERT INTO archivos (id, ruta, inodo, tamano, mtime_ns, sha256, creado, visto, borrado, borrado_ruta) VALUES (?, ?, NULL, 5, NULL, NULL, ?, ?, NULL, NULL)")
+      .run("f_fugafuga", "fuga/otro.txt", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
+    // Y ahora «fuga» es un enlace a una carpeta de fuera.
+    symlinkSync(fuera, join(raiz, "fuga"));
+
+    assert.throws(() => operaciones.aLaPapelera({ id: "f_fugafuga" }), /enlace simbólico/);
+    assert.equal(existsSync(victima), true, "el archivo de fuera sigue donde estaba");
+    assert.equal(readFileSync(victima, "utf8"), "no es de la carpeta de archivos");
+    assert.equal(existsSync(join(raiz, ".atenea", "papelera", "f_fugafuga")), false, "no se ha movido nada a la papelera");
+    assert.equal(indice.porId("f_fugafuga").borrado, null, "la fila no se ha dado de baja");
+    assert.equal(operaciones.listaPapelera().total, 0);
   });
 });
 

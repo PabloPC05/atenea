@@ -645,6 +645,8 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     metadatos: join(raiz, METADATOS),
     carpetaPapelera: join(raiz, METADATOS, "papelera"),
     carpetaSubidas: join(raiz, METADATOS, "subidas"),
+    /** Donde se deja la copia de un documento mientras lo lee un programa de fuera (`pdftotext`, `unzip`). */
+    carpetaLectura: join(raiz, METADATOS, "lectura"),
     /** El nombre del archivo de una ruta (para los títulos). */
     nombreDe: (ruta) => (ruta ? ruta.split("/").pop() : ""),
     carpetaDe,

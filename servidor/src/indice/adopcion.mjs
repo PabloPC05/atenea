@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ALFABETO, LARGO } from "../ids.mjs";
-import { METADATOS } from "../rutas.mjs";
+import { METADATOS, rutaEnDisco } from "../rutas.mjs";
 
 /**
  * La ruta de una fila del índice viejo, como está en el disco: se quitan `.`, `..`, la carpeta de metadatos y los NUL, y
@@ -90,6 +90,8 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
     citasYaEstaban: 0,
     idsCambiados: 0,
     rutasNormalizadas: 0,
+    /** Las filas que se adoptan con el nombre del disco, que está en la otra forma que el del índice (NFC/NFD). */
+    nombresDelDisco: [],
     conflictos: [],
     archivosViejos: 0,
     fecha: ahora,
@@ -130,6 +132,19 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
       informe.conflictos.push({ id, ruta, motivo });
     };
 
+    // Los nombres que el disco tiene en la otra forma que el índice (NFC el índice, NFD el disco: lo que deja macOS al
+    // sincronizar). Se adopta el del disco: con la forma del índice, el escaneo siguiente no reconocía la fila —ni por
+    // ruta, ni por inodo, ni por contenido, porque la adopción no trae sha256— y el ID se perdía en silencio, que es el
+    // mismo síntoma que B.2 al revés. Se dice en el informe, que para eso está.
+    const delDisco = new Map(); // id → { id, indice, disco }
+    const rutaDelDisco = (id, ruta, esViejo) => {
+      if (esViejo) return ruta; // lo que ya no está en el disco no tiene forma que mirar
+      const enDisco = rutaEnDisco(indice.raiz, ruta);
+      if (!enDisco || enDisco.relativa === ruta) return ruta;
+      if (!delDisco.has(id)) delDisco.set(id, { id, indice: ruta, disco: enDisco.relativa });
+      return enDisco.relativa;
+    };
+
     if (!simular) indice.bd.exec("BEGIN");
     try {
       for (const fila of filas) {
@@ -151,6 +166,7 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
           continue;
         }
         if (ruta !== String(fila.path)) informe.rutasNormalizadas++;
+        ruta = rutaDelDisco(id, ruta, esViejo);
         if (esViejo) informe.archivosViejos++;
 
         if (enDestino.has(id)) {
@@ -244,16 +260,20 @@ export function adoptar(indice, { desde, simular = false, ahora = new Date().toI
           continue;
         }
         if (ruta === "") continue;
+        const estabaBorrado = fila.deleted_at !== null && fila.deleted_at !== undefined;
+        ruta = rutaDelDisco(id, ruta, estabaBorrado);
         const enDestinoFila = buscar.get(id);
         if (!enDestinoFila) {
           conflictoDe(id, ruta, "se ha perdido al escribir");
           continue;
         }
-        const estabaBorrado = fila.deleted_at !== null && fila.deleted_at !== undefined;
         const estaBorrado = enDestinoFila.borrado !== null && enDestinoFila.borrado !== undefined;
         if (enDestinoFila.ruta !== ruta || estaBorrado !== estabaBorrado) informe.idsCambiados++;
       }
     }
+
+    // Lo que se ha adoptado con el nombre del disco, no con el del índice (ver `rutaDelDisco`).
+    informe.nombresDelDisco = [...delDisco.values()];
 
     indice.anotarEvento("indice_adoptado", null, {
       origen: basename(desde),

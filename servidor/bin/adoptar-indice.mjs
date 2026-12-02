@@ -81,6 +81,15 @@ async function principal() {
     console.log(`  citas adoptadas:      ${informe.citas}${informe.citasYaEstaban ? ` (${informe.citasYaEstaban} ya estaban)` : ""}`);
     console.log(`  IDs cambiados:        ${informe.idsCambiados}`);
     if (informe.rutasNormalizadas > 0) console.log(`  rutas normalizadas:   ${informe.rutasNormalizadas}`);
+    if (informe.nombresDelDisco.length > 0) {
+      // El índice traía el nombre en una forma (NFC) y el disco lo tiene en la otra (NFD): se adopta el del disco, para
+      // que el escaneo lo reconozca y el ID no se pierda en la siguiente pasada.
+      console.log(`  nombres del disco:    ${informe.nombresDelDisco.length} (el índice y el disco no coinciden en el Unicode)`);
+      for (const nombre of informe.nombresDelDisco.slice(0, 20)) {
+        console.log(`    ${nombre.id} · el índice decía «${nombre.indice}» · en el disco es «${nombre.disco}»`);
+      }
+      if (informe.nombresDelDisco.length > 20) console.log(`    … y ${informe.nombresDelDisco.length - 20} más`);
+    }
     if (informe.conflictos.length > 0) {
       console.log("");
       console.log(`  ${informe.conflictos.length} que no se han podido adoptar:`);

@@ -14,7 +14,7 @@ import { pipeline } from "node:stream/promises";
 import { conflicto, demasiadasConexiones, malPeticion, noEsta, noSePuede } from "./errores.mjs";
 import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
 import { exigirPermiso } from "./puerta.mjs";
-import { METADATOS, absolutaDe, limpiarRuta, nombreDe } from "./rutas.mjs";
+import { METADATOS, abrirDentro, absolutaDe, limpiarRuta, nombreDe, rutaEnDisco } from "./rutas.mjs";
 import { SinTexto, extraerTexto, podeLeerTexto, trozoAlrededor } from "./texto.mjs";
 import { ahoraIso, msAIso, plano } from "./tiempo.mjs";
 
@@ -81,7 +81,25 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
 
   // --- ayudar ----------------------------------------------------------------------------------------------
 
-  /** El documento de la petición: por `id` o por `ruta`, vivo o (si se dice) también de la papelera. */
+  /**
+   * La fila de una ruta: la del índice o, si el disco tiene ese nombre con la otra forma (NFC en la petición, NFD en
+   * el archivo, como lo deja macOS), la del disco. Registrar aquí es lo que hacía `id`: se da de alta la primera vez.
+   */
+  const filaDeRuta = (rel) => {
+    const directa = indice.porRuta(rel);
+    if (directa) return directa;
+    const enDisco = rutaEnDisco(indice.raiz, rel);
+    if (!enDisco) return null;
+    return indice.porRuta(enDisco.relativa) ?? indice.registrar(enDisco.relativa);
+  };
+
+  /**
+   * El documento de la petición: por `id` o por `ruta`, vivo o (si se dice) también de la papelera.
+   *
+   * Devuelve la fila y el archivo **ya abierto y comprobado** (`abrirDentro`): comprobar y abrir es el mismo acto, así
+   * que entre las dos cosas no hay sitio para cambiar el archivo por un enlace simbólico. Quien llama cierra el
+   * descriptor.
+   */
   const documentoDe = (url, { permitirPapelera = false } = {}) => {
     const id = url.searchParams.get("id");
     const rutaTexto = url.searchParams.get("ruta");
@@ -92,26 +110,22 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       if (!permitirPapelera && fila.borrado !== null) throw conflicto(`El documento ${id} está en la papelera: recupéralo antes.`);
     } else if (rutaTexto) {
       const rel = limpiarRuta(rutaTexto);
-      fila = indice.porRuta(rel);
-      if (!fila) {
-        // Puede que el último escaneo no lo haya visto: se registra ahora si está en disco.
-        fila = indice.registrar(rel);
-      }
+      // Puede que el último escaneo no lo haya visto: se registra ahora si está en disco.
+      fila = filaDeRuta(rel);
       if (!fila) throw noEsta(`No existe el archivo «${rel}».`);
     } else {
       throw malPeticion("Dime qué documento: `?id=f_…` o `?ruta=Carpeta/archivo.pdf`.");
     }
-    const { absoluta: absolutaArchivo } = absolutaDe(indice.raiz, fila.ruta);
-    if (!existsSync(absolutaArchivo)) throw noEsta(`El archivo de ${fila.id} ya no está en disco.`);
-    if (!statSync(absolutaArchivo).isFile()) throw noEsta(`${fila.id} no es un archivo.`);
-    return { fila, absoluta: absolutaArchivo };
+    return { fila, abierto: abrirDentro(indice.raiz, fila.ruta) };
   };
 
   // --- leer ------------------------------------------------------------------------------------------------
 
   /** GET /archivos: lo que hay en una carpeta (carpetas primero, luego por nombre). */
   function listar({ url }) {
-    const carpeta = limpiarRuta(url.searchParams.get("carpeta") ?? "");
+    const pedida = limpiarRuta(url.searchParams.get("carpeta") ?? "");
+    // El nombre de la carpeta, tal como está en el disco: `café` en NFC tiene que entrar en la carpeta que está en NFD.
+    const carpeta = rutaEnDisco(indice.raiz, pedida)?.relativa ?? pedida;
     const limite = limiteDe(url);
     const despues = descodificarCursor(url.searchParams.get("despues"));
     const { absoluta } = operaciones.carpetaExistente(carpeta);
@@ -158,7 +172,8 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     const consulta = exigirParametro(url, "q");
     const limite = limiteDe(url);
     const despues = descodificarCursor(url.searchParams.get("despues"));
-    const en = limpiarRuta(url.searchParams.get("en") ?? "");
+    const pedida = limpiarRuta(url.searchParams.get("en") ?? "");
+    const en = rutaEnDisco(indice.raiz, pedida)?.relativa ?? pedida;
     const conContenido = url.searchParams.get("contenido") !== "0";
     const terminos = plano(consulta).split(/\s+/).filter(Boolean);
     if (terminos.length === 0) throw malPeticion("Dime qué buscas.");
@@ -172,7 +187,9 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     for (const fila of filas) {
       const nombre = plano(fila.ruta);
       if (!terminos.every((t) => nombre.includes(t))) continue;
-      encontrados.set(fila.id, { ...documento(fila), resumen: null, en: "nombre" });
+      // `resumen` es **siempre una cadena** (§7): una coincidencia por el nombre no tiene texto que resumir y va vacía.
+      // Con `null`, la puerta y la batería de conformidad descartan el resultado entero como `respuesta_mala`.
+      encontrados.set(fila.id, { ...documento(fila), resumen: "", en: "nombre" });
     }
 
     // Buscar dentro del texto: lo caro, así que con tope y solo en documentos de los que se puede sacar texto.
@@ -189,19 +206,21 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
         bytes += fila.tamano ?? 0;
         // `extraerTexto` es síncrono: se cede el bucle para que una búsqueda no pare el servidor entero.
         await cederBucle();
-        let absoluta;
+        let abierto;
         try {
-          // Por `absolutaDe`, no por un `join`: un enlace simbólico no puede sacar la búsqueda de la raíz.
-          absoluta = absolutaDe(indice.raiz, fila.ruta).absoluta;
+          // por `abrirDentro`, no por la ruta: comprobar y abrir es el mismo acto, así que un enlace simbólico (o un
+          // archivo que se cambia a mitad) no puede sacar la búsqueda de la raíz.
+          abierto = abrirDentro(indice.raiz, fila.ruta);
         } catch {
           continue;
         }
-        if (!existsSync(absoluta)) continue;
         let texto;
         try {
-          texto = extraerTexto(absoluta);
+          texto = extraerTexto(abierto.absoluta, { fd: abierto.fd, carpetaCopias: indice.carpetaLectura });
         } catch {
           continue; // un escaneo, un PDF roto o falta el programa: no es un fallo de la búsqueda
+        } finally {
+          closeSync(abierto.fd);
         }
         const planoTexto = plano(texto);
         if (!terminos.every((t) => planoTexto.includes(t))) continue;
@@ -219,36 +238,45 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
 
   /** GET /leer: el texto de un documento, por trozos si es largo. */
   function leer({ url }) {
-    const { fila, absoluta } = documentoDe(url);
-    const desde = parametroEntero(url, "desde", { defecto: 0, minimo: 0 });
-    const maximo = parametroEntero(url, "max", { defecto: config.maxTexto, minimo: 1, maximo: config.maxTexto });
-    const paginas = url.searchParams.get("paginas");
-    let texto;
+    const { fila, abierto } = documentoDe(url);
     try {
-      texto = extraerTexto(absoluta, { paginas });
-    } catch (e) {
-      if (e instanceof SinTexto) throw noSePuede(e.message);
-      throw e;
+      const desde = parametroEntero(url, "desde", { defecto: 0, minimo: 0 });
+      const maximo = parametroEntero(url, "max", { defecto: config.maxTexto, minimo: 1, maximo: config.maxTexto });
+      const paginas = url.searchParams.get("paginas");
+      let texto;
+      try {
+        texto = extraerTexto(abierto.absoluta, { paginas, fd: abierto.fd, carpetaCopias: indice.carpetaLectura });
+      } catch (e) {
+        if (e instanceof SinTexto) throw noSePuede(e.message);
+        throw e;
+      }
+      const trozo = texto.slice(desde, desde + maximo);
+      const siguiente = desde + maximo < texto.length ? desde + maximo : null;
+      return { id: fila.id, ruta: fila.ruta, texto: trozo, total: texto.length, desde, siguiente };
+    } finally {
+      closeSync(abierto.fd);
     }
-    const trozo = texto.slice(desde, desde + maximo);
-    const siguiente = desde + maximo < texto.length ? desde + maximo : null;
-    return { id: fila.id, ruta: fila.ruta, texto: trozo, total: texto.length, desde, siguiente };
   }
 
   /** GET /descargar: los bytes, con su tipo y su nombre. */
   async function descargar({ url, res }) {
-    const { fila, absoluta } = documentoDe(url);
-    const datos = statSync(absoluta);
-    res.writeHead(200, {
-      "content-type": tipoDe(fila.ruta),
-      "content-length": datos.size,
-      "content-disposition": disposicion(nombreDe(fila.ruta)),
-      "last-modified": new Date(datos.mtimeMs).toUTCString(),
-      "cache-control": "private, no-store",
-      "x-content-type-options": "nosniff",
-      "x-atenea-id": fila.id,
-    });
-    await pipeline(createReadStream(absoluta), res);
+    const { fila, abierto } = documentoDe(url);
+    try {
+      res.writeHead(200, {
+        "content-type": tipoDe(fila.ruta),
+        "content-length": abierto.tamano,
+        "content-disposition": disposicion(nombreDe(fila.ruta)),
+        "last-modified": new Date(abierto.mtimeMs).toUTCString(),
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        "x-atenea-id": fila.id,
+      });
+      // Se sirve desde el descriptor que se comprobó, no volviendo a abrir la ruta. El descriptor lo cierra el
+      // `finally`: el flujo no es su dueño (`autoClose: false`).
+      await pipeline(createReadStream(null, { fd: abierto.fd, autoClose: false }), res);
+    } finally {
+      closeSync(abierto.fd);
+    }
     return undefined;
   }
 
@@ -256,10 +284,13 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   function idDeRuta({ url }) {
     const rel = limpiarRuta(exigirParametro(url, "ruta"));
     if (rel === "") throw malPeticion("La carpeta raíz no tiene ID.");
-    const { absoluta } = absolutaDe(indice.raiz, rel);
-    if (!existsSync(absoluta)) throw noEsta(`No existe «${rel}».`);
+    // El nombre tal como está en el disco (NFC o NFD); si no está, no hay ID que dar.
+    const enDisco = rutaEnDisco(indice.raiz, rel);
+    if (!enDisco) throw noEsta(`No existe «${rel}».`);
+    // Y por `absolutaDe`, que es la que dice que un enlace simbólico o algo que se sale no es un documento (400).
+    const { absoluta } = absolutaDe(indice.raiz, enDisco.relativa);
     if (statSync(absoluta).isDirectory()) throw noSePuede(`«${rel}» es una carpeta: el contrato da IDs a los documentos, no a las carpetas.`);
-    const fila = indice.registrar(rel);
+    const fila = indice.porRuta(enDisco.relativa) ?? indice.registrar(enDisco.relativa);
     if (!fila) throw noEsta(`No existe el archivo «${rel}».`);
     return documento(fila);
   }
@@ -557,7 +588,8 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   ruta("GET", /^\/$/, "leer", () => ({
     app: "archivos",
     version,
-    contrato: "v0.1",
+    // La versión del contrato que esta app cumple: lo que se mira para saber si una pieza está al día (hoy, la v0.5).
+    contrato: "v0.5",
     ...indice.estadisticas(),
   }));
 
