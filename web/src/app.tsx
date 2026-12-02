@@ -88,14 +88,30 @@ function mensajeDe(error: unknown): string {
   return 'Ha pasado algo que no se esperaba.';
 }
 
+/**
+ * La portada de la puerta, que es a donde se manda a quien no tiene sesión (contrato §3, v0.7). Casi siempre `/`; si la web de
+ * Atenea vive dentro de otra web del mismo dominio, el servidor pone la ruta de la puerta (la que le mandó `X-Atenea-Portada`) en
+ * `<meta name="atenea-portada">`. Aquí se vuelve a validar: solo vale una ruta de **este** origen, y si no, `/`.
+ */
+export function portadaDeLaPuerta(): string {
+  const contenido = document.querySelector('meta[name="atenea-portada"]')?.getAttribute('content') ?? '';
+  const esRuta =
+    contenido.length > 0 &&
+    contenido.length <= 200 &&
+    /^\/[A-Za-z0-9._~\-/]*$/.test(contenido) &&
+    !contenido.startsWith('//') &&
+    !contenido.split('/').some((tramo) => tramo === '..' || tramo === '.');
+  return esRuta ? contenido : '/';
+}
+
 /** Lo que se hace con un 401: la página de entrar de la puerta, que es la del dueño. */
 function alPerderLaSesion(): boolean {
-  window.location.assign('/');
+  window.location.assign(portadaDeLaPuerta());
   return true;
 }
 
 /** Si el fallo es que no hay sesión, se va a entrar; si no, se cuenta. */
-function alFallo(error: unknown, contar: (mensaje: string) => void): void {
+export function alFallo(error: unknown, contar: (mensaje: string) => void): void {
   if (error instanceof FalloApi && error.estado === 401) {
     alPerderLaSesion();
     return;

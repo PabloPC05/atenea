@@ -402,6 +402,11 @@ diga una cabecera que la puerta no firma. Lo primero que se mira en una petició
   cualquier otra ruta —así un enlace directo a una carpeta o a un archivo se puede recargar y la web decide qué enseñar— o
   la vista previa. Sin esa cabecera, la petición es de la API. La cabecera no va firmada, así que solo elige entre dos
   formas de la **misma** petición firmada; lo que se sirve lo decide la ruta que se firmó.
+- La **portada de la puerta** (contrato v0.7): si la página de la puerta no está en `/`, la puerta manda `X-Atenea-Portada` con su
+  ruta (por ejemplo `/atenea/`; informativa, como `X-Atenea-Ruta-Original`: no va firmada ni autoriza nada). El servidor la **valida**
+  —solo vale una ruta de este origen: una sola `/` al principio, sin `//`, esquema, `..`, consulta ni caracteres raros; si no, `/`— y la
+  deja en el `index.html` como `<meta name="atenea-portada" content="/atenea/">`. Con la portada en `/` el `index.html` queda como
+  siempre. La web la vuelve a validar y es a donde manda a quien no tiene sesión (un 401).
 - Un estático de `/estaticos/` que no está es un **404**, no el `index.html`: si falta un trozo del paquete (una caché
   rancia, un despliegue a medias), el navegador tiene que ver que falta y no recibir HTML donde espera un módulo. Las
   demás rutas sí vuelven a la web. Los nombres se buscan decodificados (`/con%20espacio.js` es `con espacio.js`).
