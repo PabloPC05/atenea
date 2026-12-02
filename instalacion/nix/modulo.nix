@@ -91,39 +91,50 @@ let
 
   /** La configuración de la puerta: las apps encendidas, con su URL, su clave y sus rutas públicas (contrato §3 y §4.4). */
   puertaJson = pkgs.writeText "puerta.json" (
-    builtins.toJSON {
-      apps =
-        lib.optional cfg.correo.enable {
-          nombre = "correo";
-          url = "http://127.0.0.1:${toString cfg.correo.puerto}";
-          claveArchivo = credencialDe "puerta" "clave-correo";
-          # La vuelta del consentimiento de OAuth: la abre el navegador, sin clave ni sesión.
-          rutasPublicas = [ "/api/v1/correo/oauth/volver" ];
-        }
-        ++ lib.optional cfg.archivos.enable {
-          nombre = "archivos";
-          url = "http://127.0.0.1:${toString cfg.archivos.puerto}";
-          claveArchivo = credencialDe "puerta" "clave-archivos";
-          # Los enlaces para compartir y para que te suban algo: los usa quien tiene el enlace, no la puerta.
-          rutasPublicas = [
-            {
-              ruta = "/api/v1/archivos/compartido/*";
-              metodos = [
-                "GET"
-                "HEAD"
-                "PUT"
-              ];
-            }
-          ];
-        }
-        ++ lib.optional cfg.memoria.enable {
-          nombre = "memoria";
-          url = "http://127.0.0.1:${toString cfg.memoria.puerto}";
-          claveArchivo = credencialDe "puerta" "clave-memoria";
-          # La memoria no tiene web: no hay nada público que servir.
-          rutasPublicas = [ ];
+    builtins.toJSON (
+      {
+        apps =
+          lib.optional cfg.correo.enable {
+            nombre = "correo";
+            url = "http://127.0.0.1:${toString cfg.correo.puerto}";
+            claveArchivo = credencialDe "puerta" "clave-correo";
+            # La vuelta del consentimiento de OAuth: la abre el navegador, sin clave ni sesión.
+            rutasPublicas = [ "/api/v1/correo/oauth/volver" ];
+          }
+          ++ lib.optional cfg.archivos.enable {
+            nombre = "archivos";
+            url = "http://127.0.0.1:${toString cfg.archivos.puerto}";
+            claveArchivo = credencialDe "puerta" "clave-archivos";
+            # Los enlaces para compartir y para que te suban algo: los usa quien tiene el enlace, no la puerta. Van las dos
+            # formas que admite la app (la de su API y la de su web), como en `puerta/puerta.ejemplo.json`.
+            rutasPublicas = [
+              {
+                ruta = "/api/v1/archivos/compartido/*";
+                metodos = [
+                  "GET"
+                  "HEAD"
+                  "PUT"
+                ];
+              }
+              "/archivos/compartido/*"
+            ];
+          }
+          ++ lib.optional cfg.memoria.enable {
+            nombre = "memoria";
+            url = "http://127.0.0.1:${toString cfg.memoria.puerto}";
+            claveArchivo = credencialDe "puerta" "clave-memoria";
+            # La memoria no tiene web: no hay nada público que servir.
+            rutasPublicas = [ ];
+          };
+      }
+      // lib.optionalAttrs (cfg.apns.claveArchivo != null) {
+        # Sin este bloque la puerta no arranca con `avisos` (pide equipo, keyId y tema). La clave va como credencial.
+        avisos = {
+          claveArchivo = credencialDe "puerta" "apns-clave";
+          inherit (cfg.apns) equipo keyId tema entorno;
         };
-    }
+      }
+    )
   );
 
   /** El `config.toml` de la memoria: sin la tabla `[atenea]` no arranca su escucha de Atenea. */
@@ -357,10 +368,37 @@ in
         type = lib.types.nullOr lib.types.str;
         default = null;
         description = ''
-          La clave `.p8` de APNs, si se quieren avisos al iPhone (contrato §8). La puerta la lee en `ATENEA_APNS_CLAVE`;
-          las apps no hablan con Apple, y además su `puerta.json` tiene que llevar el bloque `avisos` (equipo, keyId y
-          tema). Entra como credencial de systemd, así que puede quedarse en 0400 de root.
+          La clave `.p8` de APNs, si se quieren avisos al iPhone (contrato §8). Las apps no hablan con Apple: la lee la
+          puerta, y entra como credencial de systemd, así que puede quedarse en 0400 de root. Con ella hacen falta
+          `equipo`, `keyId` y `tema`: son el bloque `avisos` del `puerta.json`, y sin ellos la puerta no arranca.
         '';
+      };
+
+      equipo = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "El Team ID de la cuenta de desarrollador de Apple (10 caracteres), para los avisos (contrato §8).";
+      };
+
+      keyId = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "El Key ID de la clave `.p8` de APNs (10 caracteres).";
+      };
+
+      tema = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = "El `apns-topic`: el identificador del paquete de la app de iPhone (`com.ejemplo.atenea`).";
+      };
+
+      entorno = lib.mkOption {
+        type = lib.types.enum [
+          "produccion"
+          "desarrollo"
+        ];
+        default = "produccion";
+        description = "Si los avisos van al APNs de producción o al de desarrollo.";
       };
     };
   };
@@ -383,6 +421,13 @@ in
     ++ lib.optional (cfg.apns.claveArchivo != null) {
       assertion = builtins.pathExists cfg.apns.claveArchivo;
       message = "services.atenea.apns.claveArchivo («${cfg.apns.claveArchivo}») no existe: sin la `.p8` no hay avisos al iPhone (contrato §8).";
+    }
+    ++ lib.optional (cfg.apns.claveArchivo != null) {
+      assertion = cfg.apns.equipo != "" && cfg.apns.keyId != "" && cfg.apns.tema != "";
+      message = ''
+        services.atenea.apns: con `claveArchivo` hacen falta `equipo`, `keyId` y `tema`. Son el bloque «avisos» del
+        `puerta.json`, y sin ellos la puerta falla al arrancar («avisos necesita equipo, keyId y tema»).
+      '';
     };
 
     # Un usuario del sistema por pieza (`atenea-puerta`…), con su grupo: es el dueño de la carpeta de datos.

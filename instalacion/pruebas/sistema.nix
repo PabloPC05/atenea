@@ -20,6 +20,12 @@
   abrirPuerto ? false,
   escucha ? "127.0.0.1",
   apns ? null,
+  # Los datos del bloque `avisos` del puerta.json (contrato §8). Vacíos a propósito: con la .p8 son obligatorios, y así se
+  # puede comprobar que el módulo lo rechaza.
+  apnsEquipo ? "EQUIPO1234",
+  apnsKeyId ? "CLAVE12345",
+  apnsTema ? "com.ejemplo.atenea",
+  apnsEntorno ? "produccion",
   piezas ? [
     "puerta"
     "correo"
@@ -72,7 +78,15 @@ let
               claveMemoriaArchivo = claveMemoria;
             }
             // lib.optionalAttrs (dominio != null) { inherit dominio; }
-            // lib.optionalAttrs (apns != null) { apns.claveArchivo = apns; }
+            // lib.optionalAttrs (apns != null) {
+              apns = {
+                claveArchivo = apns;
+                equipo = apnsEquipo;
+                keyId = apnsKeyId;
+                tema = apnsTema;
+                entorno = apnsEntorno;
+              };
+            }
             // {
               puerta.paquete = paqueteFalso "puerta";
               correo.paquete = paqueteFalso "correo";

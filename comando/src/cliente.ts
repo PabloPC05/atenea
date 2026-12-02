@@ -121,24 +121,31 @@ export class Cliente {
 	}
 
 	/**
-	 * Los permisos de la clave (`GET /api/v1/dispositivos/yo`), una vez por proceso. `permisos` es `undefined` si la puerta
+	 * Los permisos de la clave (`GET /api/v1/dispositivos/quien`, contrato §4.3), una vez por proceso. `permisos` es `undefined` si la puerta
 	 * contesta pero no los dice: entonces no se supone nada y decide ella con el 403.
 	 * Con `refrescar` se pregunta otra vez (el MCP lo hace en cada `tools/list`: los permisos pueden cambiar).
 	 *
 	 * La puerta los da como una cadena separada por comas (`"leer,enviar"`, lo que se firma en `X-Atenea-Permisos`); se
 	 * aceptan también en lista, que es como los daba la puerta de juguete.
 	 */
-	async permisos(opciones: { refrescar?: boolean } = {}): Promise<{ id?: string; tipo?: string; nombre?: string; permisos: string[] | undefined }> {
+	async permisos(opciones: { refrescar?: boolean } = {}): Promise<{
+		id?: string;
+		sujeto?: string;
+		tipo?: string;
+		nombre?: string;
+		permisos: string[] | undefined;
+	}> {
 		if (!opciones.refrescar && this.#permisos !== undefined) {
 			return { permisos: this.#permisos ?? undefined };
 		}
-		const datos = (await this.pedir({ metodo: "GET", ruta: "/api/v1/dispositivos/yo" })) as
-			| { id?: unknown; tipo?: unknown; nombre?: unknown; permisos?: unknown }
+		const datos = (await this.pedir({ metodo: "GET", ruta: "/api/v1/dispositivos/quien" })) as
+			| { id?: unknown; sujeto?: unknown; tipo?: unknown; nombre?: unknown; permisos?: unknown }
 			| undefined;
 		this.#permisos = permisosDe(datos?.permisos);
 		return {
 			permisos: this.#permisos ?? undefined,
 			...(typeof datos?.id === "string" ? { id: datos.id } : {}),
+			...(typeof datos?.sujeto === "string" ? { sujeto: datos.sujeto } : {}),
 			...(typeof datos?.tipo === "string" ? { tipo: datos.tipo } : {}),
 			...(typeof datos?.nombre === "string" ? { nombre: datos.nombre } : {})
 		};

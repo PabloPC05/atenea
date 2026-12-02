@@ -271,6 +271,11 @@ export function comprobar(datos, opciones = {}) {
 				mirar((compartido.metodos ?? []).includes(metodo), `el puerta.json: el enlace de archivos tiene que admitir ${metodo}`);
 			}
 		}
+		// La web de archivos sirve los mismos enlaces por su prefijo (como `puerta/puerta.ejemplo.json`).
+		mirar(
+			rutas("archivos").some((ruta) => ruta.ruta === "/archivos/compartido/*"),
+			"el puerta.json: falta /archivos/compartido/* (los enlaces por la web de archivos)"
+		);
 		mirar(rutas("memoria").length === 0, "el puerta.json: la memoria no tiene rutas públicas (no tiene web)");
 	}
 

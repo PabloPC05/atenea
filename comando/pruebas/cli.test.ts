@@ -249,7 +249,29 @@ describe("leer, usos y citar", () => {
 });
 
 describe("permisos", () => {
-	it("permisos dice quién es la clave y qué puede", async () => {
+	it("permisos dice quién llama y qué puede, por /dispositivos/quien", async () => {
+		const { codigo, salida } = await atenea(["permisos"], { clave: CLAVE_ENVIAR });
+		assert.equal(codigo, 0);
+		assert.equal(salida.trim(), "agente:a2 · Agente que solo envía · permisos: enviar");
+		assert.ok(
+			puerta.peticiones.some((peticion) => peticion.ruta === "/api/v1/dispositivos/quien"),
+			"tiene que preguntar por la ruta del contrato v0.6"
+		);
+	});
+
+	it("si la puerta da «sujeto», manda él sobre el tipo y el id", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({
+			agentes: [{ clave: "clave-con-sujeto-012345", id: "a7", tipo: "agente", nombre: "Con sujeto", permisos: ["leer"], sujeto: "agente:propio" }]
+		});
+		const { codigo, salida } = await atenea(["permisos"], { clave: "clave-con-sujeto-012345" });
+		assert.equal(codigo, 0);
+		assert.equal(salida.trim(), "agente:propio · Con sujeto · permisos: leer");
+	});
+
+	it("sin «sujeto» (una puerta anterior a la v0.6) se compone con el tipo y el id", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ sinSujeto: true });
 		const { codigo, salida } = await atenea(["permisos"], { clave: CLAVE_ENVIAR });
 		assert.equal(codigo, 0);
 		assert.equal(salida.trim(), "agente:a2 · Agente que solo envía · permisos: enviar");
@@ -284,7 +306,7 @@ describe("permisos", () => {
 
 	it("si la puerta no dice los permisos, decide su 403 (código 5)", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 404 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/quien": 404 } });
 		const { codigo, error } = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma", "--si"], { clave: CLAVE_LEER });
 		assert.equal(codigo, 5);
 		assert.match(error, /permiso_insuficiente/);
@@ -631,17 +653,17 @@ describe("contrato: --limite y los IDs", () => {
 });
 
 describe("la puerta que no dice los permisos", () => {
-	it("un 500 en /dispositivos/yo no bloquea una orden de solo lectura", async () => {
+	it("un 500 en /dispositivos/quien no bloquea una orden de solo lectura", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 500 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/quien": 500 } });
 		const { codigo, salida } = await atenea(["buscar", "factura"]);
 		assert.equal(codigo, 0);
 		assert.match(salida, /Factura de noviembre/);
 	});
 
-	it("un 429 en /dispositivos/yo tampoco bloquea", async () => {
+	it("un 429 en /dispositivos/quien tampoco bloquea", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 429 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/quien": 429 } });
 		const { codigo } = await atenea(["buscar", "factura"]);
 		assert.equal(codigo, 0);
 	});

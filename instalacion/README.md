@@ -220,7 +220,10 @@ Lo que hace falta entender:
   root. La puerta recibe las tres (firma con la de cada app); cada app, la suya.
 - `abrirPuerto` (por defecto `false`): abre el puerto de la puerta en el cortafuegos. Así, con el proxy delante, no hay
   nada abierto de más; ponlo en `true` solo si la puerta escucha en una interfaz de fuera.
-- `apns.claveArchivo`: opcional, la `.p8` de los avisos (contrato §8). También entra como credencial, solo en la puerta.
+- `apns.claveArchivo`: opcional, la `.p8` de los avisos (contrato §8). También entra como credencial, solo en la puerta. Con
+  ella hacen falta `apns.equipo` (el Team ID), `apns.keyId` (el de la clave) y `apns.tema` (el `apns-topic`), y opcionalmente
+  `apns.entorno` (`produccion` o `desarrollo`): el módulo escribe con eso el bloque `avisos` del `puerta.json`. Sin esos tres
+  datos la puerta no arranca, así que el módulo no evalúa.
 
 Lo que el módulo le pasa a cada servicio es lo que lee su servidor: la puerta recibe un `puerta.json` generado (con las apps
 encendidas, su `claveArchivo` y sus `rutasPublicas`), `ATENEA_ORIGEN` y `ATENEA_CONFIAR_PROXY=1`; el correo,
@@ -338,16 +341,18 @@ Los códigos de salida del comando están en `comando/README.md`; los del MCP, e
   `puerta.json` (tres apps, `claveArchivo` y `rutasPublicas`) y la memoria su `config.toml` con `[atenea]`, que solo la
   puerta publica y solo en `127.0.0.1`, que las apps están en la red interna y cada salida con un solo servicio, que los
   datos van a su volumen **y a ningún otro sitio**, y que no hay privilegios de más. Después **estropea ese mismo compose**
-  de treinta y ocho maneras (privilegiado, root, sin `cap_drop`, con `cap_add`, con `/var/run/docker.sock` montado, con
+  de treinta y nueve maneras (privilegiado, root, sin `cap_drop`, con `cap_add`, con `/var/run/docker.sock` montado, con
   `pid: host`, con la clave en claro, con la clave única vieja, con una variable inventada, sin `puerta.json`, con el
-  `Dockerfile` del correo en el sitio viejo, con el puerto del correo cambiado…) y exige que la comprobación las vea todas:
+  `Dockerfile` del correo en el sitio viejo, con el enlace de archivos solo por su API, con el puerto del correo cambiado…) y
+  exige que la comprobación las vea todas:
   si no, la prueba no valdría. También comprueba el compose de APNs y que sin `ATENEA_DOMINIO` no arranca.
 - **`nix-eval.sh`** evalúa un sistema NixOS con las cuatro piezas (`pruebas/sistema.nix`), incluido
   `config.system.build.toplevel` —lo mismo que evalúa `nixos-rebuild`—, con paquetes **falsos que sí traen
   `bin/atenea-<pieza>`**: así una ruta equivocada se nota. Mira `serviceConfig` pieza por pieza (usuario, grupo, carpeta de
   datos y su modo, credenciales, `ProtectSystem`, `NoNewPrivileges`, entornos), lee el `puerta.json` y el `config.toml` que
-  genera y comprueba que cada servicio lleva lo suyo y no la `ATENEA_CLAVE_COMPARTIDA_ARCHIVO` genérica. Y comprueba que el
-  módulo **rechaza** lo que tiene que rechazar: sin dominio, sin alguna de las tres claves, con una `.p8` que no está y sin
+  genera (con las dos formas del enlace de archivos y, si hay `.p8`, el bloque `avisos`) y comprueba que cada servicio lleva lo
+  suyo y no la `ATENEA_CLAVE_COMPARTIDA_ARCHIVO` genérica. Y comprueba que el módulo **rechaza** lo que tiene que rechazar: sin
+  dominio, sin alguna de las tres claves, con una `.p8` que no está, con la `.p8` pero sin `equipo`, `keyId` o `tema`, y sin
   ninguna pieza.
 
 Ninguna necesita red (salvo nix la primera vez, para bajar nixpkgs), ninguna construye una imagen y ninguna toca servicios

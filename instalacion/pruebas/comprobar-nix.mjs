@@ -203,7 +203,13 @@ function principal() {
 	if (compartido) {
 		for (const metodo of ["GET", "HEAD", "PUT"]) mirar((compartido.metodos ?? []).includes(metodo), `el puerta.json: el enlace de archivos no admite ${metodo}`);
 	}
+	// La web de archivos sirve los mismos enlaces por su prefijo, como `puerta/puerta.ejemplo.json`.
+	mirar(
+		rutas("archivos").some((ruta) => ruta.ruta === "/archivos/compartido/*"),
+		"el puerta.json: falta /archivos/compartido/* (los enlaces por la web de archivos)"
+	);
 	mirar(rutas("memoria").length === 0, "el puerta.json: la memoria no tiene rutas públicas");
+	mirar(json.avisos === undefined, "sin .p8, el puerta.json no puede llevar el bloque «avisos»");
 
 	// El correo y los archivos: sus variables, con las rutas de sus datos y su clave.
 	const correo = servicio("correo");
@@ -273,12 +279,31 @@ function principal() {
 	mirar(conApns.piezas.puerta?.entorno?.ATENEA_APNS_CLAVE === "/run/credentials/atenea-puerta.service/apns-clave", "la puerta no recibe la ruta de la .p8");
 	mirar(JSON.stringify(conApns.piezas.correo?.credenciales) === JSON.stringify(credencialesEsperadas("correo")), "las apps no tienen que recibir la .p8");
 
+	// El bloque `avisos` del puerta.json: sin él la puerta no arranca (pide equipo, keyId y tema).
+	const avisos = conApns.configuracionPuerta?.avisos;
+	mirar(Boolean(avisos), "con la .p8, el puerta.json tiene que llevar el bloque «avisos»");
+	if (avisos) {
+		mirar(
+			avisos.claveArchivo === "/run/credentials/atenea-puerta.service/apns-clave",
+			`avisos.claveArchivo «${avisos.claveArchivo}» no es la credencial de la puerta`
+		);
+		mirar(avisos.equipo === "EQUIPO1234", `avisos.equipo «${avisos.equipo}»`);
+		mirar(avisos.keyId === "CLAVE12345", `avisos.keyId «${avisos.keyId}»`);
+		mirar(avisos.tema === "com.ejemplo.atenea", `avisos.tema «${avisos.tema}»`);
+		mirar(avisos.entorno === "produccion", `avisos.entorno «${avisos.entorno}»`);
+	}
+	const conDesarrollo = evaluar("resumen", `apns = "${apns}"; apnsEntorno = "desarrollo"`);
+	mirar(conDesarrollo.configuracionPuerta?.avisos?.entorno === "desarrollo", "avisos.entorno no sigue a la opción");
+
 	// 5. Lo que el módulo tiene que rechazar: sin dominio, sin una de las claves, con la .p8 que no está y sin ninguna pieza.
 	evaluarQueFalla("sin dominio", "dominio = null", /services\.atenea\.dominio/);
 	evaluarQueFalla("sin la clave del correo", 'claveCorreo = "/no/existe/clave-correo"', /clave compartida|no existe/);
 	evaluarQueFalla("sin la clave de los archivos", 'claveArchivos = "/no/existe/clave-archivos"', /clave compartida|no existe/);
 	evaluarQueFalla("sin la clave de la memoria", 'claveMemoria = "/no/existe/clave-memoria"', /clave compartida|no existe/);
 	evaluarQueFalla("sin la .p8 que se pide", 'apns = "/no/existe/apns.p8"', /apns\.claveArchivo|no existe/);
+	evaluarQueFalla("con la .p8 pero sin equipo", `apns = "${apns}"; apnsEquipo = ""`, /equipo|avisos/);
+	evaluarQueFalla("con la .p8 pero sin keyId", `apns = "${apns}"; apnsKeyId = ""`, /keyId|avisos/);
+	evaluarQueFalla("con la .p8 pero sin tema", `apns = "${apns}"; apnsTema = ""`, /tema|avisos/);
 	evaluarQueFalla("sin ninguna pieza", "piezas = [ ]", /ninguna pieza/);
 }
 
@@ -305,4 +330,5 @@ console.log(`  binarios: ${PIEZAS.map((pieza) => `atenea-${pieza}`).join(", ")} 
 console.log("  credenciales: una clave por app (clave-correo, clave-archivos, clave-memoria); la puerta, las tres; apns-clave solo en la puerta");
 console.log("  variables de verdad: ATENEA_CORREO_*, ATENEA_ARCHIVOS_*, ATENEA_CONFIG/ATENEA_ORIGEN/ATENEA_CONFIAR_PROXY y [atenea] en el config.toml");
 console.log("  cortafuegos: cerrado (abrirPuerto = false); con abrirPuerto = true, 8790");
-console.log("  y rechaza: sin dominio, sin alguna de las tres claves, con una .p8 que no está y sin ninguna pieza");
+console.log("  avisos: el bloque «avisos» del puerta.json (equipo, keyId, tema y entorno) cuando hay .p8");
+console.log("  y rechaza: sin dominio, sin alguna de las tres claves, con una .p8 que no está, con la .p8 sin equipo/keyId/tema y sin ninguna pieza");

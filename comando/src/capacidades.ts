@@ -9,8 +9,9 @@
 //   correo     docs/API.md         (GET /correos, POST /enviar, /marcar, /mover…)
 //   archivos   docs/API.md         (GET /archivos, /leer, /id, /ruta; POST /subir, /mover, /papelera, /compartir…)
 //   memoria    docs/API-ATENEA.md  (GET|POST /notas, PUT /notas/<ruta>, POST /notas/mover…)
-// La puerta, además de repartir, junta la búsqueda (`/api/v1/buscar`) y dice quién es la clave
-// (`/api/v1/dispositivos/yo`). Lo que cada una espera está en el README, con las rutas y la forma de la respuesta.
+// La puerta, además de repartir, junta la búsqueda (`/api/v1/buscar`) y dice quién llama
+// (`/api/v1/dispositivos/quien`, contrato §4.3). Lo que cada una espera está en el README, con las rutas y la forma de la
+// respuesta.
 
 import { readFileSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
@@ -479,15 +480,18 @@ registrar({
 	resumen: "Quién es esta clave de agente y qué permisos tiene (contesta a cualquier clave válida).",
 	permiso: "ninguno",
 	parametros: [],
-	// La puerta dice quién llama en `/api/v1/dispositivos/yo` (contrato §4.2 y §4.3).
-	peticiones: () => [{ metodo: "GET", ruta: "/api/v1/dispositivos/yo" }],
+	// La puerta dice quién llama en `/api/v1/dispositivos/quien` (contrato §4.3, v0.6): `{sujeto, tipo, nombre, permisos}`.
+	// `sujeto` es `agente:<id>`, `dispositivo:<id>` o `sesion:<id>`; si la puerta no lo da, se compone con el tipo y el id.
+	peticiones: () => [{ metodo: "GET", ruta: "/api/v1/dispositivos/quien" }],
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
 		const objeto = comoObjeto(datos);
 		const permisos = permisosDe(objeto.permisos);
 		const id = textoSimple(objeto.id);
 		const tipo = textoSimple(objeto.tipo);
-		const quien = [(id ? `${tipo || "dispositivo"}:${id}` : ""), textoSimple(objeto.nombre)].filter(Boolean).join(" · ");
+		const quien = [textoSimple(objeto.sujeto) || (id ? `${tipo || "dispositivo"}:${id}` : ""), textoSimple(objeto.nombre)]
+			.filter(Boolean)
+			.join(" · ");
 		const lista = permisos === undefined ? "(la puerta no los dice)" : permisos.length ? permisos.join(",") : "(ninguno)";
 		return { datos, lineas: [`${quien || "la clave"} · permisos: ${lista}`] };
 	}

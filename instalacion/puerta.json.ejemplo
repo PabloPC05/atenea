@@ -11,7 +11,8 @@
       "url": "http://archivos:8792",
       "claveArchivo": "/run/secrets/clave_archivos",
       "rutasPublicas": [
-        { "ruta": "/api/v1/archivos/compartido/*", "metodos": ["GET", "HEAD", "PUT"] }
+        { "ruta": "/api/v1/archivos/compartido/*", "metodos": ["GET", "HEAD", "PUT"] },
+        "/archivos/compartido/*"
       ]
     },
     {

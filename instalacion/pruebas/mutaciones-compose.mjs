@@ -6,7 +6,9 @@
 //
 // Se usa desde `pruebas/compose-config.sh`, con el compose ya resuelto y la comprobación de verdad en verde.
 
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { comprobar } from "./comprobar-compose.mjs";
 
@@ -94,6 +96,20 @@ const MUTACIONES = [
 		que: "la puerta solo con clave_correo",
 		mutar: (datos) => {
 			datos.services.puerta.secrets = [{ source: "clave_correo" }];
+		}
+	},
+	{
+		nombre: "con el enlace de archivos solo por la API",
+		que: "el puerta.json sin /archivos/compartido/* (los enlaces por la web de archivos)",
+		mutarArchivo: (datos, carpeta) => {
+			const montaje = datos.services.puerta.volumes.find((volumen) => (volumen.target ?? volumen) === "/etc/atenea/puerta.json");
+			const json = JSON.parse(readFileSync(montaje.source, "utf8"));
+			const archivos = json.apps.find((app) => app.nombre === "archivos");
+			archivos.rutasPublicas = archivos.rutasPublicas.filter(
+				(ruta) => (typeof ruta === "string" ? ruta : ruta.ruta) !== "/archivos/compartido/*"
+			);
+			montaje.source = join(carpeta, "puerta.json");
+			writeFileSync(montaje.source, JSON.stringify(json));
 		}
 	},
 	{
@@ -298,8 +314,14 @@ export function probar(datos, opciones = {}) {
 	const ciegas = [];
 	for (const mutacion of MUTACIONES) {
 		const mutado = copia(datos);
-		mutacion.mutar(mutado);
+		mutacion.mutar?.(mutado);
+		let carpeta;
+		if (mutacion.mutarArchivo) {
+			carpeta = mkdtempSync(join(tmpdir(), "atenea-mutacion-"));
+			mutacion.mutarArchivo(mutado, carpeta);
+		}
 		const resultado = comprobar(mutado, { ...opciones, ...(mutacion.opciones ?? {}) });
+		if (carpeta) rmSync(carpeta, { recursive: true, force: true });
 		if (resultado.fallos.length === 0) ciegas.push(`${mutacion.nombre} (${mutacion.que})`);
 	}
 	return { ciegas, mutaciones: MUTACIONES.length };

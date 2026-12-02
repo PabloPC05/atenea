@@ -75,8 +75,8 @@ memoria: el navegador no puede quitarse la cabecera de encima.
 Cada herramienta tiene su esquema JSON (los mismos parámetros que las opciones del comando), y las escrituras aceptan
 `simular: true` (enseña la petición y no hace nada) y `clave_idempotencia` (contrato §5).
 
-**Permisos.** Al arrancar, el servidor pregunta a la puerta quién es la clave (`GET /api/v1/dispositivos/yo`, que da los permisos
-en una cadena separada por comas) y solo lista las
+**Permisos.** Al arrancar, el servidor pregunta a la puerta quién llama (`GET /api/v1/dispositivos/quien`, contrato §4.3, que da
+los permisos en una cadena separada por comas) y solo lista las
 herramientas que puede usar: a una clave de solo lectura no se le ofrece `atenea_correo_borrar`, ni siquiera aparece. **Vuelve
 a preguntarlo en cada `tools/list`**, así que si el dueño cambia los permisos o revoca la clave, la lista cambia sin reiniciar
 (el servidor no guarda una idea vieja de lo que puedes). Si la puerta no dice los permisos (404, un 500, un 429) o no

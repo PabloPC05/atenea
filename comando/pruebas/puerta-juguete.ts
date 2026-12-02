@@ -5,7 +5,7 @@
 // se prueban el comando y el MCP: nada de servicios reales, todo en 127.0.0.1 y en memoria.
 //
 // Lo que imita, palabra por palabra de la documentación de cada repo:
-//   la puerta   `/api/v1/buscar` (§7, con `app` y `caidas`), `/api/v1/dispositivos/yo` y `/salud`
+//   la puerta   `/api/v1/buscar` (§7, con `app` y `caidas`), `/api/v1/dispositivos/quien` (§4.3, v0.6) y `/salud`
 //   correo      `GET /correos`, `GET /correos/<id>`, `POST /preparar | /enviar | /responder | /reenviar | /marcar | /mover`
 //   archivos    `GET /archivos | /leer | /id | /ruta | /resolver`, `POST /subir | /mover | /papelera | /compartir | /carpetas`
 //   memoria     `GET|POST /notas`, `GET|PUT|DELETE /notas/<ruta>`, `POST /notas/mover | /notas/<ruta>/editar`, `/resolver`, `/usos`
@@ -25,6 +25,8 @@ export type Agente = {
 	tipo: string;
 	nombre: string;
 	permisos: Permiso[];
+	/** El `sujeto` con el que firma la puerta (`agente:<id>`); si no se dice, se compone con el tipo y el id. */
+	sujeto?: string;
 };
 
 export type Correo = {
@@ -77,6 +79,8 @@ export type Opciones = {
 	tamanoMaximo?: number;
 	/** Rutas que contestan un JSON enorme, con un campo de N bytes (para probar el tope de respuesta del comando). */
 	inflado?: Record<string, number>;
+	/** `/dispositivos/quien` sin `sujeto`, como una puerta anterior a la v0.6 (el comando lo compone con `tipo` e `id`). */
+	sinSujeto?: boolean;
 };
 
 export type PuertaDeJuguete = {
@@ -465,7 +469,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 			return;
 		}
 
-		// Las rutas que fallan a propósito, también `/dispositivos/yo`: es como se prueba que una puerta sin esa ruta no
+		// Las rutas que fallan a propósito, también `/dispositivos/quien`: es como se prueba que una puerta sin esa ruta no
 		// bloquea las órdenes (decide su 403).
 		const fallo = opciones.fallos?.[ruta] ?? opciones.fallos?.[`${metodo} ${ruta}`];
 		if (fallo !== undefined) {
@@ -473,13 +477,25 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 			return;
 		}
 
-		// La puerta dice quién es la clave: cualquier clave válida, sin más permisos (contrato §4.2 y §4.3).
+		// La puerta dice quién llama: cualquier clave válida, sin más permisos (contrato §4.3).
+		if (ruta === "/api/v1/dispositivos/quien") {
+			responderJson(respuesta, 200, {
+				// `sujeto` es lo que firma la puerta: `agente:<id>` o `dispositivo:<id>`.
+				...(opciones.sinSujeto ? {} : { sujeto: agente.sujeto ?? `${agente.tipo}:${agente.id}` }),
+				id: agente.id,
+				tipo: agente.tipo,
+				nombre: agente.nombre,
+				// La puerta de verdad los da como cadena separada por comas (lo que se firma en `X-Atenea-Permisos`).
+				permisos: agente.permisos.join(",")
+			});
+			return;
+		}
+		// El nombre de la v0.5, que la puerta sigue sirviendo por compatibilidad: el comando ya no lo usa.
 		if (ruta === "/api/v1/dispositivos/yo") {
 			responderJson(respuesta, 200, {
 				id: agente.id,
 				tipo: agente.tipo,
 				nombre: agente.nombre,
-				// La puerta de verdad los da como cadena separada por comas (lo que se firma en `X-Atenea-Permisos`).
 				permisos: agente.permisos.join(",")
 			});
 			return;

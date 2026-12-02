@@ -131,8 +131,9 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
 | `enviar` | `correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`. |
 | `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
 
-El comando pregunta a la puerta quién es la clave (`GET /api/v1/dispositivos/yo`, que devuelve `{id, tipo, nombre, permisos}`
-con los permisos en una cadena separada por comas) y, si no los tiene, falla con 5 **sin mandar la petición**. Si la puerta no sabe decirlo, manda la petición y decide el 403 de la puerta.
+El comando pregunta a la puerta quién llama (`GET /api/v1/dispositivos/quien`, contrato §4.3, que devuelve
+`{sujeto, tipo, nombre, permisos}` con los permisos en una cadena separada por comas) y, si no los tiene, falla con 5 **sin
+mandar la petición**. Si la puerta no da `sujeto` (una anterior a la v0.6), se compone con el `tipo` y el `id`. Si la puerta no sabe decirlo, manda la petición y decide el 403 de la puerta.
 
 `--si` hace falta en lo destructivo (`correo borrar`, `archivos borrar`, `memoria borrar`) y en lo que sale fuera
 (`correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`). `--simular` no manda nada y enseña la
@@ -146,7 +147,7 @@ comando no inventa ninguna:
 
 | Qué | Petición | Respuesta |
 |---|---|---|
-| Identidad de la clave | `GET /api/v1/dispositivos/yo` | `{ "id", "tipo", "nombre", "permisos" }`, con los permisos en una cadena separada por comas (`"leer,enviar"`). Si no está (404), el comando sigue y decide el 403 de la puerta. |
+| Quién llama | `GET /api/v1/dispositivos/quien` | `{ "sujeto", "tipo", "nombre", "permisos" }` (contrato §4.3, v0.6), con los permisos en una cadena separada por comas (`"leer,enviar"`). `sujeto` es `agente:<id>`, `dispositivo:<id>` o `sesion:<id>`; si no viene, se compone con `tipo` e `id`. Si la ruta no está (404), el comando sigue y decide el 403 de la puerta. |
 | Buscar en todas | `GET /api/v1/buscar?q=&limite=` | `{ "total", "resultados": [ { "app", "id", "tipo", "titulo", "resumen", "fecha", "ruta_web" } ], "siguiente", "caidas": [ … ] }` (contrato §7; `ruta_web` es `null` en la memoria y `caidas` son las apps que no contestaron). |
 | Buscar en una parte | `GET /api/v1/<correo\|archivos\|memoria>/buscar?q=&limite=` | igual, dentro de su prefijo. |
 | Resolver un ID | `GET /api/v1/<app>/resolver/<id>` | la ficha del §6 para citar. En archivos y correo **no trae el cuerpo**: para eso está `/leer` y `/correos/<id>`. |
@@ -181,7 +182,7 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ```sh
 cd comando
 npm install          # solo para comprobar tipos y lanzar las pruebas
-npm test             # 67 pruebas, caja negra, contra la puerta de juguete
+npm test             # 69 pruebas, caja negra, contra la puerta de juguete
 npm run comprobar    # tsc: los tipos
 ```
 
