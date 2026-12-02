@@ -115,9 +115,11 @@ test("el alta con contraseña de aplicación deja el secreto en un fichero 0600 
 test("la prueba de la cuenta abre IMAP y SMTP de verdad y no escribe nada", async () => {
     const s = await montar();
     try {
+        // El SMTP de juguete no habla TLS: sin `exigirTls: false` el cliente se para antes de autenticar (ahora que `probar`
+        // conecta de verdad, se nota).
         const { cuenta } = s.cuentas.alta({
             correo: "ana@ejemplo.com", tipo: "imap",
-            servidores: { imap: { host: "127.0.0.1", puerto: s.imap.puerto, tls: false }, smtp: { host: "127.0.0.1", puerto: s.smtp.puerto, tls: false } },
+            servidores: { imap: { host: "127.0.0.1", puerto: s.imap.puerto, tls: false }, smtp: { host: "127.0.0.1", puerto: s.smtp.puerto, tls: false, exigirTls: false } },
             contrasena: "clave-de-juguete"
         });
         const bien = await s.cuentas.probar(cuenta.id);

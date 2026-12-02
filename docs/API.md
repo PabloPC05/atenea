@@ -44,6 +44,47 @@ El código HTTP que toque y:
 
 Algunos se devuelven también dentro de una lista (cuando se piden varios correos y uno falla, el resto sigue valiendo).
 
+### Una cuenta que no existe
+
+Cualquier acción o ruta que acepte `cuenta` (`al_dia`, `correos`, `buscar`, `carpetas`, `borradores`, `envios`, `leer`, `hilo`,
+`adjunto`, `resolver`, `usos`, `marcar`, `mover`, `etiquetar`, `enviar`, `responder`, `reenviar`, `guardar_borrador`, las de carpetas
+y las de reglas) contesta **`404 no_esta`** si la cuenta no está, el mismo error que `GET /cuentas/<id>`, y **no hace nada**. Una
+cuenta mal escrita nunca se cambia por «todas» ni por «la primera»: antes `al_dia` sincronizaba todas las cuentas, `mover` buscaba el
+correo en todas y `enviar` lo mandaba desde la primera. Sin `cuenta` (o vacía), lo de siempre: todas, o la primera donde hace falta
+una sola (`enviar`, `guardar_borrador`, las carpetas).
+
+```json
+{ "error": { "codigo": "no_esta", "mensaje": "no hay la cuenta «nadie@ejemplo.com». Mira «correo cuentas»" } }
+```
+
+### Una escritura que no hizo nada
+
+`mover`, `etiquetar` y `marcar` (y lo que va por ellas: archivar, borrar, destacar, leído…) trabajan sobre varios correos y
+contestan `{ hechos, errores }` (y `pendientes` si algo se quedó en la cola). Cada error lleva su `id`, su `error` (la frase) y su
+`codigo`: `no_esta` si el correo no está en la copia, el del fallo si lo trae, o `no_se_hizo` si lo rechazó el proveedor.
+
+- **Se hizo al menos uno** (o lo que no se hizo se quedó en la cola, en `pendientes`): `200` con `hechos` y `errores`, como siempre.
+- **No se hizo ninguno**: es un error del §5, no un `200` con `hechos: []` (que quien no miraba `errores` daba por bueno). El
+  detalle por correo va en `error.detalle`:
+  - `404 no_esta` si ninguno de los correos estaba en la copia;
+  - `422 no_se_hizo` si estaban y no se pudo (una carpeta que no existe, el proveedor que dice que no).
+
+```json
+{
+  "error": {
+    "codigo": "no_se_hizo",
+    "mensaje": "«mover» no se hizo: El servidor rechazó «UID MOVE 1 \"Viejos\"»: NO ([TRYCREATE] No existe la carpeta de destino)",
+    "detalle": {
+      "hechos": [],
+      "errores": [{ "id": "c_3hq8z0v2k1ma", "error": "El servidor rechazó «UID MOVE 1 \"Viejos\"»: NO ([TRYCREATE] No existe la carpeta de destino)", "codigo": "no_se_hizo" }]
+    }
+  }
+}
+```
+
+Como no hubo efecto, la `Idempotency-Key` de esa petición **no se queda** con el error: repetirla con la misma clave lo vuelve a
+intentar de verdad (cuando se arregle lo que fallaba, se hace).
+
 ## Rutas
 
 Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
@@ -69,7 +110,7 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 | `GET` | `/eventos` | `eventos` | el flujo SSE (§8), con `Last-Event-ID` |
 | `GET` | `/cuentas` | `cuentas` | las cuentas dadas de alta (sin secretos) |
 | `POST` | `/cuentas` | `crear_cuenta` | **alta** de una cuenta: `{ correo, tipo, preset, servidores, usuario, contrasena, oauth, nombre }` |
-| `POST` | `/cuentas/<id>/probar` | `probar_cuenta` | abre IMAP y SMTP de verdad y cuenta lo que pasa (no manda nada) |
+| `POST` | `/cuentas/<id>/probar` | `probar_cuenta` | abre IMAP y SMTP de verdad (se conecta y se autentica en los dos) y cuenta lo que pasa en `imap.ok` y `smtp.ok` (no manda nada). Un SMTP que no contesta o que no deja entrar es `smtp.ok: false` con su `error` |
 | `POST` | `/cuentas/<id>/autorizar` | `crear_cuenta` | devuelve `{ url }` del consentimiento OAuth |
 | `GET` | `/oauth/volver?code=&state=` | **pública** (§3: sin sesión, sin permisos, sujeto `anonimo`) | la vuelta del consentimiento: canjea el código con PKCE y guarda el refresco |
 | `DELETE` | `/cuentas/<id>` | `borrar_cuenta` | **baja** de la cuenta aquí (el buzón del proveedor no se toca) |
@@ -100,9 +141,9 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `hilo` | `leer` | `id` | `[ { id, id_c, fecha, de, para, asunto, texto } ]` |
 | `adjunto` | `leer` | `id`, `indice` | `{ nombre, tipo, tamano, contenido (base64) }` |
 | `guardar_adjunto` | `gestionar` | `id`, `indice` | `{ guardado, ruta, tamano }` |
-| `mover` | `gestionar` | `ids`, `destino` | `{ hechos, errores }` |
-| `etiquetar` | `gestionar` | `ids`, `carpeta` | `{ hechos, errores }` |
-| `marcar` | `gestionar` | `ids` | `{ hechos, errores }` |
+| `mover` | `gestionar` | `ids`, `destino` | `{ hechos, errores }`; si no se hizo ninguno, un error (ver [Una escritura que no hizo nada](#una-escritura-que-no-hizo-nada)) |
+| `etiquetar` | `gestionar` | `ids`, `carpeta` | igual que `mover` |
+| `marcar` | `gestionar` | `ids` | igual que `mover`; un id que no está va en `errores` y no tira los demás |
 | `carpetas` | `leer` | — | `[ { cuenta, carpetas } ]` |
 | `crear_carpeta` | `gestionar` | `nombre` | `{ hechos, errores }` |
 | `renombrar_carpeta` | `gestionar` | `carpeta`, `nombre` | `{ hechos, errores }` |
@@ -129,7 +170,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `reenviar_envio` | `enviar` | `id` | `{ envio, id, estado }`: manda otra vez un envío **dudoso** (lo decide el dueño) |
 | `descartar_envio` | `enviar` | `id` | `{ descartado, envio, id, estado: "descartado" }` |
 | `borradores` | `leer` | — | la lista de borradores |
-| `al_dia` | `gestionar` | — | `{ [cuenta]: { nuevos, error?, esperaMs? } }` |
+| `al_dia` | `gestionar` | — | `{ [cuenta]: { nuevos, error?, esperaMs? } }`: con `cuenta`, solo esa (si no existe, `404 no_esta` y no se sincroniza ninguna); sin ella, todas |
 | `salud` | `leer` | — | como `GET /salud` |
 | `eventos` | `leer` | — | (por la API es un flujo SSE; como acción, los últimos) |
 
@@ -215,6 +256,9 @@ El alta (`POST /cuentas`) acepta:
 - Con `contrasena` se guarda en un archivo de secretos (`<id>.clave`, `0600`).
 - Con `oauth` la cuenta queda pendiente: se llama a `/cuentas/<id>/autorizar`, se abre la `url`, y la vuelta a
   `/oauth/volver?code=&state=` guarda el refresco.
+- La cuenta nueva **entra en la sincronización al darla de alta**, sin reiniciar el servicio: una pasada en ese momento, su reloj
+  (`ATENEA_CORREO_CADA_IMAP` o `ATENEA_CORREO_CADA_GMAIL`) y, si es IMAP, su IDLE. Antes solo se hacía al arrancar, y una cuenta dada
+  de alta por la API no tenía ni reloj ni IDLE hasta reiniciar. La baja hace lo contrario: para su reloj y suelta su IDLE.
 
 ### La vuelta del consentimiento (`/oauth/volver`)
 

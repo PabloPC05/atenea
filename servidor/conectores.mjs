@@ -92,7 +92,10 @@ export function crearConectores({ permisos, opciones = {}, log = () => {} }) {
         return cliente;
     }
 
-    /** Un cliente SMTP nuevo y ya conectado (el que lo pide lo cierra). */
+    /**
+     * Un cliente SMTP nuevo, **todavía sin conectar**: conecta (y se autentica) al primer envío, o con `conectar()` si se quiere
+     * saber antes si deja entrar (lo que hace `probar`). El que lo pide lo cierra.
+     */
     async function smtp(cuenta) {
         const { ClienteSmtp } = opciones.tarjetas ?? (await import("./smtp.mjs"));
         const { smtp: servidor } = servidoresDe(cuenta);

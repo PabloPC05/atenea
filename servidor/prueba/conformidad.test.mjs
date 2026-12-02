@@ -26,7 +26,12 @@ const ID_DE_CORREO = /^c_[0-9a-hjkmnp-tv-z]{12}$/;
 const REPO_ATENEA = process.env.ATENEA_REPO ?? resolve(AQUI, "../../atenea");
 const BATERIA = join(REPO_ATENEA, "paquetes", "contrato");
 
-/** Un almacén con una cuenta y dos correos, y el motor con los conectores vacíos: aquí no se habla con ningún proveedor. */
+/**
+ * Un almacén con una cuenta y dos correos, y el motor con los conectores vacíos: aquí no se habla con ningún proveedor. El IMAP es
+ * un buzón de mentira que dice que sí a marcar: la idempotencia (§5) se comprueba con una escritura que **se hace**. Con un
+ * proveedor que siempre falla, la escritura no hace nada y el servidor contesta un error y suelta la clave (no hay efecto que no
+ * repetir), así que no se puede comprobar con ella.
+ */
 function montar() {
     const carpeta = mkdtempSync(join(tmpdir(), "correo-conformidad-"));
     const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });
@@ -45,7 +50,7 @@ function montar() {
     }
     almacen.anotarEvento({ tipo: "correo_nuevo", cuenta: "dddd444455", datos: { ids: [], cuantos: 0, avisar: true } });
     const conectores = {
-        imap: async () => { throw new Error("no hay proveedor en esta prueba"); },
+        imap: async () => ({ abrir: async () => {}, marcar: async () => {}, cerrar: async () => {} }),
         gmail: () => { throw new Error("no hay proveedor en esta prueba"); },
         smtp: async () => { throw new Error("no hay proveedor en esta prueba"); },
         olvidar: () => {}

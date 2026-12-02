@@ -222,6 +222,23 @@ export function crearMotor({
             ?? null;
     };
 
+    /** El 404 de una cuenta que no está: el mismo que `GET /cuentas/<id>` (`no_esta`), para cualquier acción que la acepte. */
+    const noHayCuenta = referencia => new FalloApi(
+        `no hay la cuenta «${referencia}». Mira «correo cuentas»`, 2, { http: 404, codigoTexto: "no_esta" }
+    );
+
+    /**
+     * La cuenta que pide un argumento `cuenta`, o `null` si no pide ninguna. Si pide una que no existe, **404**: nunca se cambia
+     * por «todas» ni por «la primera». Antes `cuentaDe(x)?.id ?? null` convertía una cuenta mal escrita en «sin filtro»: `al_dia`
+     * sincronizaba todas, `mover` buscaba en todas y `enviar` mandaba desde la primera (lo que salió al probar la app).
+     */
+    const cuentaPedida = referencia => {
+        if (referencia === undefined || referencia === null || String(referencia).trim() === "") return null;
+        const c = cuentaDe(referencia);
+        if (!c) throw noHayCuenta(referencia);
+        return c;
+    };
+
     /** Las cuentas a las que se refiere un argumento `cuenta` (una, varias con comas, o todas). */
     const cuentasDe = referencia => {
         if (!referencia) return almacen.cuentas();
@@ -229,7 +246,7 @@ export function crearMotor({
         const salida = [];
         for (const n of nombres) {
             const c = cuentaDe(n);
-            if (!c) throw new FalloApi(`no hay la cuenta «${n}». Mira «correo cuentas»`, 2);
+            if (!c) throw noHayCuenta(n);
             if (!salida.includes(c)) salida.push(c);
         }
         return salida;
@@ -249,7 +266,8 @@ export function crearMotor({
      * se lo pone igual a dos correos del mismo segundo). Sin ellas manda la primera en el tiempo, que es lo que hacía antes.
      */
     const exigirMensaje = (id, { cuenta = null, copia = null } = {}) => {
-        const m = almacen.mensaje(id, { ...(cuenta ? { cuenta: cuentaDe(cuenta)?.id ?? null } : {}), ...(copia ? { copia } : {}) });
+        const deLaCuenta = cuentaPedida(cuenta);
+        const m = almacen.mensaje(id, { ...(deLaCuenta ? { cuenta: deLaCuenta.id } : {}), ...(copia ? { copia } : {}) });
         if (!m) {
             const donde = cuenta ? `en la cuenta «${cuenta}»` : "en la copia";
             throw new FalloApi(
@@ -333,22 +351,41 @@ export function crearMotor({
     /** Una cuenta IMAP: en qué carpeta está el mensaje, para poder escribir en ella. */
     const carpetaDe = (fila, cuenta) => fila.ruta ?? almacen.rutaDeUso(cuenta.id, "entrada") ?? "INBOX";
 
-    /** Los UID de los mensajes de una lista que van por IMAP, agrupados por carpeta. */
+    /**
+     * Los mensajes de una lista agrupados por cuenta y carpeta, y los que no están en la copia aparte (`faltan`, cada uno con su
+     * error). Antes, uno que faltara tiraba la petición entera aunque los demás sí estuvieran; ahora se dice por correo, como en
+     * `mover`.
+     */
     function porCarpetaYCuenta(ids, { cuenta: pedida = null, copia = null } = {}) {
         const grupos = new Map();
-        const soloDe = pedida ? cuentaDe(pedida)?.id ?? null : null;
+        const faltan = [];
+        const soloDe = cuentaPedida(pedida)?.id ?? null;
         for (const id of ids) {
-            const fila = almacen.mensaje(id, { ...(soloDe ? { cuenta: soloDe } : {}), ...(copia ? { copia } : {}) });
-            if (!fila) throw new FalloApi(`no hay el correo ${id} en la copia${pedida ? ` de la cuenta «${pedida}»` : ""}`, 1);
+            let fila;
+            try {
+                fila = exigirMensaje(id, { cuenta: soloDe, copia });
+            } catch (e) {
+                faltan.push({ ...errorDe(id, e), codigo: "no_esta" });
+                continue;
+            }
             const cuenta = cuentaDeMensaje(fila);
-            if (!cuenta) throw new FalloApi(`no hay la cuenta del correo ${id}`, 1);
+            if (!cuenta) {
+                faltan.push({ id, error: `no hay la cuenta del correo ${id}`, codigo: "no_esta" });
+                continue;
+            }
             const clave = `${cuenta.id}\u0000${fila.ruta ?? ""}`;
             const g = grupos.get(clave) ?? { cuenta, ruta: fila.ruta ?? null, filas: [] };
             g.filas.push(fila);
             grupos.set(clave, g);
         }
-        return [...grupos.values()];
+        return { grupos: [...grupos.values()], faltan };
     }
+
+    /**
+     * Un correo que no se pudo hacer, para la lista `errores`: su id, la frase y un código corto (`no_esta` si no está en la copia;
+     * el del fallo si lo trae; `no_se_hizo` si lo rechazó el proveedor).
+     */
+    const errorDe = (id, e) => ({ id, error: String(e?.message || e), codigo: e?.codigoTexto ?? "no_se_hizo" });
 
     // --- acciones de lectura ------------------------------------------------------------------------------------------
 
@@ -441,8 +478,8 @@ export function crearMotor({
 
     /** `buscar`: la copia local, con la sintaxis de Gmail, y el total exacto si se pide. */
     async function buscar(a = {}) {
-        const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
-        if (a.cuenta && !cuentas.length) throw new FalloApi(`no hay la cuenta «${a.cuenta}»`, 2);
+        const pedida = cuentaPedida(a.cuenta);
+        const cuentas = pedida ? [pedida] : almacen.cuentas();
         // `--servidor` fuerza una pasada contra el proveedor: en solo lectura no se hace, y no solo porque la lista blanca lo
         // rechace antes de llegar aquí, sino también por dentro (el cerrojo no depende de quién llame).
         if (a.servidor && !soloLectura) await sincronizador?.alDia?.(cuentas.length === 1 ? cuentas[0].id : null).catch(() => {});
@@ -477,8 +514,8 @@ export function crearMotor({
      * `?despues=<cursor>`, con `siguiente` en la respuesta si hay más. El cursor lo pone y lo lee la API.
      */
     function correos(a = {}) {
-        const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
-        if (a.cuenta && !cuentas.length) throw new FalloApi(`no hay la cuenta «${a.cuenta}»`, 2);
+        const pedida = cuentaPedida(a.cuenta);
+        const cuentas = pedida ? [pedida] : almacen.cuentas();
         const limite = Math.min(Math.max(Number(a.limite ?? 50), 1), 200);
         const pagina = paginaDeLaCopia({
             cuentas, limite, despues: a.despues ?? null, q: a.q ?? a.consulta,
@@ -567,6 +604,8 @@ export function crearMotor({
     async function leer(a = {}) {
         const ids = a.ids?.length ? lista(a.ids) : a.id ? [a.id] : [];
         if (!ids.length) throw new FalloApi("falta id (o ids)", 2);
+        // Una cuenta que no existe es un 404 de la petición, no un error dentro de cada correo de la lista.
+        cuentaPedida(a.cuenta);
         // La MISMA función que decide los permisos: si dice que no hay que marcar, no se marca, venga la forma que venga.
         const marcarLeido = pideMarcarLeido(a);
         const salida = [];
@@ -678,7 +717,9 @@ export function crearMotor({
         const hechos = [];
         const errores = [];
         const pendientes = [];
-        for (const grupo of porCarpetaYCuenta(ids, { cuenta: a.cuenta ?? null, copia: a.copia ?? null })) {
+        const { grupos, faltan } = porCarpetaYCuenta(ids, { cuenta: a.cuenta ?? null, copia: a.copia ?? null });
+        errores.push(...faltan);
+        for (const grupo of grupos) {
             for (const f of grupo.filas) {
                 try {
                     const r = await escribir(grupo.cuenta, "marcar", { ids: [f.id], leido: a.leido, destacado: a.destacado }, async () => {
@@ -710,7 +751,7 @@ export function crearMotor({
                         hechos.push(f.id_c ?? f.id);
                     }
                 } catch (e) {
-                    errores.push({ id: f.id_c ?? f.id, error: String(e.message || e) });
+                    errores.push(errorDe(f.id_c ?? f.id, e));
                 }
             }
         }
@@ -724,20 +765,19 @@ export function crearMotor({
         const pendientes = [];
         // La cuenta se resuelve por su id o por su dirección, y se pasa a la resolución: es lo que hace que `mover` con un `c_` que
         // está en dos buzones mueva el de la cuenta que se pide y no siempre el primero (comprobación del PR #2, 2.7).
-        const soloDe = cuentaReferencia ? cuentaDe(cuentaReferencia)?.id ?? null : null;
-        if (cuentaReferencia && !soloDe) throw new FalloApi(`no hay la cuenta «${cuentaReferencia}»`, 2);
+        const soloDe = cuentaPedida(cuentaReferencia)?.id ?? null;
         for (const id of ids) {
             let f;
             try {
                 f = exigirMensaje(id, { cuenta: soloDe, copia });
             } catch (e) {
                 // Un id que no está en la copia se dice, en vez de contestar 200 con `hechos: []` y dejarlo pasar por hecho.
-                errores.push({ id, error: String(e.message || e) });
+                errores.push({ ...errorDe(id, e), codigo: "no_esta" });
                 continue;
             }
             const cuenta = cuentaDeMensaje(f);
             if (soloDe && cuenta?.id !== soloDe) {
-                errores.push({ id, error: `ese correo no es de la cuenta «${cuentaReferencia}»` });
+                errores.push({ id, error: `ese correo no es de la cuenta «${cuentaReferencia}»`, codigo: "no_esta" });
                 continue;
             }
             try {
@@ -790,7 +830,7 @@ export function crearMotor({
                     hechos.push(f.id_c ?? f.id);
                 }
             } catch (e) {
-                errores.push({ id: f.id_c ?? f.id, error: String(e.message || e) });
+                errores.push(errorDe(f.id_c ?? f.id, e));
             }
         }
         return { hechos, errores, ...(pendientes.length ? { pendientes } : {}) };
@@ -871,7 +911,8 @@ export function crearMotor({
 
     /** Las carpetas de una cuenta (o de todas), con sus no leídos. */
     function carpetas(a = {}) {
-        const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
+        const pedida = cuentaPedida(a.cuenta);
+        const cuentas = pedida ? [pedida] : almacen.cuentas();
         return cuentas.map(c => ({
             cuenta: c.correo,
             carpetas: almacen.carpetas(c.id).map(f => ({
@@ -886,7 +927,7 @@ export function crearMotor({
      * no lo hacían: llamadas por dentro mandaban escrituras con el modo encendido (comprobación del prototipo, §2).
      */
     async function crearCarpeta(a = {}) {
-        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const cuenta = cuentaPedida(a.cuenta) ?? almacen.cuentas()[0];
         if (!cuenta) throw new FalloApi("no hay cuentas", 1);
         const nombre = String(a.nombre ?? "").trim();
         if (!nombre) throw new FalloApi("falta el nombre de la carpeta", 2);
@@ -910,7 +951,8 @@ export function crearMotor({
     }
 
     async function renombrarCarpeta(a = {}) {
-        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const cuenta = cuentaPedida(a.cuenta) ?? almacen.cuentas()[0];
+        if (!cuenta) throw new FalloApi("no hay cuentas", 1);
         const ruta = String(a.carpeta ?? "").trim();
         const nombre = String(a.nombre ?? "").trim();
         if (!ruta || !nombre) throw new FalloApi("faltan la carpeta y el nombre nuevo", 2);
@@ -930,7 +972,8 @@ export function crearMotor({
     }
 
     async function borrarCarpeta(a = {}) {
-        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const cuenta = cuentaPedida(a.cuenta) ?? almacen.cuentas()[0];
+        if (!cuenta) throw new FalloApi("no hay cuentas", 1);
         const ruta = String(a.carpeta ?? "").trim();
         if (!ruta) throw new FalloApi("falta la carpeta", 2);
         const r = await escribir(cuenta, "borrar_carpeta", { carpeta: ruta }, async () => {
@@ -1326,7 +1369,7 @@ export function crearMotor({
 
     /** `enviar`: manda un correo nuevo. Si la instalación retiene los envíos, se queda unos segundos y se puede deshacer. */
     async function enviar(a = {}, contexto = null) {
-        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const cuenta = cuentaPedida(a.cuenta) ?? almacen.cuentas()[0];
         if (!cuenta) throw new FalloApi("no hay cuentas de correo", 1);
         const destinatarios = destinatariosDe(a);
         if (!destinatarios.length) throw new FalloApi("falta a quién enviarlo", 2);
@@ -1475,7 +1518,7 @@ export function crearMotor({
     const envios = (a = {}) => {
         const filas = almacen.enviosDe({
             estado: a.estado ?? null,
-            cuenta: a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null,
+            cuenta: cuentaPedida(a.cuenta)?.id ?? null,
             limite: a.limite ?? 50
         });
         return filas.map(f => ({
@@ -1611,7 +1654,7 @@ export function crearMotor({
      * encargo).
      */
     async function guardarBorrador(a = {}) {
-        const cuenta = cuentaDe(a.cuenta) ?? almacen.cuentas()[0];
+        const cuenta = cuentaPedida(a.cuenta) ?? almacen.cuentas()[0];
         if (!cuenta) throw new FalloApi("no hay cuentas de correo", 1);
         const para = lista(a.para);
         const remitente = remitenteDe(cuenta, a.de);
@@ -1899,7 +1942,7 @@ export function crearMotor({
         const { si, hacer } = limpiarRegla(a, null);
         if (!Object.keys(si).length) throw new FalloApi("una regla necesita al menos una condición (--de, --para, --asunto, --texto…)", 2);
         if (!Object.keys(hacer).length) throw new FalloApi("una regla necesita al menos una acción (--mover, --leido, --destacar…)", 2);
-        return almacen.guardarRegla({ nombre: a.nombre ?? "Regla", cuenta: a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null, si, hacer, activa: !a.desactivar });
+        return almacen.guardarRegla({ nombre: a.nombre ?? "Regla", cuenta: cuentaPedida(a.cuenta)?.id ?? null, si, hacer, activa: !a.desactivar });
     }
 
     function editarRegla(a = {}) {
@@ -1908,7 +1951,7 @@ export function crearMotor({
         const { si, hacer } = limpiarRegla(a, previa);
         return almacen.guardarRegla({
             ...previa, nombre: a.nombre ?? previa.nombre, si, hacer,
-            cuenta: a.cuenta ? cuentaDe(a.cuenta)?.id ?? previa.cuenta : previa.cuenta,
+            cuenta: cuentaPedida(a.cuenta)?.id ?? previa.cuenta,
             activa: a.activar ? true : a.desactivar ? false : previa.activa
         });
     }
@@ -2033,7 +2076,7 @@ export function crearMotor({
     function resolver(a = {}) {
         const id = String(a.id ?? "").trim();
         if (!id) throw new FalloApi("falta el id", 2);
-        const f = almacen.mensaje(id, { ...(a.cuenta ? { cuenta: cuentaDe(a.cuenta)?.id ?? null } : {}), ...(a.copia ? { copia: a.copia } : {}) });
+        const f = almacen.mensaje(id, { ...(a.cuenta ? { cuenta: cuentaPedida(a.cuenta).id } : {}), ...(a.copia ? { copia: a.copia } : {}) });
         if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
         const cuenta = cuentaDeMensaje(f);
         const idC = f.id_c ?? f.id;
@@ -2057,7 +2100,7 @@ export function crearMotor({
     function usos(a = {}) {
         const id = String(a.id ?? "").trim();
         if (!id) throw new FalloApi("falta el id", 2);
-        const f = almacen.mensaje(id, { ...(a.cuenta ? { cuenta: cuentaDe(a.cuenta)?.id ?? null } : {}), ...(a.copia ? { copia: a.copia } : {}) });
+        const f = almacen.mensaje(id, { ...(a.cuenta ? { cuenta: cuentaPedida(a.cuenta).id } : {}), ...(a.copia ? { copia: a.copia } : {}) });
         if (!f) throw new FalloApi(`no hay el correo ${id} en esta instalación`, 1, { http: 404, codigoTexto: "no_esta" });
         const idC = f.id_c ?? f.id;
         if (!memoria) {
@@ -2140,7 +2183,8 @@ export function crearMotor({
         descartar_envio: descartarEnvio,
         /** `borradores`: los que hay en la carpeta de borradores. */
         borradores: (a = {}) => {
-            const cuentas = a.cuenta ? [cuentaDe(a.cuenta)].filter(Boolean) : almacen.cuentas();
+            const pedida = cuentaPedida(a.cuenta);
+            const cuentas = pedida ? [pedida] : almacen.cuentas();
             const salida = [];
             for (const c of cuentas) salida.push(...almacen.listar({ cuenta: c.id, carpeta: "borradores", n: Math.min(Number(a.limite ?? 20), 100) }));
             return salida.map(f => ({ ...filaParaAgente(f), borrador: true }));
@@ -2149,7 +2193,12 @@ export function crearMotor({
         responder: (a = {}, contexto = null) => enviar(a, contexto),
         reenviar: (a = {}, contexto = null) => enviar(a, contexto),
         /** `al_dia`: sincronizar ahora (la web lo pide al volver, y la CLI al empezar). */
-        al_dia: async (a = {}) => (sincronizador ? await sincronizador.alDia(a.cuenta ? cuentaDe(a.cuenta)?.id ?? null : null) : { aviso: "este motor no tiene sincronizador" }),
+        al_dia: async (a = {}) => {
+            // La cuenta se comprueba antes que nada: una que no existe es un 404, no «sincronizar todas» (lo que salió al probar
+            // la app contra el servidor de verdad).
+            const pedida = cuentaPedida(a.cuenta);
+            return sincronizador ? await sincronizador.alDia(pedida?.id ?? null) : { aviso: "este motor no tiene sincronizador" };
+        },
         /** `salud`: lo que cuenta `/salud` de la API. */
         salud: () => ({
             ok: true,
@@ -2178,7 +2227,31 @@ export function crearMotor({
         if (prohibido(accion, argumentos)) throw noSePuedeEscribir(accion);
         const faltan = (OBLIGATORIO[accion] ?? []).filter(k => argumentos[k] === undefined || argumentos[k] === null || argumentos[k] === "");
         if (faltan.length) throw new FalloApi(`falta ${faltan.map(k => `«${k}»`).join(" y ")}`, 2);
-        return await fn(argumentos, contexto);
+        return algoHecho(accion, await fn(argumentos, contexto));
+    }
+
+    /**
+     * Una escritura sobre varios correos (`mover`, `marcar`, `etiquetar` y lo que va por ellas: archivar, borrar, destacar…) que no
+     * hizo **ninguno** no es un éxito: contestaba 200 con `{ hechos: [], errores: [...] }` y quien no miraba `errores` lo daba por
+     * hecho (lo que salió al probar la app). Ahora es un error del §5 con el detalle por correo en `detalle`: **404 `no_esta`** si
+     * ninguno estaba en la copia, y **422 `no_se_hizo`** si estaban y el proveedor (o el servidor) no pudo. Si se hizo una parte, o
+     * lo que no se hizo se quedó en la cola (`pendientes`), sigue siendo 200 con `hechos` y `errores` como siempre.
+     *
+     * Va aquí, a la salida de la acción, y no dentro de `marcar` ni de `accionAccion`: las reglas las llaman por dentro y miran
+     * `hechos` y `errores` ellas mismas. Y al lanzar, la `Idempotency-Key` se suelta (`api.mjs`): no se hizo nada, así que el
+     * reintento lo vuelve a intentar de verdad.
+     */
+    function algoHecho(accion, r) {
+        if (!esObjeto(r) || !Array.isArray(r.hechos) || !Array.isArray(r.errores)) return r;
+        if (r.hechos.length || r.pendientes?.length || !r.errores.length) return r;
+        const noEsta = r.errores.every(e => e?.codigo === "no_esta");
+        const cuantos = r.errores.length;
+        const primero = r.errores[0]?.error ?? "sin motivo";
+        throw new FalloApi(
+            cuantos === 1 ? `«${accion}» no se hizo: ${primero}` : `«${accion}» no se hizo en ninguno de los ${cuantos} correos (el primero: ${primero})`,
+            1,
+            { http: noEsta ? 404 : 422, codigoTexto: noEsta ? "no_esta" : "no_se_hizo", detalle: { hechos: [], errores: r.errores } }
+        );
     }
 
     /** El enganche del sincronizador: correo nuevo en Recibidos → reglas (y después, aquí, lo que venga). */
