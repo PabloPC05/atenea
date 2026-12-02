@@ -14,6 +14,13 @@
 //   · `expression()`, `behavior` y `-moz-binding` (ejecutables en navegadores viejos), `zoom` (lo manda la web) y las reglas
 //     para el modo oscuro (el correo se ve siempre como un papel claro).
 //
+// Y, además de lo anterior, **el texto que el filtro no entiende no se emite**: un selector o una condición de `@media` solo pasan si
+// no llevan barras invertidas, llaves, `;` ni `@`, y si sus comillas, paréntesis y corchetes cierran bien (con la misma disciplina
+// de pila que el navegador); y de las funciones de un valor solo valen las de una lista corta (colores, `calc`, degradados,
+// transformaciones, filtros de color…). Es lo que hace que lo que el filtro parte y lo que el navegador lee sea lo mismo: un
+// selector como `.a\" ; background:image-set("…")` es, para el navegador, una declaración, y para un filtro de texto, solo un
+// selector. Aparte, la web vuelve a mirar el CSS ya limpio con el propio navegador antes de ponerlo (`componentes/CorreoHtml.tsx`).
+//
 // Y se queda lo de siempre: colores, tipos de letra del sistema, márgenes, anchuras, tablas, bordes, `@media` de pantalla.
 
 export type CssLimpio = {
@@ -27,7 +34,21 @@ const VACIO: CssLimpio = { css: "", remotas: 0 };
 /** Funciones de CSS que piden algo de fuera o ejecutan: `url` va aparte (se admite en un caso). */
 const FUNCIONES_DE_FUERA = /(?:^|[^a-z0-9_-])(?:-(?:webkit|moz|o|ms)-)?(?:image-set|cross-fade|element|paint|image|src|expression)\s*\(/i;
 const URL_EN_VALOR = /url\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*?))\s*\)/gi;
-const ALTO_DE_VENTANA = /(?:^|[^a-z0-9_.-])-?(?:\d+\.?\d*|\.\d+)(?:vh|vmin|vmax|dvh|svh|lvh|vb)(?![a-z])/i;
+const ALTO_DE_VENTANA = /(?:^|[^a-z0-9_.-])-?(?:\d+\.?\d*|\.\d+)(?:vh|vmin|vmax|dvh|svh|lvh|vb|cqh|cqb|cqmin|cqmax)(?![a-z])/i;
+/**
+ * Las únicas funciones que puede llevar un valor (sin el prefijo del fabricante). Todo lo demás (`attr()`, `if()`, `env()`,
+ * `image()`, `image-set()`, `src()`, `element()`, `paint()`, `cross-fade()`, `anchor()`, las que se inventen mañana…) se va. `url()` va aparte.
+ */
+const FUNCIONES_ADMITIDAS = new Set([
+    "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color", "color-mix", "light-dark",
+    "calc", "min", "max", "clamp", "var", "abs", "sign", "round", "mod", "rem", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp",
+    "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient",
+    "translate", "translatex", "translatey", "translatez", "translate3d", "scale", "scalex", "scaley", "scalez", "scale3d", "rotate", "rotatex", "rotatey", "rotatez", "rotate3d",
+    "skew", "skewx", "skewy", "matrix", "matrix3d", "perspective",
+    "blur", "brightness", "contrast", "drop-shadow", "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia",
+    "counter", "counters", "cubic-bezier", "steps", "rect", "inset", "circle", "ellipse", "polygon", "repeat", "minmax", "fit-content"
+]);
+const MAXIMO_DE_SELECTOR = 600;
 const PROPIEDADES_PROHIBIDAS = new Set(["behavior", "-moz-binding", "-ms-behavior", "-webkit-behavior", "zoom"]);
 /** Propiedades donde una imagen `https:` es aceptable (cuando se pide). En cualquier otra, un `url()` se va. */
 const FONDOS = new Set(["background", "background-image"]);
@@ -76,6 +97,46 @@ function partirPorNivel(texto: string, separador: string): string[] {
 /** ¿Una imagen que viene dentro del propio correo? No pide nada a nadie. */
 const esImagenDentro = (url: string): boolean => /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|svg\+xml)[;,]/i.test(url.trim());
 
+
+/** Espacios, saltos y tabuladores a un solo espacio: una cadena con un salto es, para el navegador, una cadena rota. */
+const aplanar = (texto: string): string => texto.replace(/[\u0000-\u0008\u000b\u000e-\u001f\u007f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, "").replace(/\s+/g, " ").trim();
+
+/**
+ * ¿Cierran bien las comillas, los paréntesis y los corchetes? Con la disciplina del navegador: dentro de unos paréntesis, un `]`
+ * suelto no cierra nada y un `(` sin cerrar se come el resto. Aquí no se admite nada de eso: cada cierre es el de la última
+ * apertura, y no queda ninguna abierta. Sin barras invertidas (ya descartadas antes), las cadenas acaban en su comilla.
+ */
+function equilibrado(texto: string): boolean {
+    const pila: string[] = [];
+    let comilla = "";
+    for (const c of texto) {
+        if (comilla) {
+            if (c === comilla) comilla = "";
+            continue;
+        }
+        if (c === '"' || c === "'") comilla = c;
+        else if (c === "(" || c === "[") pila.push(c === "(" ? ")" : "]");
+        else if (c === ")" || c === "]") {
+            if (pila.pop() !== c) return false;
+        }
+    }
+    return !comilla && pila.length === 0;
+}
+
+/** Un selector que se puede escribir tal cual en la hoja de salida: sin nada que el navegador lea distinto a como lo parte este filtro. */
+function selectorSeguro(crudo: string): string {
+    const selector = aplanar(crudo);
+    if (!selector || selector.length > MAXIMO_DE_SELECTOR) return "";
+    if (/[\\;{}@`]/.test(selector)) return "";
+    return equilibrado(selector) ? selector : "";
+}
+
+/** Las funciones de un valor (sin las cadenas ni el prefijo del fabricante): `calc(…)` → `calc`. */
+function funcionesDe(valor: string): string[] {
+    const sinCadenas = valor.replace(/"[^"]*"|'[^']*'/g, '""');
+    return Array.from(sinCadenas.matchAll(/([a-z_-][a-z0-9_-]*)\s*\(/gi), (m) => (m[1] as string).toLowerCase().replace(/^-(?:webkit|moz|o|ms)-/, ""));
+}
+
 /**
  * Una declaración (`color: red`). Devuelve el texto limpio, o `""` si no pasa. `remotas` suma lo que se dejó sin pedir.
  */
@@ -83,7 +144,7 @@ function limpiarDeclaracion(cruda: string, imagenes: boolean, cuenta: { remotas:
     const corte = cruda.indexOf(":");
     if (corte <= 0) return "";
     const propiedad = cruda.slice(0, corte).trim().toLowerCase();
-    let valor = cruda.slice(corte + 1).trim();
+    let valor = aplanar(cruda.slice(corte + 1));
     if (!propiedad || !valor) return "";
     if (!/^(?:--[a-z0-9_-]+|-?[a-z][a-z0-9-]*)$/.test(propiedad)) return "";
     if (PROPIEDADES_PROHIBIDAS.has(propiedad)) return "";
@@ -91,12 +152,16 @@ function limpiarDeclaracion(cruda: string, imagenes: boolean, cuenta: { remotas:
     if (/\\/.test(valor)) return "";
     // Una llave dentro de una declaración es CSS anidado o un intento de salirse de la regla.
     if (/[{}]/.test(valor)) return "";
+    // Comillas, paréntesis y corchetes que no cierran: el navegador y este filtro no leerían lo mismo (ver arriba).
+    if (!equilibrado(valor)) return "";
 
     const importante = /\s*!\s*important\s*$/i.test(valor);
     if (importante) valor = valor.replace(/\s*!\s*important\s*$/i, "").trim();
     const minusculas = valor.toLowerCase();
 
     if (FUNCIONES_DE_FUERA.test(minusculas) || /javascript:|vbscript:/.test(minusculas)) return "";
+    // Y de las funciones que quedan, solo las de la lista (menos `url`, que se mira más abajo).
+    if (funcionesDe(valor).some((nombre) => nombre !== "url" && !FUNCIONES_ADMITIDAS.has(nombre))) return "";
     if (propiedad === "position" && /^(?:-webkit-)?(?:fixed|sticky)\b/.test(minusculas)) return "";
     if (ALTO_DE_VENTANA.test(minusculas)) return "";
 
@@ -156,6 +221,12 @@ function bloquesDe(css: string): Bloque[] {
             i += 1;
             continue;
         }
+        if (c === "\\" && i + 1 < css.length) {
+            // Una barra invertida escapa lo que sigue (un `\"` no abre una cadena, un `\{` no abre un bloque), igual que en el navegador.
+            preludio += c + (css[i + 1] as string);
+            i += 2;
+            continue;
+        }
         if (c === '"' || c === "'") {
             comilla = c;
             preludio += c;
@@ -205,6 +276,8 @@ function bloquesDe(css: string): Bloque[] {
 /** Una consulta de `@media` que se admite: de pantalla, sin referencias a fuera y sin el modo oscuro. */
 function mediaAdmitida(consulta: string): boolean {
     const texto = consulta.toLowerCase();
+    // Lo que se escribe en una condición de pantalla (`screen and (max-width: 480px)`), y nada más: sin llaves, `;`, `@`, barras ni cadenas.
+    if (!/^[a-z0-9\s,()\-:.<>=/%_]+$/.test(texto) || !equilibrado(texto)) return false;
     if (/url\s*\(|\\|@|prefers-color-scheme|forced-colors|prefers-contrast/.test(texto)) return false;
     // `print` solo: no aplica a la pantalla.
     return !/^\s*print\s*$/.test(texto);
@@ -224,19 +297,29 @@ export function limpiarHoja(texto: string, { imagenes = false }: { imagenes?: bo
         if (bloque.preludio.startsWith("@")) {
             const nombre = /^@([a-z-]+)/i.exec(bloque.preludio)?.[1]?.toLowerCase();
             if (nombre !== "media") continue;
-            const consulta = bloque.preludio.slice("@media".length).trim();
+            const consulta = aplanar(bloque.preludio.slice("@media".length));
             if (!mediaAdmitida(consulta)) continue;
             const dentro = limpiarHoja(bloque.cuerpo, { imagenes });
             remotas += dentro.remotas;
             if (dentro.css) salida.push(`@media ${consulta} { ${dentro.css} }`);
             continue;
         }
-        const selector = bloque.preludio;
-        // Un selector vacío o con una arroba o una llave no es una regla de estilo.
-        if (!selector || /[@{}]/.test(selector)) continue;
+        // Un selector vacío, con una arroba, una llave, una barra invertida o sin cerrar bien no es una regla de estilo que se pueda copiar.
+        const selector = selectorSeguro(bloque.preludio);
+        if (!selector) continue;
         const declaraciones = limpiarDeclaraciones(bloque.cuerpo, { imagenes });
         remotas += declaraciones.remotas;
         if (declaraciones.css) salida.push(`${selector} { ${declaraciones.css} }`);
     }
     return { css: salida.join("\n"), remotas };
+}
+
+/**
+ * ¿Admite el filtro esta declaración **tal como la entiende el navegador**? La segunda mirada: la web vuelve a leer con el propio
+ * navegador el CSS ya limpio y le pasa a cada declaración que éste ha entendido el mismo filtro que a la primera. Si el filtro y el
+ * navegador leyeran algo distinto, lo que sobra se quita aquí, antes de que nada se ponga en el marco.
+ */
+export function declaracionAdmitida(propiedad: string, valor: string, imagenes = false): boolean {
+    if (!String(valor ?? "").trim()) return true;
+    return limpiarDeclaraciones(`${propiedad}: ${valor}`, { imagenes }).css !== "";
 }

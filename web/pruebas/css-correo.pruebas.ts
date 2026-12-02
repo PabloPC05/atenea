@@ -110,3 +110,71 @@ describe("las hojas de un correo", () => {
         expect(limpiarHoja("{{{ ;;; }}}").css).toBe("");
     });
 });
+
+describe("lo que el filtro no entiende no se emite (el navegador y el filtro tienen que leer lo mismo)", () => {
+    const hoja = (css: string, imagenes = false) => limpiarHoja(css, { imagenes }).css;
+
+    it("un selector con barra invertida, llaves, `;` o arroba no pasa: es lo que desincronizaba al filtro con el navegador", () => {
+        // Para el navegador, `\"` es una comilla escapada y lo que sigue una declaración; para un filtro de texto, una cadena.
+        expect(hoja('.a{x:[} ]\\" ; background:image-set("https://avisar.example/a.gif" 1x); " { color:red }')).not.toMatch(/image-set/);
+        for (const selector of ['.t\\"x;y"', ".t\\{x", ".t@x", ".t`x`"]) {
+            expect(hoja(`${selector}{color:red}`), selector).toBe("");
+        }
+        // Un `;` suelto corta el selector (como una at-regla): lo que sigue es otra regla, ya limpia, y lo de antes no sale.
+        expect(hoja(".t;.u{color:red}")).toBe(".u { color: red }");
+        expect(hoja(".a .b > p, h1.c:hover { color: red }")).toBe(".a .b > p, h1.c:hover { color: red }");
+        expect(hoja('a[href^="https://ejemplo.org"] { color: red }')).toBe('a[href^="https://ejemplo.org"] { color: red }');
+    });
+
+    it("comillas, paréntesis y corchetes que no cierran bien (en selector, valor o condición) no pasan", () => {
+        expect(hoja(".t:is(.a { color: red }")).toBe("");
+        expect(hoja('.t[x="a { color: red }')).toBe("");
+        expect(hoja(".t:is([.a) { color: red }")).toBe("");
+        expect(hoja(".a { x: ( ; color: red }")).not.toMatch(/x:/);
+        expect(limpiarDeclaraciones("x: [; color: red").css).toBe("color: red");
+        expect(limpiarDeclaraciones("font-family: \"Una (rara\"; color: red").css).toBe('font-family: "Una (rara"; color: red');
+        // Un `(` sin cerrar se come el resto, también para el navegador: todo es un solo valor y no pasa.
+        expect(limpiarDeclaraciones("margin: (1px; color: red").css).toBe("");
+    });
+
+    it("un salto de línea dentro de una cadena no la separa del resto: los saltos se aplanan", () => {
+        expect(limpiarDeclaraciones('font-family: "a\nb", serif').css).toBe('font-family: "a b", serif');
+        expect(hoja('.t[x="\n"] { color: red }')).toBe('.t[x=" "] { color: red }');
+    });
+
+    it("una condición de `@media` solo lleva lo de una pantalla: sin llaves, `;`, `@`, barras, cadenas ni nada sin cerrar", () => {
+        expect(hoja("@media screen and (max-width: 480px) { .t { color: red } }")).toBe("@media screen and (max-width: 480px) { .t { color: red } }");
+        for (const consulta of ["(x{) ", "(x;color:red;)", "([) ", "screen and (min-width:\"1px\")", "(x) and @import", "screen\\and"]) {
+            expect(hoja(`@media ${consulta} { .t { color: red } }`), consulta).toBe("");
+        }
+    });
+
+    it("de las funciones de un valor solo valen las de la lista: `attr()`, `if()`, `env()`, `image()`, `anchor()`…", () => {
+        for (const malo of [
+            "background-image: attr(title type(<url>))",
+            "content: attr(title url)",
+            "background: if(style(--x: 1): red; else: blue)",
+            "width: env(safe-area-inset-left)",
+            "background: image(\"x.gif\")",
+            "top: anchor(--a top)",
+            "background: paint(x)",
+            "width: una-funcion-nueva(1)"
+        ]) {
+            expect(limpiarDeclaraciones(malo).css, malo).toBe("");
+        }
+        expect(limpiarDeclaraciones("width: calc(100% - 2 * var(--x, 4px)); color: rgb(0 0 0 / .5); background: linear-gradient(to right, #fff, #000)").css).toBe(
+            "width: calc(100% - 2 * var(--x, 4px)); color: rgb(0 0 0 / .5); background: linear-gradient(to right, #fff, #000)"
+        );
+        expect(limpiarDeclaraciones('font-family: "Una (rara)", serif; -webkit-transform: translate(1px, 2px)').css).toBe('font-family: "Una (rara)", serif; -webkit-transform: translate(1px, 2px)');
+    });
+
+    it("las unidades de contenedor que caen a la ventana (`cqh`…) también se van", () => {
+        expect(limpiarDeclaraciones("height: 400cqh; min-height: 100cqmin; width: 100cqw").css).toBe("width: 100cqw");
+    });
+
+    it("una barra invertida escapa lo que sigue también al partir la hoja", () => {
+        // `\{` no abre un bloque: el selector entero es `.a\{ color: red } .b` (con barra y llave: no pasa) y el bloque, el de después.
+        expect(hoja(".a\\{ color: red } .b { color: blue }")).toBe("");
+        expect(hoja(".a { color: red } .b\\{ x } .c { color: blue }")).toBe(".a { color: red }");
+    });
+});

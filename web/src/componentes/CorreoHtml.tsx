@@ -20,10 +20,16 @@
 // cuando el marco ha cargado (`style.cssText` y una hoja adoptada): la CSP de la suite (`style-src 'self'`) no controla el CSSOM,
 // así que no hizo falta aflojarla. Sin ningún `style="…"` en el marcado, el navegador no avisa de nada.
 //
+// Y antes de ponerlo, **el navegador lo vuelve a leer** y se le pasa de nuevo el filtro a lo que él ha entendido (no al texto): las
+// reglas en una hoja que aún no está en ningún documento (no pide nada a nadie), el `style` en un elemento suelto. Es la segunda
+// valla del CSS, por si un filtro de texto y un navegador leyeran algo distinto (con el banco hostil de `pruebas/hostil/` salió uno:
+// un selector con `\"` que para el navegador era una declaración con `image-set()` y que **salía a la red** sin la CSP).
+//
 // Después se mide el correo y se ajusta el marco a su alto (sin scroll dentro del scroll de la página); si es más ancho que el
 // marco (un boletín de 640 px en un móvil), se encoge entero para que quepa.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { declaracionAdmitida } from "../modelo/css-correo";
 import { documentoDelMensaje } from "../modelo/correo-html";
 import { prefijoWeb } from "../modelo/rutas";
 
@@ -40,14 +46,58 @@ export function altoEstimado(texto: string, lineas = 1): number {
 
 type Estilos = { estilos: string[]; hoja: string; cuerpo: string };
 
-/** Pone el CSS ya limpio del correo en su documento, por el CSSOM (que la CSP no controla). */
-export function aplicarEstilos(doc: Document, { estilos, hoja, cuerpo }: Estilos): void {
+/** Quita de un estilo (de una regla o de un elemento) lo que el filtro no admite tal como el navegador lo ha entendido. */
+function vetarEstilo(estilo: CSSStyleDeclaration, imagenes: boolean): void {
+    for (let i = estilo.length - 1; i >= 0; i -= 1) {
+        const propiedad = estilo[i] as string;
+        if (!declaracionAdmitida(propiedad, estilo.getPropertyValue(propiedad), imagenes)) estilo.removeProperty(propiedad);
+    }
+}
+
+/**
+ * La segunda mirada a las reglas de una hoja, ya leídas por el navegador (una hoja que aún no está puesta en ningún documento no
+ * pide nada a nadie): solo se quedan reglas de estilo y `@media`, sin reglas anidadas y con las declaraciones que el filtro admite.
+ */
+function vetarReglas(lista: { length: number; [i: number]: CSSRule | undefined }, borrar: (i: number) => void, imagenes: boolean): void {
+    for (let i = lista.length - 1; i >= 0; i -= 1) {
+        const regla = lista[i] as CSSRule;
+        const tipo = regla.constructor.name;
+        if (tipo === "CSSStyleRule") {
+            const estilo = regla as CSSStyleRule;
+            while (estilo.cssRules && estilo.cssRules.length > 0) estilo.deleteRule(0);
+            vetarEstilo(estilo.style, imagenes);
+            if (estilo.style.length === 0) borrar(i);
+        } else if (tipo === "CSSMediaRule") {
+            const media = regla as CSSMediaRule;
+            vetarReglas(media.cssRules, (j) => media.deleteRule(j), imagenes);
+            if (media.cssRules.length === 0) borrar(i);
+        } else {
+            borrar(i);
+        }
+    }
+}
+
+/** El estilo de un elemento: se lee en uno que no está en ningún documento, se vetan sus declaraciones y solo entonces se copia. */
+function ponerEstilo(doc: Document, elemento: HTMLElement, css: string, imagenes: boolean): void {
+    const aparte = doc.createElement("div");
+    aparte.style.cssText = css;
+    vetarEstilo(aparte.style, imagenes);
+    elemento.style.cssText = aparte.style.cssText;
+}
+
+/**
+ * Pone el CSS ya limpio del correo en su documento, por el CSSOM (que la CSP no controla). Antes de ponerlo, el navegador lo
+ * vuelve a leer y se vuelve a pasar por el filtro **lo que el navegador ha entendido** (no el texto): ni una declaración, ni una
+ * regla que el filtro de texto no viera llega al marco.
+ */
+export function aplicarEstilos(doc: Document, { estilos, hoja, cuerpo }: Estilos, { imagenes = false }: { imagenes?: boolean } = {}): void {
     if (hoja) {
         try {
             const Hoja = doc.defaultView?.CSSStyleSheet;
             if (Hoja && "adoptedStyleSheets" in doc) {
                 const nueva = new Hoja();
                 nueva.replaceSync(hoja);
+                vetarReglas(nueva.cssRules, (i) => nueva.deleteRule(i), imagenes);
                 doc.adoptedStyleSheets = [nueva];
             }
         } catch {
@@ -55,10 +105,10 @@ export function aplicarEstilos(doc: Document, { estilos, hoja, cuerpo }: Estilos
         }
     }
     const raiz = doc.querySelector("body");
-    if (cuerpo && raiz) raiz.style.cssText = cuerpo;
+    if (cuerpo && raiz) ponerEstilo(doc, raiz, cuerpo, imagenes);
     for (const elemento of Array.from(doc.querySelectorAll<HTMLElement>("[data-e]"))) {
         const css = estilos[Number(elemento.getAttribute("data-e"))];
-        if (css) elemento.style.cssText = css;
+        if (css) ponerEstilo(doc, elemento, css, imagenes);
     }
 }
 
@@ -137,7 +187,7 @@ function CorreoEnMarco({ texto, html, etiqueta }: { texto: string; html: string;
         const elemento = marco.current;
         const doc = elemento?.contentDocument;
         if (!elemento || !doc?.documentElement) return;
-        aplicarEstilos(doc, { estilos, hoja, cuerpo });
+        aplicarEstilos(doc, { estilos, hoja, cuerpo }, { imagenes });
 
         let pendiente = false;
         const ajustar = () => {

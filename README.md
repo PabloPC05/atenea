@@ -50,8 +50,15 @@ npm ci
 npm run pruebas                       # unitarias (vitest, jsdom)
 npm run build                         # dist/ (lo que sirve el servidor)
 npm run pruebas:e2e                   # de punta a punta (Playwright, contra el juguete del puerto 8799)
+npm run pruebas:hostil                 # el banco de correos hostiles contra el marco del correo (Chromium, ver abajo)
 npm run pruebas:origenes               # dos dominios, con la puerta de verdad, Caddy y Archivos (ver abajo)
 ```
+
+`pruebas:hostil` es el ataque al marco en el que se ve el HTML de un correo (`sandbox="allow-same-origin"`, sin scripts, y el filtro
+propio de CSS): unos 185 correos hostiles (CSS disfrazado, at-reglas y propiedades nuevas, `:visited`, SVG, MathML, mutaciones de HTML,
+`meta refresh`, `base`, formularios, enlaces con `target`…) se abren en la web de verdad y se toca todo lo de dentro. Se comprueba que no
+corre nada, que no sale ninguna petición (ni siquiera sin la CSP, en una página sin política), que la página de fuera queda igual y que el
+CSS que le llega al marco, mirado con el propio motor, no trae nada que no debía. El banco está en `web/pruebas/hostil/corpus.ts`.
 
 `pruebas:origenes` monta de verdad el contrato v0.7: Chromium con una passkey virtual, Caddy con `panel.localhost` (la web, con otra web
 de juguete en `/` y la puerta en `/atenea/`) y `nube.localhost` (la API), la puerta de verdad, este servidor y el de Archivos. Hace
