@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
-import { CSP, crearWeb, fechaLegible, tamanoLegible } from "../src/web.mjs";
+import { CSP, CSP_VISTA_PREVIA, crearWeb, fechaLegible, tamanoLegible } from "../src/web.mjs";
 import { conServidor, pdfConTexto } from "./apoyo.mjs";
 
 /** Una carpeta temporal propia de la prueba (se borra al terminar). */
@@ -325,6 +325,17 @@ test("la vista previa no la contesta la web: va firmada como el resto de la API"
   assert.equal((await vista.json()).error.codigo, "ruta_desconocida");
 });
 
+test("la vista previa lleva la CSP de la suite, con `frame-ancestors 'self'` para que la web la enseñe", async () => {
+  // La vista previa se enseña dentro de un `<iframe>` de la misma web. Con la política de la suite tal cual
+  // (`frame-ancestors 'none'`) Chromium se niega a pintar el documento en el marco: el PDF se queda en blanco. Así que
+  // lleva la misma política, salvo esa directiva, que pasa de «nadie» a «el mismo origen»: nada de fuera ni en línea se
+  // sigue permitiendo, y otra web no la puede enmarcar.
+  const sinLoDelMarco = (politica) => politica.replace(/; frame-ancestors [^;]+$/, "");
+  assert.equal(sinLoDelMarco(CSP_VISTA_PREVIA), sinLoDelMarco(CSP), "la misma política, sin contar el marco");
+  assert.match(CSP_VISTA_PREVIA, /; frame-ancestors 'self'$/, "la web la puede enseñar en su <iframe>");
+  assert.match(CSP, /; frame-ancestors 'none'$/, "y la app no se deja enmarcar por nadie");
+});
+
 test("la vista previa, firmada: el PDF en línea, lo que ejecuta no, y sin permiso no hay documento", async () => {
   // Antes se servía antes de la firma: `GET /ver/<id>` con `X-Atenea-Ruta-Original: /archivos/ver/<id>` devolvía los
   // bytes de un documento sin sesión, sin firma y sin permisos. Ahora es una lectura más de la API.
@@ -350,6 +361,8 @@ test("la vista previa, firmada: el PDF en línea, lo que ejecuta no, y sin permi
       assert.equal(bien.cabeceras.get("content-type"), "application/pdf");
       assert.match(bien.cabeceras.get("content-disposition") ?? "", /^inline;/);
       assert.equal(bien.cabeceras.get("x-atenea-id"), id);
+      assert.equal(bien.cabeceras.get("content-security-policy"), CSP_VISTA_PREVIA, "la política de la suite, sin el marco");
+      assert.equal(bien.cabeceras.get("referrer-policy"), "same-origin");
       assert.match(bien.texto, /^%PDF-/);
     }
 

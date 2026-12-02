@@ -166,6 +166,46 @@ test.describe('navegar', () => {
     expect(await page.getByRole('heading', { name: 'tasa.pdf', level: 1 }).isVisible()).toBe(true);
   });
 
+  test('la vista previa lleva la CSP de la suite sin cerrarse a la propia web, y se sigue viendo', async ({ page, request }) => {
+    // La vista previa se enseña **dentro de un `<iframe>`** de la misma web. Con la política de la suite tal cual
+    // (`frame-ancestors 'none'`) Chromium no pinta el documento en el marco («Framing … violates the following Content
+    // Security Policy directive: "frame-ancestors 'none'". The request has been blocked»): el visor del PDF se queda en
+    // blanco. Lleva la misma política, salvo esa directiva, que pasa a «el mismo origen», y `Referrer-Policy` como el
+    // resto.
+    const vistas: { politica: string; referente: string }[] = [];
+    const quejas: string[] = [];
+    page.on('response', (respuesta) => {
+      if (!respuesta.url().includes('/ver/')) return;
+      const cabeceras = respuesta.headers();
+      vistas.push({ politica: cabeceras['content-security-policy'] ?? '', referente: cabeceras['referrer-policy'] ?? '' });
+    });
+    page.on('console', (mensaje) => {
+      if (mensaje.type() === 'error' && /content security policy|frame-ancestors|refused to/i.test(mensaje.text())) quejas.push(mensaje.text());
+    });
+
+    // El PDF (en su `<iframe>`) y una imagen (en un `<img>`): los dos piden la vista previa.
+    await page.goto('/archivos/Universidad/tasa.pdf');
+    await expect(page.locator('iframe[title="Vista previa de tasa.pdf"]')).toBeVisible();
+    await page.goto('/archivos/Fotos/viaje.png');
+    const imagen = page.locator('img[alt="Vista previa de viaje.png"]');
+    await expect.poll(() => imagen.evaluate((uno) => (uno as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+
+    // Y el texto, por la vista previa tal cual (lo que se sirve en línea es `text/plain`).
+    const documento = await request.get('/api/v1/archivos/id?ruta=Universidad/acta.txt');
+    const { id } = (await documento.json()) as { id: string };
+    await page.goto(`/archivos/ver/${id}`);
+    expect(await page.evaluate(() => document.body.innerText)).toContain('Acta de la reunion del 12 de noviembre');
+
+    expect(vistas.length, 'las tres vistas previas pasan por /ver').toBeGreaterThanOrEqual(3);
+    for (const vista of vistas) {
+      expect(vista.politica, 'la política de la suite, con el marco abierto a la propia web').toContain("default-src 'self'");
+      expect(vista.politica).toContain("frame-ancestors 'self'");
+      expect(vista.politica, 'nunca `frame-ancestors none`: la web dejaría de ver el PDF').not.toContain("frame-ancestors 'none'");
+      expect(vista.referente).toBe('same-origin');
+    }
+    expect(quejas, 'ni una queja de la CSP en la consola').toEqual([]);
+  });
+
   test('una imagen se ve en la vista previa', async ({ page }) => {
     await page.goto('/archivos/Fotos/viaje.png');
     const imagen = page.locator('img[alt="Vista previa de viaje.png"]');

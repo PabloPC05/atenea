@@ -381,7 +381,7 @@ diga una cabecera que la puerta no firma. Lo primero que se mira en una petició
 - `GET /ver/<id>` → la vista previa de un documento **en línea**: PDF, imágenes y texto. Va **firmada** y con el permiso
   `leer`, igual que `GET /descargar`; la pinta la web (es una página) pero la firma se comprueba donde se comprueban
   todas. SVG y HTML no (**415**): se ejecutarían en el origen de la suite. Si el documento no existe o está en la
-  papelera, 404.
+  papelera, 404. Lleva la **CSP** de la suite y `Referrer-Policy: same-origin`, como el resto (ver más abajo).
 - La **web** (`/archivos/…`): la puerta quita el prefijo y deja `X-Atenea-Ruta-Original: /archivos/…`. Por esa cabecera el
   servidor sabe que la petición es de la web y contesta los estáticos (con su tipo y su caché), el `index.html` para
   cualquier otra ruta —así un enlace directo a una carpeta o a un archivo se puede recargar y la web decide qué enseñar— o
@@ -394,8 +394,13 @@ diga una cabecera que la puerta no firma. Lo primero que se mira en una petició
   `carpeta`, `archivo` o `nada`. Una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo, y la web lo
   lee al arrancar: si es una carpeta, la lista sin preguntar por `/id?ruta=` (que contestaba 422), y si es un archivo, lo
   abre. Los estáticos llevan su tipo y su caché; el `index.html`, `no-store`.
-- Todo lo que sirve la web lleva la **CSP** de `web-comun.md`: `default-src 'self'; script-src 'self'; style-src 'self';
-  img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'`. Nada de fuera y nada en línea.
+- Todo lo que sirve la web lleva la **CSP** de `web-comun.md` y `Referrer-Policy: same-origin`: los estáticos, el
+  `index.html`, la página del enlace y la vista previa. La de las páginas es
+  `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'`:
+  nada de fuera, nada en línea y que nadie enmarque la app. La **vista previa** (`/ver/<id>`) lleva la misma, salvo
+  `frame-ancestors`, que baja a `'self'`: la web la enseña dentro de un `<iframe>` suyo y con `'none'` el navegador no
+  pinta el documento en el marco (el visor del PDF se queda en blanco; comprobado en Chromium). `'self'` sigue sin dejar
+  que la enmarque otra web.
 
 La web se construye aparte (`web/`, con Vite) y sus estáticos se buscan en `ATENEA_ARCHIVOS_WEB` (por defecto, `web/dist`
 del repositorio; en la imagen de Docker y en el paquete de NixOS, la suya). Si no está construida, las rutas de la web
@@ -618,7 +623,7 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
 | `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |
-| `pruebas/web.test.mjs` | La web: los estáticos (con su nombre codificado y sin enlaces simbólicos), el `<base>` y el `<meta>` de lo que se sabe de la ruta, la vista previa (y que SVG y HTML no se sirven en línea), la página del enlace en su ruta canónica y por el ID del documento, el 404 de un estático que falta, la CSP y lo que no es de la web. |
+| `pruebas/web.test.mjs` | La web: los estáticos (con su nombre codificado y sin enlaces simbólicos), el `<base>` y el `<meta>` de lo que se sabe de la ruta, la vista previa (y que SVG y HTML no se sirven en línea), la página del enlace en su ruta canónica y por el ID del documento, el 404 de un estático que falta, la CSP (también la de la vista previa, con el marco abierto a la propia web) y lo que no es de la web. |
 
 ---
 

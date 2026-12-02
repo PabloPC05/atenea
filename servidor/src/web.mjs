@@ -23,7 +23,17 @@ import { disposicion, tipoDe } from "./http.mjs";
 import { absolutaDe, nombreDe } from "./rutas.mjs";
 
 /** La política de seguridad de la suite (web-comun): nada de fuera y nada en línea. */
-export const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'";
+const CSP_SIN_MARCO = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'";
+
+/** La de las páginas de la app: además, que nadie la enmarque. */
+export const CSP = `${CSP_SIN_MARCO}; frame-ancestors 'none'`;
+
+/**
+ * La de la vista previa: la misma, salvo `frame-ancestors`, que pasa de «nadie» a «el mismo origen». La web enseña el
+ * documento dentro de un `<iframe>` suyo, y con «nadie» Chromium se niega a pintarlo (el visor del PDF se queda en
+ * blanco): lo más estricto que deja ver el documento es «el mismo origen», que sigue sin dejar que otra web lo enmarque.
+ */
+export const CSP_VISTA_PREVIA = `${CSP_SIN_MARCO}; frame-ancestors 'self'`;
 
 /** El nombre de la app en las rutas públicas (`/<app>/…`, contrato §3). */
 export const APP = "archivos";
@@ -379,6 +389,9 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
       "content-length": datos.size,
       "content-disposition": disposicion(nombreDe(fila.ruta), { enLinea: true }),
       "x-content-type-options": "nosniff",
+      // La política de la suite, con el marco abierto a la propia web (es quien la enseña): ver `CSP_VISTA_PREVIA`.
+      "content-security-policy": CSP_VISTA_PREVIA,
+      "referrer-policy": "same-origin",
       "cache-control": "private, no-store",
       "x-atenea-id": fila.id,
     });
