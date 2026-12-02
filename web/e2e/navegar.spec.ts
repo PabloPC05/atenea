@@ -135,6 +135,8 @@ test.describe('navegar', () => {
     const imagen = page.locator('img[alt="Vista previa de viaje.png"]');
     await expect(imagen).toBeVisible();
     expect(await imagen.getAttribute('src')).toMatch(/^\/archivos\/ver\/f_/);
+    // Y llegan los bytes: la vista previa va firmada, y el `<img>` pasa por la puerta como todo lo demás.
+    await expect.poll(() => imagen.evaluate((uno) => (uno as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   });
 
   test('lo que el navegador no pinta sin ejecutar nada se dice, en vez de dejar una imagen rota', async ({ page }) => {
