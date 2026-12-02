@@ -119,6 +119,21 @@ test.describe('navegar', () => {
     expect(await imagen.getAttribute('src')).toMatch(/^\/archivos\/ver\/f_/);
   });
 
+  test('lo que el navegador no pinta sin ejecutar nada se dice, en vez de dejar una imagen rota', async ({ page }) => {
+    // Un SVG (y un HEIC) lleva icono de imagen, pero el servidor no lo manda en línea: 415. Antes la web lo pintaba en
+    // un `<img>` que quedaba en blanco (`naturalWidth: 0`), sin decir nada.
+    const peticiones: string[] = [];
+    page.on('response', (respuesta) => {
+      if (respuesta.url().includes('/ver/')) peticiones.push(`${respuesta.status()} ${respuesta.url()}`);
+    });
+
+    await page.goto('/archivos/Fotos/esquema.svg');
+    await expect(page.getByRole('heading', { name: 'esquema.svg' })).toBeVisible();
+    await expect(page.locator('p.no-se-ve')).toContainText('Este tipo de imagen no se ve aquí');
+    await expect(page.locator('img')).toHaveCount(0);
+    expect(peticiones, 'ni se pide la vista previa de lo que no se puede ver').toEqual([]);
+  });
+
   test('subir un archivo por trozos, con su progreso, y verlo en la carpeta', async ({ page }) => {
     const carpeta = `Subidas ${Date.now()}`;
     await page.goto('/archivos/');

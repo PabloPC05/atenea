@@ -123,6 +123,7 @@ const ARCHIVOS = [
   ],
   ['Universidad/Matricula/2024/notas.txt', () => 'Notas del curso 2024: matricula, practicas y examen final.\n'],
   ['Fotos/viaje.png', () => pngDeEjemplo(320, 200)],
+  ['Fotos/esquema.svg', () => '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#2d5f4f"/></svg>'],
   ['Notas/Idea con acentos y espacios.md', () => '# Una idea\n\nQue la web de Archivos parezca la de la suite.\n'],
   ['Presupuesto 2026.csv', () => 'concepto,importe\ntasa,120\nmatricula,900\n'],
 ];

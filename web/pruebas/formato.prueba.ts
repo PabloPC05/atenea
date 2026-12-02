@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from 'vitest';
 
-import { diasHasta, extensionDe, formatearFecha, formatearFechaHora, formatearTamano, ordenar, tipoDeIcono } from '../src/formato';
+import { diasHasta, extensionDe, formatearFecha, formatearFechaHora, formatearTamano, ordenar, seVeEnLinea, tipoDeIcono } from '../src/formato';
 
 type Elemento = { tipo: 'archivo' | 'carpeta'; titulo: string; fecha: string; tamano: number | null };
 
@@ -94,6 +94,20 @@ describe('los iconos', () => {
     expect(tipoDeIcono({ tipo: 'archivo', titulo: 'main.ts' })).toBe('codigo');
     expect(tipoDeIcono({ tipo: 'archivo', titulo: 'sin-extension' })).toBe('otro');
     expect(tipoDeIcono({ tipo: 'archivo', titulo: '.oculto' })).toBe('otro');
+  });
+
+  test('lo que se ve en línea es lo que el servidor sirve en la vista previa, no lo que lleva icono de imagen', () => {
+    // El servidor (EN_LINEA de servidor/src/web.mjs) no manda un SVG ni un HEIC en línea: un SVG se ejecutaría en el
+    // origen de la suite y un HEIC el navegador no lo pinta. Los dos llevan icono de imagen, y los dos dan 415.
+    for (const titulo of ['tasa.pdf', 'acta.txt', 'viaje.png', 'foto.jpg', 'foto.jpeg', 'animado.gif', 'logo.webp', 'foto.avif']) {
+      expect(seVeEnLinea(titulo), titulo).toBe(true);
+    }
+    for (const titulo of ['esquema.svg', 'foto.heic', 'informe.docx', 'copia.zip', 'sin-extension']) {
+      expect(seVeEnLinea(titulo), titulo).toBe(false);
+    }
+    // Un SVG con mayúsculas también es un SVG.
+    expect(seVeEnLinea('Esquema.SVG')).toBe(false);
+    expect(tipoDeIcono({ tipo: 'archivo', titulo: 'esquema.svg' })).toBe('imagen');
   });
 
   test('la extensión es lo de detrás del último punto, en minúscula', () => {

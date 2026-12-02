@@ -107,6 +107,18 @@ export const NOMBRE_DEL_TIPO: Record<TipoDeIcono, string> = {
   otro: 'Archivo',
 };
 
+/**
+ * Lo que el servidor sirve en línea en la vista previa (`EN_LINEA` de `servidor/src/web.mjs`): PDF, texto y las imágenes
+ * que el navegador pinta de verdad. Un SVG o un HEIC no están: el servidor los manda como descarga (415 en la vista
+ * previa), así que aquí no se pintan como una imagen rota; se dice que se bajen.
+ */
+const SE_VEN_EN_LINEA = new Set(['pdf', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif']);
+
+/** Si la vista previa de este archivo la puede enseñar el navegador. Lo dice el servidor, no el icono. */
+export function seVeEnLinea(titulo: string): boolean {
+  return SE_VEN_EN_LINEA.has(extensionDe(titulo));
+}
+
 /** Un tamaño en la forma en que se lee (1024 → «1 KB»), con la coma decimal del español. */
 export function formatearTamano(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return '—';

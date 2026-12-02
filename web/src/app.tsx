@@ -31,7 +31,7 @@ import {
   type Evento,
   escucharEventos,
 } from './api';
-import { diasHasta, formatearFecha, formatearFechaHora, formatearTamano, ordenar, tipoDeIcono, type CampoDeOrden, type Sentido } from './formato';
+import { diasHasta, formatearFecha, formatearFechaHora, formatearTamano, ordenar, seVeEnLinea, tipoDeIcono, type CampoDeOrden, type Sentido } from './formato';
 import { Icono } from './iconos';
 import {
   BarraDeSubidas,
@@ -734,7 +734,7 @@ export function App() {
                 </a>
               </p>
             </>
-          ) : tipo === 'imagen' ? (
+          ) : tipo === 'imagen' && seVeEnLinea(documento.titulo) ? (
             <div class="previa">
               <img src={urlDeVistaPrevia(documento.id, prefijo())} alt={`Vista previa de ${documento.titulo}`} />
             </div>
@@ -744,7 +744,12 @@ export function App() {
             </div>
           ) : (
             <div class="previa">
-              <p class="no-se-ve">{datos.errorTexto ?? 'Este tipo de archivo no se ve aquí: descárgalo para abrirlo.'}</p>
+              <p class="no-se-ve">
+                {datos.errorTexto ??
+                  (tipo === 'imagen'
+                    ? 'Este tipo de imagen no se ve aquí (el navegador no la pinta sin ejecutar nada): descárgala para abrirla.'
+                    : 'Este tipo de archivo no se ve aquí: descárgalo para abrirlo.')}
+              </p>
             </div>
           )}
           <Detalles documento={documento} usos={datos.usos} enlaces={datos.enlaces} />
