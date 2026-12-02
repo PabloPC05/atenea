@@ -292,6 +292,38 @@ test("2.4: una base con `c_` del alfabeto viejo los recalcula al abrirla, sin de
 });
 
 /* ------------------------------------------------------------------------------------------------------------------ */
+/* 3.6. La migración de los `c_` no se come una fila                                                                   */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+test("3.6: si al recalcular dos filas acaban con el mismo `c_`, se quedan las dos (no se pierde un correo en silencio)", async () => {
+    const carpeta = temporal("correo-comprobacion-migracion-");
+    const ruta = join(carpeta, "correo.db");
+    // Dos correos distintos, sin `Message-ID`, del mismo remitente, a la misma hora y con el mismo asunto: el sustituto del §6 les da
+    // el mismo `c_`. Antes la migración borraba una («son la misma copia») y se perdía un correo.
+    const comun = { cuenta: CUENTA.id, asunto: "Mismo asunto", de_correo: "luis@ejemplo.com", fecha: 1_800_000_000_000, carpetas: JSON.stringify(["INBOX"]) };
+    try {
+        let almacen = abrirAlmacen({ ruta, log: () => {} });
+        almacen.guardarCuenta(CUENTA);
+        almacen.guardarMensaje({ ...comun, id: `${CUENTA.id}.abc123.1`, id_c: "c_ilou7k2m9xqa" });
+        almacen.guardarMensaje({ ...comun, id: `${CUENTA.id}.abc123.2`, id_c: "c_znou7k2m9xqa" });
+        almacen.db.exec("PRAGMA user_version = 6");
+        almacen.cerrar();
+
+        almacen = abrirAlmacen({ ruta, log: () => {} });
+        try {
+            const filas = almacen.listar({ n: 10 });
+            assert.equal(filas.length, 2, `la migración dejó ${filas.length} de 2 filas`);
+            assert.equal(filas[0].id_c, filas[1].id_c, "las dos tienen que acabar con el mismo `c_` (es el del §6)");
+            assert.ok(esIdCorreo(filas[0].id_c), `el c_ no es del contrato: ${filas[0].id_c}`);
+        } finally {
+            almacen.cerrar();
+        }
+    } finally {
+        rmSync(carpeta, { recursive: true, force: true });
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------ */
 /* 2.6. `/salud`                                                                                                       */
 /* ------------------------------------------------------------------------------------------------------------------ */
 

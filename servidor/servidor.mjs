@@ -184,6 +184,8 @@ export async function crearServicio({ config = configuracion(), log = config.log
         host: config.host,
         puerto: config.puerto,
         llamar: (accion, argumentos, contexto) => motor.llamar(accion, argumentos, contexto),
+        // Lo que se contesta a un reintento con la misma `Idempotency-Key` cuyo envío ya existe (§5).
+        respuestaDeEnvio: motor.respuestaDeEnvio,
         cuentas: cuentasApi,
         eventos,
         clave,
@@ -196,10 +198,11 @@ export async function crearServicio({ config = configuracion(), log = config.log
         salud: async () => ({
             servicio: "atenea-correo",
             version: "1",
-            // La versión del contrato que cumple esta compilación. Las firmas de un solo uso son de la v0.2, y la v0.3 no cambia
-            // nada de lo que hace una app (es de la puerta y de las passkeys), así que lo que comprobaba la batería sigue valiendo.
-            // Estaba en «0.1» con la v0.2 ya cumplida, y es lo que se mira cuando algo no llega (comprobación del PR #2, 2.6).
-            contrato: "0.3",
+            // La versión del contrato que cumple esta compilación. La v0.6 es la de `main`: el aviso de un evento va en
+            // `datos.aviso: { titulo, cuerpo }` (§8), la `Idempotency-Key` sobrevive a una caída (§5), la bandeja unificada pagina
+            // sin saltarse correos (§5) y `buscar` lleva su `siguiente` (§7). Estaba en «0.3», que era la de `main` cuando se
+            // escribió: la cifra se quedaba corta de tres versiones (comprobación del PR #2, 2.6 y 3.5).
+            contrato: "0.6",
             solo_lectura: config.soloLectura,
             clave_puerta: Boolean(clave()),
             cuentas: sincronizador.salud(),

@@ -39,7 +39,9 @@ test("2.6: /salud dice la versión del contrato que cumple y no cuenta el «sin 
             });
             const salud = await respuesta.json();
             assert.equal(respuesta.status, 200, JSON.stringify(salud));
-            assert.equal(salud.contrato, "0.3", `«/salud» dice la versión ${salud.contrato} del contrato`);
+            // La que manda es la de `main`: la 0.6 (el aviso del §8, la idempotencia del §5 y el `siguiente` del §7). Estaba en
+            // la 0.3, que era la de `main` cuando se escribió (comprobación del PR #2, 2.6 y 3.5).
+            assert.equal(salud.contrato, "0.6", `«/salud» dice la versión ${salud.contrato} del contrato`);
             assert.equal(salud.envios.sin_confirmar, undefined, "/salud sigue contando un «sin confirmar» que ya no llena nadie");
             assert.equal(typeof salud.envios.dudosos, "number", "y sí cuenta los dudosos, que son los que hay que decidir");
         } finally {

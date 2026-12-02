@@ -48,7 +48,7 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 | Método | Ruta | Permiso | Qué hace |
 |---|---|---|---|
 | `GET` | `/salud` | **ninguno sin firma** (señal de vida) / `salud` (con firma) | sin firma, `{ ok, servicio, vivo }` y nada más: la señal de vida que pide la batería de la puerta. Con firma, cómo va: cuentas, sincronización, pendientes de metadatos, espera por cuota, cola y envíos |
-| `GET` | `/buscar?q=&limite=&cuenta=&carpeta=` | `buscar` | búsqueda (§7): `{ total, resultados: [ { id, tipo, titulo, resumen, fecha, ruta_web } ] }` |
+| `GET` | `/buscar?q=&limite=&cuenta=&carpeta=&despues=` | `buscar` | búsqueda (§7): `{ total, resultados: [ { id, tipo, titulo, resumen, fecha, ruta_web } ], siguiente }`. Pagina como cualquier lista (§5): con el `siguiente` de una página se pide la siguiente |
 | `GET` | `/correos?limite=&despues=&q=&carpeta=&cuenta=&desde=&hasta=&no_leidos=` | `correos` | la lista paginada: `{ correos, siguiente }` |
 | `GET` | `/correos/<id>?marcar_leido=&cuenta=&copia=` | `leer`; con `marcar_leido` (`1`/`true`, o cualquier cosa menos `0`/`false`), `gestionar` | un correo entero (baja el cuerpo si no está en la copia); con `marcar_leido` lo marca como leído en el proveedor. `cuenta` elige entre dos buzones con el mismo `c_`, y `copia` entre dos correos que el §6 llama igual (ver [Un `c_`, dos correos](#un-c_-dos-correos)) |
 | `GET` | `/correos/<id>/hilo?cuenta=&copia=` | `hilo` | la conversación, del más viejo al más nuevo |
@@ -92,9 +92,9 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | Acción | Permiso | Obligatorios | Respuesta |
 |---|---|---|---|
 | `cuentas` | `leer` | — | la lista de cuentas |
-| `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos }` con `con_total` |
+| `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos, siguiente }` con `con_total` (`despues` para la página siguiente) |
 | `correos` | `leer` | — | `{ correos, siguiente }` |
-| `leer` | `leer`¹ | `id` (o `ids`) | el correo entero, o una lista con el error de cada uno (hasta 20); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados») |
+| `leer` | `leer`¹ | `id` (o `ids`) | el correo entero, o una lista con el error de cada uno (hasta 20); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados»), `html` y, si su `c_` está repetido en la cuenta, `copia` |
 | `hilo` | `leer` | `id` | `[ { id, id_c, fecha, de, para, asunto, texto } ]` |
 | `adjunto` | `leer` | `id`, `indice` | `{ nombre, tipo, tamano, contenido (base64) }` |
 | `guardar_adjunto` | `gestionar` | `id`, `indice` | `{ guardado, ruta, tamano }` |
@@ -151,6 +151,20 @@ el servidor decide con la misma función que comprueba el permiso, así que lo q
   (200, nunca un 5xx: el envío existe y el reintento con la misma `Idempotency-Key` devuelve este mismo, no crea otro).
 - La Cco: a Gmail se le manda **con** `Bcc:` (si no, se pierde), al SMTP sin ella (se manda a cada destinatario), y la copia de
   Enviados la conserva.
+- **Una `Idempotency-Key` no se suelta**: se ata al envío en cuanto existe. Si el proceso se muere después de mandarlo (el proveedor
+  lo tiene y la respuesta no se guardó), repetir la misma clave —aunque la reserva se dé por abandonada, a los cinco minutos— devuelve
+  **aquel** envío con su estado, no crea otro. Es la garantía del §5 para enviar correo: la misma clave, la misma respuesta; nunca dos
+  `Message-ID` para el mismo correo.
+- Y **una sola pasada a la vez**: el reloj de los envíos no arranca otra pasada mientras la anterior sigue con el proveedor, y cada
+  envío se reserva con una operación atómica en la base antes de hablar con él. Ni dos pasadas ni dos servicios sobre la misma base
+  mandan el mismo correo dos veces.
+
+### El cuerpo en HTML
+
+`leer` devuelve `html` con el cuerpo HTML del correo **tal cual viene**, sin limpiarlo ni filtrarlo: el servidor no toca los bytes
+del correo de nadie. `html` es `null` cuando el correo solo trae texto. Lo aísla quien lo pinta —la web, en un `iframe` con su CSP y
+sin scripts, y las apps de Apple en su vista—, que es donde se decide qué se ejecuta; si un cliente no puede aislarlo, que pinte
+`texto`. Ningún cliente puede dar por bueno el HTML sin aislarlo antes.
 
 ### Un `c_`, dos correos
 
@@ -158,7 +172,8 @@ El `c_` del contrato (§6) se deriva del `Message-ID`; si un correo no lo trae, 
 distintos del mismo segundo, del mismo remitente y con el mismo asunto caen, por tanto, en el **mismo `c_`**, y eso no se puede
 cambiar desde aquí sin salirse del contrato. Lo que hace el servidor es no perder ninguno: se quedan las dos copias, cada una con su
 `id` de dentro. Las entradas de `/correos` y de `/buscar` llevan entonces `copia` (ese id de dentro), y `leer`, `hilo`, `adjunto`,
-`marcar`, `mover` y `resolver` lo aceptan para decir de cuál de los dos se habla. Sin `copia` manda la primera en el tiempo, como
+`marcar`, `mover` y `resolver` lo aceptan para decir de cuál de los dos se habla, y `leer` lo devuelve para saber cuál se está
+leyendo. Sin `copia` manda la primera en el tiempo, como
 siempre. Con datos normales (todo correo trae su `Message-ID`) esto no aparece nunca.
 
 ### El mismo correo en dos cuentas
@@ -243,6 +258,10 @@ Si la web no está construida, esas rutas contestan `404` y la API funciona igua
 
 `?limite=` (50 por defecto, **200 como mucho**; lo que pase se recorta) y `?despues=<cursor>`. El cursor es opaco (base64url de un
 JSON `{ fecha, id }`) y no se interpreta: se manda tal cual vino en `siguiente`. Cuando no hay más, `siguiente` es `null`.
+
+Vale para `/correos`, `/buscar` y las acciones `correos` y `buscar`. En la **bandeja unificada** (sin `cuenta`) el cursor va sobre la
+lista ya mezclada, no sobre cada cuenta por separado: seguir los `siguiente` da todos los correos, una vez cada uno, sin saltarse
+ninguno aunque las cuentas no tengan los mismos (comprobación de la web de Correo, hallazgo 7).
 
 ## Eventos
 
