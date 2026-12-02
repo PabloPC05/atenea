@@ -13,7 +13,9 @@ La puerta sigue delante: quita el prefijo de la app, firma la petición y le dej
 `X-Atenea-Ruta-Original`. Por esa cabecera el servidor sabe que la petición viene por la web (y no por la API). **Todo va
 firmado** (contrato §3), también la web y la página de un enlace: la puerta firma las rutas públicas con sujeto `anonimo`
 y sin permisos, y solo `/salud` se mira sin firma. La sesión es la de la puerta: si la API contesta 401, la web manda al
-navegador a `/`, que es donde se entra. La **vista previa** (`/ver/<id>`, la del `<iframe>` del PDF y el `<img>` de una
+navegador a la **portada de la puerta**, que es donde se entra: `/` casi siempre y, si la web de Atenea vive dentro de otra web del
+mismo dominio (contrato v0.7), la ruta que la puerta manda en `X-Atenea-Portada` (por ejemplo `/atenea/`), que el servidor valida y deja
+en el `index.html` como `<meta name="atenea-portada">`. La **vista previa** (`/ver/<id>`, la del `<iframe>` del PDF y el `<img>` de una
 imagen) va firmada como el resto de la API y pide el permiso `leer`.
 
 El servidor pone en el `index.html` lo que ya sabe de la ruta (`<meta name="atenea-que-es">`: `carpeta`, `archivo` o

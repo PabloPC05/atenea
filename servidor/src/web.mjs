@@ -78,6 +78,21 @@ const CACHE_ESTATICO = "public, max-age=31536000, immutable";
 /** Lo que no se guarda (el index.html y lo que se genera). */
 const SIN_CACHE = "no-store";
 
+/**
+ * La ruta de la página de la puerta que manda `X-Atenea-Portada` (contrato §3, v0.7), o `/` si no manda ninguna o no vale. Es a
+ * donde la web manda a quien no tiene sesión, así que **solo es una ruta de este origen**: una sola `/` al principio (nada de
+ * `//otro.com` ni `/\otro.com`, que el navegador toma por otro origen), sin esquema, sin `..` ni `.`, sin consulta ni
+ * fragmento y sin nada que no sea de una ruta de la puerta (letras, cifras y `._~-/`).
+ */
+export function portadaValida(valor) {
+  const texto = String(Array.isArray(valor) ? valor[0] : (valor ?? ""));
+  if (texto.length === 0 || texto.length > 200) return "/";
+  if (!/^\/[A-Za-z0-9._~\-/]*$/.test(texto)) return "/";
+  if (texto.startsWith("//")) return "/";
+  if (texto.split("/").some((tramo) => tramo === ".." || tramo === ".")) return "/";
+  return texto;
+}
+
 /** Una cabecera de la petición como texto (puede llegar como lista). */
 function cabecera(req, nombre) {
   const valor = req.headers[nombre];
@@ -449,9 +464,15 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     return datos.esCarpeta ? "carpeta" : "archivo";
   }
 
-  /** El index.html con lo que ya se sabe de la ruta, en un `<meta>` del `<head>` (la web lo lee al arrancar). */
-  function conLoQueEs(paginaWeb, tipo) {
-    return paginaWeb.replace("</head>", `<meta name="atenea-que-es" content="${tipo}">\n</head>`);
+  /**
+   * El index.html con lo que ya se sabe de la ruta, en un `<meta>` del `<head>` (la web lo lee al arrancar), y la portada de la
+   * puerta (`X-Atenea-Portada`, v0.7) en otro si no es `/`: es a donde la web manda a quien no tiene sesión. Con la portada en `/`
+   * (un solo origen) el index queda como siempre.
+   */
+  function conLoQueEs(paginaWeb, tipo, portada = "/") {
+    const aSalvo = portadaValida(portada);
+    const meta = aSalvo === "/" ? "" : `<meta name="atenea-portada" content="${aSalvo}">\n`;
+    return paginaWeb.replace("</head>", `<meta name="atenea-que-es" content="${tipo}">\n${meta}</head>`);
   }
 
   /** Atiende lo que es de la web. Devuelve `true` si lo ha contestado. */
@@ -497,7 +518,7 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
       responderHtml(res, 503, "<p>La web de Archivos no está construida todavía: compílala con «npm run build» en la carpeta web/.</p>");
       return true;
     }
-    responderHtml(res, 200, conLoQueEs(paginaWeb, queEs(relativa)));
+    responderHtml(res, 200, conLoQueEs(paginaWeb, queEs(relativa), cabecera(req, "x-atenea-portada")));
     return true;
   }
 

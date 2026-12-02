@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
-import { CSP, CSP_VISTA_PREVIA, crearWeb, fechaLegible, tamanoLegible } from "../src/web.mjs";
+import { CSP, CSP_VISTA_PREVIA, crearWeb, fechaLegible, portadaValida, tamanoLegible } from "../src/web.mjs";
 import { conServidor, pdfConTexto } from "./apoyo.mjs";
 
 /** Una carpeta temporal propia de la prueba (se borra al terminar). */
@@ -103,10 +103,10 @@ after(() => {
 });
 
 /** Pide algo como lo haría el navegador detrás de la puerta, con la ruta pública original. */
-function pedir(ruta, { rutaOriginal = `/archivos${ruta === "/" ? "/" : ruta}`, metodo = "GET", acepta = "text/html" } = {}) {
+function pedir(ruta, { rutaOriginal = `/archivos${ruta === "/" ? "/" : ruta}`, metodo = "GET", acepta = "text/html", portada } = {}) {
   return fetch(`${servidor.base}${ruta}`, {
     method: metodo,
-    headers: { accept: acepta, "x-atenea-ruta-original": rutaOriginal },
+    headers: { accept: acepta, "x-atenea-ruta-original": rutaOriginal, ...(portada === undefined ? {} : { "x-atenea-portada": portada }) },
     redirect: "manual",
   });
 }
@@ -495,4 +495,32 @@ test("los tamaños y las fechas se leen en español", () => {
   assert.match(fechaLegible("2026-12-08T14:05:00Z"), /8 de diciembre de 2026/);
   assert.match(fechaLegible("2026-12-08T14:05:00Z"), /UTC/);
   assert.equal(fechaLegible("no es una fecha"), "—");
+});
+
+test("la portada de la puerta (X-Atenea-Portada, v0.7) llega al index.html en un <meta>, y solo si es una ruta de este origen", async () => {
+  const meta = (html) => /<meta name="atenea-portada" content="([^"]*)">/.exec(html)?.[1] ?? null;
+
+  // Sin la cabecera, o con `/` (un solo origen): el index es el de siempre, sin ningún <meta> de más.
+  for (const portada of [undefined, "/"]) {
+    const html = await (await pedir("/", { portada })).text();
+    assert.equal(meta(html), null, `portada ${JSON.stringify(portada)}`);
+    assert.doesNotMatch(html, /atenea-portada/);
+  }
+
+  // La ruta que manda la puerta, en la raíz y en un enlace directo.
+  for (const ruta of ["/", "/Universidad", "/Universidad/tasa.pdf"]) {
+    assert.equal(meta(await (await pedir(ruta, { portada: "/atenea/" })).text()), "/atenea/", ruta);
+  }
+
+  // Lo que no es una ruta de este origen no llega nunca: se queda en `/` (sin <meta>).
+  const malas = [
+    "//otro.example", "/\\otro.example", "https://otro.example/", "javascript:alert(1)", "otra/ruta", "", "/a/../b", "/./a",
+    "/a b", '/a"><script>1</script>', "/a?x=1", "/a#x", "/%2f%2fotro.example", "/" + "a".repeat(300),
+  ];
+  for (const mala of malas) {
+    assert.equal(portadaValida(mala), "/", JSON.stringify(mala));
+    const html = await (await pedir("/", { portada: mala })).text();
+    assert.equal(meta(html), null, JSON.stringify(mala));
+    assert.doesNotMatch(html, /otro\.example|<script>1/);
+  }
 });
