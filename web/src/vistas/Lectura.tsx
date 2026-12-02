@@ -3,10 +3,10 @@
 
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { FalloApi, api, mensajeDe } from "../api/cliente";
-import type { CorreoEntero, MensajeDeHilo } from "../api/tipos";
+import type { CorreoEntero, MensajeDeHilo, ResultadoAccion } from "../api/tipos";
 import { CorreoHtml } from "../componentes/CorreoHtml";
 import { Enlace } from "../componentes/Enlace";
-import { alFallo, avisar, direcciones, refrescar, useAlmacen } from "../estado/almacen";
+import { alFallo, alFalloDeEscritura, avisar, avisarResultado, direcciones, refrescar, useAlmacen } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
 import { separarCita } from "../modelo/correo-html";
 import { fechaCompleta, fechaDeCita, tamanoLegible } from "../modelo/fechas";
@@ -136,11 +136,13 @@ export function Lectura({
         if (!correo || marcando) return;
         setMarcando(true);
         try {
-            await hacer();
-            avisar(que);
+            const r = await hacer();
+            // `mover` y `marcar` contestan `{ hechos, errores, pendientes }`: si algo quedó en la cola, no se da por hecho.
+            if (r && typeof r === "object" && ("errores" in r || "pendientes" in r)) avisarResultado(que, 1, r as ResultadoAccion);
+            else avisar(que);
             refrescar();
         } catch (e) {
-            alFallo(e, que);
+            alFalloDeEscritura(e);
         } finally {
             setMarcando(false);
         }
@@ -218,8 +220,9 @@ export function Lectura({
                             aria-pressed={estaDestacado}
                             onClick={() =>
                                 void conElCorreo(estaDestacado ? "ya no está destacado" : "destacado", async () => {
-                                    await api.marcar([correo.id], { destacado: !estaDestacado });
+                                    const r = await api.marcar([correo.id], { destacado: !estaDestacado });
                                     setCorreo((actual) => (actual ? { ...actual, destacado: !estaDestacado } : actual));
+                                    return r;
                                 })
                             }
                         >

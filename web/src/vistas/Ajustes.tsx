@@ -137,7 +137,14 @@ export function Ajustes() {
         setOcupada(true);
         try {
             const r = await api.aplicarRegla(regla.id);
-            avisar(`Regla aplicada: ${r.hechos ?? 0} correos${r.errores?.length ? `, ${r.errores.length} con error` : ""}`);
+            // `aplicar_regla` contesta `{ revisados, aplicada_a, mirados, aplicados, errores? }` (docs/API.md): a cuántos de los
+            // revisados se aplicó de verdad, y lo que no se pudo.
+            const aplicados = r.aplicados ?? r.aplicada_a ?? 0;
+            const revisados = r.revisados ?? r.mirados;
+            avisar(
+                `Regla aplicada: ${aplicados === 1 ? "1 correo" : `${aplicados} correos`}${revisados !== undefined ? ` (de ${revisados} revisados)` : ""}` +
+                    `${r.errores?.length ? `, ${r.errores.length} con error` : ""}`
+            );
         } catch (fallo) {
             alFallo(fallo, "no pude aplicar la regla");
         } finally {

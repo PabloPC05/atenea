@@ -78,10 +78,24 @@ export type MensajeDeHilo = {
     texto: string;
 };
 
+/**
+ * Lo que contestan `mover`, `etiquetar` y `marcar` cuando se hizo algo (200): lo hecho, lo que no (cada error con su frase y su
+ * `codigo`: `no_esta` o `no_se_hizo`) y lo que quedó en la cola del servidor. Si **no se hizo ninguno** no es esto: es un error
+ * del §5, `404 no_esta` o `422 no_se_hizo` (ver `FalloApi`).
+ */
 export type ResultadoAccion = {
     hechos?: string[];
-    errores?: { id: string; error: string }[];
+    errores?: { id: string; error: string; codigo?: string }[];
     pendientes?: string[];
+};
+
+/** Lo que contesta `aplicar_regla`: a cuántos correos mirados se aplicó (los dos pares de nombres valen lo mismo). */
+export type ResultadoRegla = {
+    revisados?: number;
+    mirados?: number;
+    aplicada_a?: number;
+    aplicados?: number;
+    errores?: { id: string; error: string }[];
 };
 
 export type ResultadoEnvio = {

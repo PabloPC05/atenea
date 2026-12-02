@@ -3,9 +3,9 @@
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, esSinSesion, mensajeDe } from "../api/cliente";
-import type { Correo } from "../api/tipos";
+import type { Correo, ResultadoAccion } from "../api/tipos";
 import { Enlace } from "../componentes/Enlace";
-import { alFallo, avisar, direcciones, refrescar, useAlmacen, nombreCorto } from "../estado/almacen";
+import { alFallo, alFalloDeEscritura, avisarResultado, direcciones, refrescar, useAlmacen, nombreCorto } from "../estado/almacen";
 import { tonoDeCuenta } from "../modelo/colores";
 import { fechaCorta } from "../modelo/fechas";
 import { nombreDe } from "../modelo/remitente";
@@ -113,16 +113,17 @@ export function Bandeja({ ruta }: { ruta: RutaBandeja }) {
 
     /** La acción en bloque, con su idempotencia y su refresco. Los ids van explícitos: los atajos actúan sobre el correo abierto
      *  o el que tiene el foco, sin necesidad de seleccionar nada. */
-    const enBloque = async (nombre: string, ids: string[], hacer: (ids: string[]) => Promise<unknown>) => {
+    const enBloque = async (nombre: string, ids: string[], hacer: (ids: string[]) => Promise<ResultadoAccion>) => {
         if (ids.length === 0 || ocupada) return;
         setOcupada(true);
         try {
-            await hacer(ids);
-            avisar(`${ids.length === 1 ? "1 correo" : `${ids.length} correos`}: ${nombre}`);
+            const r = await hacer(ids);
+            avisarResultado(nombre, ids.length, r);
             setSeleccion(new Set());
             refrescar();
         } catch (e) {
-            alFallo(e, nombre);
+            // 404 `no_esta` y 422 `no_se_hizo`: no se hizo nada, y se dice por qué (la selección se queda para poder reintentar).
+            alFalloDeEscritura(e);
         } finally {
             setOcupada(false);
         }

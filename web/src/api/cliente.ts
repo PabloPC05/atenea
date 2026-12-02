@@ -20,6 +20,7 @@ import type {
     Preparado,
     Regla,
     ResultadoAccion,
+    ResultadoRegla,
     ResultadoBusqueda,
     ResultadoEnvio
 } from "./tipos";
@@ -222,7 +223,7 @@ export const api = {
         peticion<{ borrada?: boolean }>("/acciones/borrar_regla", { metodo: "POST", cuerpo: { id }, clave }),
 
     aplicarRegla: (id: string, clave = claveIdempotencia()) =>
-        peticion<{ aplicada?: boolean; hechos?: number; errores?: unknown[] }>("/acciones/aplicar_regla", {
+        peticion<ResultadoRegla>("/acciones/aplicar_regla", {
             metodo: "POST",
             cuerpo: { id },
             clave
