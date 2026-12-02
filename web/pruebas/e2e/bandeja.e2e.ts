@@ -78,6 +78,23 @@ test.describe("la bandeja", () => {
         await expect(page.getByRole("link", { name: /Recibo del gimnasio/ })).toHaveClass(/lista__enlace/);
     });
 
+    test("recargar la vista de una cuenta (y un correo con su consulta) no da 404", async ({ page }) => {
+        // La dirección de una cuenta acaba en `.com` y la puerta manda la ruta con su consulta: el servidor la tomaba por un
+        // archivo y contestaba 404 (auditoría del PR #3, punto 1).
+        await page.goto(`${INICIO}cuenta/ana%40ejemplo.com`);
+        await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
+        await expect(page.locator(".barra__cuenta")).toHaveText("ana@ejemplo.com");
+        await page.reload();
+        await expect(page.getByRole("heading", { name: "Recibidos" })).toBeVisible();
+        await expect(page.getByRole("link", { name: /Presupuesto del trimestre/ })).toBeVisible();
+
+        // Y un correo abierto desde esa vista, con su `cta=` en la consulta.
+        await page.goto(`${INICIO}correo/c_presupuesto?c=recibidos&cta=ana%40ejemplo.com`);
+        await expect(page.getByRole("heading", { name: "Presupuesto del trimestre" })).toBeVisible();
+        await page.reload();
+        await expect(page.getByRole("heading", { name: "Presupuesto del trimestre" })).toBeVisible();
+    });
+
     test("cada bandeja tiene su URL: Enviados, la etiqueta y la de una cuenta", async ({ page }) => {
         await page.goto(INICIO);
         await page.getByRole("navigation", { name: "Carpetas" }).getByRole("link", { name: /^Enviados/ }).click();
