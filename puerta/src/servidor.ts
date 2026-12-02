@@ -20,7 +20,9 @@ import { ErrorHttp, noEncontrado, rutaPublicaNoAdmitida, sinSesion } from './htt
 import { motivoDeRutaProhibida, rutaInvalida } from './http/ruta.js';
 import { enRutaPuerta, rutaPropia, zonaDe, type ZonaPeticion } from './http/origen.js';
 import { claveDeCabecera } from './auth/llamante.js';
+import { quierePagina, rutaDeVuelta, tituloDeApp } from './http/navegador.js';
 import { redirigir, responderError, responderErrorCrudo, responderJson } from './http/respuesta.js';
+import { responderPaginaDeError } from './web/errores.js';
 import { reenviarConFirma } from './proxy.js';
 import { appDeLaRuta, buscarRutaPublica, partirRutaDeApp } from './rutas.js';
 import { manejarApi } from './rutas/api.js';
@@ -86,8 +88,39 @@ function conSitio(ctx: Contexto, hacer: () => Promise<void>): Promise<void> {
 }
 
 /**
+ * A dónde lleva «Ir al inicio» en una página de error: a la página de la puerta. En el origen de la web basta la
+ * ruta; en cualquier otro (la API, o un `Host` que no es de la instalación) hace falta el origen entero.
+ */
+function inicioDe(ctx: Contexto, req: IncomingMessage): string {
+  const zona = zonaDe(ctx.config, req);
+  return zona === 'web' || zona === 'ambas' ? enRutaPuerta(ctx.config) : `${ctx.config.origen}${enRutaPuerta(ctx.config)}`;
+}
+
+/**
+ * Cómo se contesta un fallo a quien abre una página en el navegador: con una página, y con el mismo código HTTP
+ * que habría llevado el JSON. Si quien pide no es un navegador, `undefined` y se sigue con JSON.
+ */
+function paginaDeErrorPara(
+  ctx: Contexto,
+  req: IncomingMessage,
+  app?: { nombre: string },
+): ((res: ServerResponse, estado: number, detalleDeLaApp?: string) => void) | undefined {
+  if (!quierePagina(req)) return undefined;
+  const inicio = inicioDe(ctx, req);
+  return (res, estado, detalleDeLaApp) => {
+    responderPaginaDeError(res, {
+      estado,
+      inicio,
+      ...(app ? { app: tituloDeApp(app) } : {}),
+      ...(detalleDeLaApp !== undefined ? { detalleDeLaApp } : {}),
+    });
+  };
+}
+
+/**
  * Reenvía a la app que toque. Si la ruta es la web de una app y no hay sesión, se manda a la página de la
- * puerta en vez de dar un 401: es lo que espera un navegador.
+ * puerta en vez de dar un 401: es lo que espera un navegador. Si es un navegador, la página de entrar sabe a
+ * dónde iba (solo si es una ruta de la web de una app: ver `rutaDeVuelta`) para llevarlo allí tras entrar.
  */
 async function manejarApp(
   ctx: Contexto,
@@ -105,7 +138,13 @@ async function manejarApp(
   if (!llamante) {
     if (!esApi && (metodo === 'GET' || metodo === 'HEAD')) {
       // A la página de la puerta, esté donde esté (v0.7: no tiene por qué ser `/`).
-      redirigir(res, enRutaPuerta(ctx.config));
+      const vuelta = quierePagina(req) ? rutaDeVuelta(ctx.config, rutaConConsulta) : undefined;
+      redirigir(
+        res,
+        vuelta !== undefined
+          ? `${enRutaPuerta(ctx.config)}?volver=${encodeURIComponent(vuelta)}`
+          : enRutaPuerta(ctx.config),
+      );
       return;
     }
     throw sinSesion();
@@ -127,8 +166,15 @@ async function manejarApp(
       sujeto: llamante.sujeto,
       permisos: llamante.permisos,
       cabecerasOriginales: req.headers,
+      ...conPagina(paginaDeErrorPara(ctx, req, app)),
     });
   });
+}
+
+function conPagina(
+  pagina: ((res: ServerResponse, estado: number, detalleDeLaApp?: string) => void) | undefined,
+): { paginaDeError?: (res: ServerResponse, estado: number, detalleDeLaApp?: string) => void } {
+  return pagina ? { paginaDeError: pagina } : {};
 }
 
 /** ¿La ruta entra por este prefijo, con barra o tal cual? */
@@ -249,6 +295,7 @@ async function manejar(
         sujeto: 'anonimo',
         permisos: '',
         cabecerasOriginales: req.headers,
+        ...conPagina(paginaDeErrorPara(ctx, req, publica.app)),
       });
     });
     return;
@@ -330,16 +377,20 @@ function responderFallo(ctx: Contexto, req: IncomingMessage, res: ServerResponse
       if (!req.complete) req.destroy();
     });
   }
+  const comoPagina = quierePagina(req);
   if (error instanceof ErrorHttp) {
-    if (!res.headersSent) responderError(res, error);
-    else if (!res.writableEnded) res.end();
+    if (!res.headersSent) {
+      if (comoPagina) responderPaginaDeError(res, { estado: error.estado, inicio: inicioDe(ctx, req) });
+      else responderError(res, error);
+    } else if (!res.writableEnded) res.end();
     return;
   }
   ctx.registro.error('Fallo sin controlar en la puerta', {
     detalle: error instanceof Error ? error.stack ?? error.message : String(error),
   });
   if (!res.headersSent) {
-    responderErrorCrudo(res, 500, 'error_interno', 'Algo se rompió en la puerta; mira su registro.');
+    if (comoPagina) responderPaginaDeError(res, { estado: 500, inicio: inicioDe(ctx, req) });
+    else responderErrorCrudo(res, 500, 'error_interno', 'Algo se rompió en la puerta; mira su registro.');
   } else if (!res.writableEnded) {
     res.end();
   }

@@ -114,12 +114,28 @@ Hay un ejemplo completo en [`puerta.ejemplo.json`](puerta.ejemplo.json).
 | `avisos` | Los avisos de APNs | ninguno |
 
 Cada app: `nombre` (minúsculas, números y guiones; `api`, `auth` y `salud` están cogidos), `url`,
-`claveArchivo` (si no se dice, `datos/claves/<nombre>.clave`), `rutasPublicas`, `plazoMs` y `tamanoMaximo`.
+`claveArchivo` (si no se dice, `datos/claves/<nombre>.clave`), `rutasPublicas`, `plazoMs`, `tamanoMaximo` y `web`
+(si la app tiene web en `/<nombre>/`; por defecto sí, salvo `memoria`). La página de la puerta enlaza, tras entrar, a
+las apps con web, siempre por su ruta en el origen de la web (`/correo/`), nunca por el de la API.
 
 En `rutasPublicas`, cada entrada es una ruta —vale `GET` y `HEAD`— o un objeto
 `{ "ruta": "/api/v1/archivos/compartido/*", "metodos": ["GET", "HEAD", "PUT"] }` cuando la app necesita
 otros métodos, como los enlaces públicos de subida de Archivos. Con la web y la API separadas, el objeto
 puede decir además `"origen": "web"` o `"api"` (por defecto, `api`).
+
+### Páginas para el navegador
+
+Quien abre algo en un navegador (`GET`/`HEAD` con `Sec-Fetch-Dest: document` o, si no lo manda, `Accept: text/html`)
+recibe una página y no el JSON crudo: no encontrado (404), sin sesión, una app que no contesta (502/504) o que da un
+error con su JSON, y el resto de errores de la puerta, con el mismo código HTTP. Cada página lleva su hoja de estilo
+dentro (con su hash en la política de contenido) y ningún script. La API sigue contestando JSON a quien pide JSON o
+`*/*`, y un `fetch` de la web (`Sec-Fetch-Dest: empty`) también.
+
+**Sin sesión**: un `GET` a la web de una app se redirige a la página de la puerta, y si quien pide es un navegador lleva
+`?volver=<ruta>` para volver a donde iba tras entrar. `auth/sesion?volver=…` devuelve esa ruta ya comprobada o `null`:
+solo vale `/<app>` o `/<app>/…` de una app con web, de este origen. No vale nada que empiece por `//` o con otro
+esquema, que lleve `\`, controles, espacios, `#`, `%2f`, `..` o `//`, ni la propia puerta ni una ruta de la API; la
+página vuelve a comprobar que es de su origen antes de moverse, y solo se mueve si quien pide acaba de entrar.
 
 ### La web en un origen y la API en otro (v0.7)
 
@@ -239,7 +255,7 @@ nix build .#puerta              # el paquete, con su LICENSE dentro
 ## Pruebas
 
 ```sh
-npm test          # desde la raíz del repo: compila y pasa todo (175 pruebas, con las del contrato)
+npm test          # desde la raíz del repo: compila y pasa todo (187 pruebas, con las del contrato)
 ```
 
 Lo que se prueba: el reparto y el prefijo que se quita, la firma (buena, mala, caducada y con el cuerpo

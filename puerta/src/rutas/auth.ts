@@ -25,6 +25,7 @@ import {
 import { exigirMismoSitio, resolverLlamante } from '../auth/llamante.js';
 import { leerCookie, leerJson } from '../http/cuerpo.js';
 import { ErrorHttp, metodoNoPermitido, noEncontrado, sinSesion } from '../http/errores.js';
+import { appsConWeb, rutaDeVuelta } from '../http/navegador.js';
 import { admiteCookie, enRutaPuerta, formaDeCookie } from '../http/origen.js';
 import { redirigir, responderJson, responderSinContenido } from '../http/respuesta.js';
 
@@ -54,6 +55,7 @@ function estadoDeLaSesion(
   ctx: Contexto,
   req: IncomingMessage,
   res: ServerResponse,
+  url: URL,
   ahoraMs: number,
 ): void {
   const testigo = admiteCookie(ctx.config, req) ? leerCookie(req.headers, ctx.config.cookieNombre) : undefined;
@@ -66,6 +68,11 @@ function estadoDeLaSesion(
     passkeys: listarPasskeys(ctx.base).length,
     // La dirección que se escribe en las apps y en los agentes (v0.7): la de la API. Solo con la sesión abierta.
     ...(sesion ? { servidor: ctx.config.origenApi } : {}),
+    // Las apps con web, para enlazarlas desde la página: rutas del origen de la web, nunca el de la API.
+    ...(sesion ? { apps: appsConWeb(ctx.config) } : {}),
+    // A dónde volver tras entrar, si la página lo pide (`?volver=`): solo una ruta de la web de una app de este
+    // origen; cualquier otra cosa sale como `null` y la página no se mueve (contra el *open redirect*).
+    ...(url.searchParams.has('volver') ? { volver: rutaDeVuelta(ctx.config, url.searchParams.get('volver')) ?? null } : {}),
   });
 }
 
@@ -109,7 +116,7 @@ export async function manejarAuth(
 
   if (ruta === '/auth/sesion') {
     if (metodo !== 'GET') throw metodoNoPermitido('Para entrar, usa /auth/sesion/verificar con un POST.');
-    estadoDeLaSesion(ctx, req, res, ahoraMs);
+    estadoDeLaSesion(ctx, req, res, url, ahoraMs);
     return true;
   }
 

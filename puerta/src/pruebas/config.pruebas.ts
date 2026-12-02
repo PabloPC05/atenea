@@ -68,6 +68,28 @@ test('una configuración mínima se lee, con sus valores por defecto', () => {
   });
 });
 
+test('cada app tiene web salvo la memoria, y la configuración puede decir otra cosa (también null = no lo digo)', () => {
+  conCarpeta((carpeta, escribir) => {
+    const clave = escribirClave(carpeta, 'correo', CLAVE);
+    const archivo = escribir('puerta.json', {
+      origen: 'https://atenea.ejemplo.com',
+      datos: carpeta,
+      apps: [
+        { nombre: 'correo', url: 'http://127.0.0.1:8791', claveArchivo: clave },
+        { nombre: 'archivos', url: 'http://127.0.0.1:8792', claveArchivo: clave, web: null },
+        { nombre: 'memoria', url: 'http://127.0.0.1:8781', claveArchivo: clave },
+        { nombre: 'panel', url: 'http://127.0.0.1:8793', claveArchivo: clave, web: false },
+        { nombre: 'notas', url: 'http://127.0.0.1:8794', claveArchivo: clave, web: true },
+      ],
+    });
+    const config = cargarConfig({ ATENEA_CONFIG: archivo });
+    assert.deepEqual(
+      config.apps.map((app) => [app.nombre, app.web]),
+      [['correo', true], ['archivos', true], ['memoria', false], ['panel', false], ['notas', true]],
+    );
+  });
+});
+
 test('el dominio vale por el origen, y las variables mandan sobre el archivo', () => {
   conCarpeta((carpeta, escribir) => {
     const clave = escribirClave(carpeta, 'correo', CLAVE);

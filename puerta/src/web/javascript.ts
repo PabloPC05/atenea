@@ -12,7 +12,40 @@
  */
 
 export const JS_APP = `const $ = (id) => document.getElementById(id);
-const recuperacion = new URLSearchParams(location.search).get('recuperacion');
+const parametros = new URLSearchParams(location.search);
+let recuperacion = parametros.get('recuperacion');
+// A dónde iba quien llegó aquí sin sesión. Solo es una petición: quien decide si vale es la puerta
+// («auth/sesion» devuelve «volver» ya comprobado, o null), y aun así se vuelve a mirar antes de ir.
+const volverPedido = parametros.get('volver');
+let acabaDeEntrar = false;
+
+const formatoFecha = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+function fecha(iso) {
+  const cuando = new Date(iso);
+  return isNaN(cuando.getTime()) ? '' : formatoFecha.format(cuando);
+}
+
+function textoDePermisos(permisos) {
+  const lista = String(permisos || '').split(',');
+  if (lista.includes('gestionar')) return 'leer, enviar y gestionar';
+  if (lista.includes('enviar')) return 'leer y enviar';
+  return 'solo leer';
+}
+
+function textoDeError(error) {
+  const nombre = error && error.name;
+  if (nombre === 'NotAllowedError') return 'No se ha usado ninguna passkey: se canceló o este aparato no tiene ninguna.';
+  if (nombre === 'InvalidStateError') return 'Este aparato ya tiene una passkey de Atenea.';
+  if (nombre === 'SecurityError') return 'El navegador no deja usar passkeys desde esta dirección. Abre Atenea por su dirección segura (https).';
+  if (nombre === 'NotSupportedError') return 'Este navegador o este aparato no sabe usar passkeys.';
+  if (nombre === 'AbortError') return 'Se canceló.';
+  return error && error.message ? error.message : 'Algo ha fallado.';
+}
+
+function ponerOcupado(boton, ocupado) {
+  boton.disabled = ocupado;
+}
 
 function mostrarEstado(texto, esError) {
   const caja = $('estado');
@@ -120,12 +153,34 @@ function ocultarSecciones() {
   for (const id of secciones) $(id).hidden = true;
 }
 
+// Solo una ruta de este mismo origen: una sola «/» al principio y nada que un navegador lea como otra dirección.
+function rutaDeEsteOrigen(ruta) {
+  if (typeof ruta !== 'string' || ruta.charAt(0) !== '/' || ruta.charAt(1) === '/') return false;
+  // Ni controles ni espacios ni «\\»: un navegador los quita o los lee como una «/».
+  for (let i = 0; i < ruta.length; i += 1) {
+    const codigo = ruta.charCodeAt(i);
+    if (codigo <= 32 || codigo === 92 || codigo === 127) return false;
+  }
+  try {
+    return new URL(ruta, location.href).origin === location.origin;
+  } catch (error) {
+    return false;
+  }
+}
+
 async function mirar() {
-  const datos = await pedir('auth/sesion');
+  const consulta = volverPedido ? 'auth/sesion?volver=' + encodeURIComponent(volverPedido) : 'auth/sesion';
+  const datos = await pedir(consulta);
   ocultarSecciones();
+  const destino = rutaDeEsteOrigen(datos.volver) ? datos.volver : null;
   if (datos.sesion) {
+    // Quien acaba de entrar sigue a donde iba; quien ya estaba dentro lo ve como un enlace, sin saltos.
+    if (acabaDeEntrar && destino) {
+      location.replace(destino + location.hash);
+      return;
+    }
     $('dentro').hidden = false;
-    await cargarDentro();
+    await cargarDentro(datos.apps || [], destino);
     return;
   }
   if (recuperacion) {
@@ -137,13 +192,15 @@ async function mirar() {
     return;
   }
   $('entrar').hidden = false;
+  $('entrar-volver').hidden = !destino;
 }
 
-function botonMini(texto, alPulsar) {
+function botonMini(texto, nombreAccesible, alPulsar) {
   const boton = document.createElement('button');
   boton.type = 'button';
   boton.className = 'mini';
   boton.textContent = texto;
+  boton.setAttribute('aria-label', texto + ' ' + nombreAccesible);
   boton.addEventListener('click', alPulsar);
   return boton;
 }
@@ -166,47 +223,87 @@ function filaDeLista(titulo, detalle, boton) {
 }
 
 function textoDeDispositivo(d) {
-  const estado = d.revocado ? 'revocado' : 'activo';
-  return d.tipo + ' · ' + d.permisos + ' · ' + estado + (d.ultimoUso ? ' · último uso ' + d.ultimoUso : '');
+  const tipo = d.tipo === 'agente' ? 'Agente' : 'Dispositivo';
+  const partes = [tipo, 'puede ' + textoDePermisos(d.permisos), 'añadido el ' + fecha(d.creado)];
+  if (d.revocado) partes.push('revocado el ' + fecha(d.revocado));
+  else partes.push(d.ultimoUso ? 'último uso el ' + fecha(d.ultimoUso) : 'sin usar todavía');
+  return partes.join(' · ');
 }
 
-async function cargarDentro() {
+function textoDePasskey(p) {
+  const donde = p.tipoDispositivo === 'multiDevice' ? 'Sincronizada con tus aparatos' : 'Solo en este aparato';
+  return donde + ' · creada el ' + fecha(p.creada) + (p.ultimoUso ? ' · último uso el ' + fecha(p.ultimoUso) : ' · sin usar todavía');
+}
+
+function pintarApps(apps, destino) {
+  const lista = $('lista-apps');
+  lista.textContent = '';
+  $('apps').hidden = apps.length === 0;
+  for (const app of apps) {
+    // Rutas de este mismo origen (el de la web): la API y sus claves viven en otro.
+    if (!rutaDeEsteOrigen(app.ruta)) continue;
+    const item = document.createElement('li');
+    const enlace = document.createElement('a');
+    enlace.href = app.ruta;
+    enlace.textContent = app.titulo;
+    item.appendChild(enlace);
+    lista.appendChild(item);
+  }
+  $('seguir').hidden = true;
+  if (destino) {
+    const app = apps.find(function (a) { return destino === a.ruta.slice(0, -1) || destino.indexOf(a.ruta) === 0; });
+    $('seguir-enlace').href = destino;
+    $('seguir-enlace').textContent = app ? app.titulo : 'donde estabas';
+    $('seguir').hidden = false;
+  }
+}
+
+async function cargarDentro(apps, destino) {
+  pintarApps(apps, destino);
+
   const dispositivos = await pedir('/api/v1/dispositivos');
   const lista = $('lista-dispositivos');
+  const listaRevocados = $('lista-revocados');
   lista.textContent = '';
-  if (dispositivos.dispositivos.length === 0) {
+  listaRevocados.textContent = '';
+  const activos = dispositivos.dispositivos.filter(function (d) { return !d.revocado; });
+  const revocados = dispositivos.dispositivos.filter(function (d) { return d.revocado; });
+  if (activos.length === 0) {
     const vacia = document.createElement('li');
     vacia.textContent = 'Todavía no hay ninguno.';
     lista.appendChild(vacia);
   }
-  for (const d of dispositivos.dispositivos) {
-    const boton = d.revocado ? null : botonMini('Revocar', async function () {
+  for (const d of activos) {
+    const boton = botonMini('Revocar', d.nombre, async function () {
       try {
         await pedir('/api/v1/dispositivos/' + encodeURIComponent(d.id), { method: 'DELETE' });
         mostrarEstado('Dispositivo revocado. Su clave ya no vale.');
-        await cargarDentro();
+        await cargarDentro(apps, destino);
       } catch (error) {
-        mostrarEstado(error.message, true);
+        mostrarEstado(textoDeError(error), true);
       }
     });
     lista.appendChild(filaDeLista(d.nombre, textoDeDispositivo(d), boton));
   }
+  // Los revocados ya no sirven: quedan recogidos para que no hagan ruido, pero a mano por si hay que ver cuál era.
+  for (const d of revocados) listaRevocados.appendChild(filaDeLista(d.nombre, textoDeDispositivo(d), null));
+  $('revocados').hidden = revocados.length === 0;
+  $('resumen-revocados').textContent = 'Revocados (' + revocados.length + ')';
 
   const passkeys = await pedir('/api/v1/passkeys');
   const listaPasskeys = $('lista-passkeys');
   listaPasskeys.textContent = '';
   for (const p of passkeys.passkeys) {
-    const boton = botonMini('Borrar', async function () {
+    const boton = botonMini('Borrar', p.nombre, async function () {
       try {
         await pedir('/api/v1/passkeys/' + encodeURIComponent(p.id), { method: 'DELETE' });
         mostrarEstado('Passkey borrada.');
-        await cargarDentro();
+        await cargarDentro(apps, destino);
       } catch (error) {
-        mostrarEstado(error.message, true);
+        mostrarEstado(textoDeError(error), true);
       }
     });
-    const detalle = p.tipoDispositivo + ' · creada ' + p.creada + (p.ultimoUso ? ' · último uso ' + p.ultimoUso : '');
-    listaPasskeys.appendChild(filaDeLista(p.nombre, detalle, boton));
+    listaPasskeys.appendChild(filaDeLista(p.nombre, textoDePasskey(p), boton));
   }
 }
 
@@ -229,48 +326,74 @@ function arrancarCuentaAtras(caduca) {
 
 $('form-codigo').addEventListener('submit', async function (evento) {
   evento.preventDefault();
+  const boton = evento.submitter;
+  if (boton) ponerOcupado(boton, true);
   try {
+    mostrarEstado('Esperando a tu passkey…');
     const opciones = await pedir('auth/registro/opciones', { method: 'POST', cuerpo: { codigo: $('codigo').value } });
     const credencial = await crearPasskey(opciones.opciones);
-    await pedir('auth/registro/verificar', {
+    const hecho = await pedir('auth/registro/verificar', {
       method: 'POST',
       cuerpo: { desafio: opciones.desafio, codigo: $('codigo').value, credencial: credencial },
     });
-    mostrarEstado('Passkey registrada. Ya puedes entrar.');
+    // El registro abre la sesión: quien lo hace ya está dentro.
+    acabaDeEntrar = Boolean(hecho && hecho.sesion);
+    mostrarEstado(acabaDeEntrar ? 'Passkey registrada. Ya estás dentro.' : 'Passkey registrada. Ya puedes entrar.');
     await mirar();
   } catch (error) {
-    mostrarEstado(error.message, true);
+    mostrarEstado(textoDeError(error), true);
+  } finally {
+    if (boton) ponerOcupado(boton, false);
   }
 });
 
 $('boton-entrar').addEventListener('click', async function () {
+  const boton = $('boton-entrar');
+  ponerOcupado(boton, true);
+  // Si el navegador no encuentra ninguna passkey puede tardar en decirlo: mientras tanto, que se vea qué hacer.
+  const ayuda = setTimeout(function () { $('ayuda-entrar').open = true; }, 4000);
   try {
+    mostrarEstado('Esperando a tu passkey…');
     const opciones = await pedir('auth/sesion/opciones', { method: 'POST', cuerpo: {} });
     const credencial = await usarPasskey(opciones.opciones);
     await pedir('auth/sesion/verificar', {
       method: 'POST',
       cuerpo: { desafio: opciones.desafio, credencial: credencial },
     });
-    mostrarEstado('Dentro.');
+    acabaDeEntrar = true;
+    mostrarEstado('Has entrado.');
     await mirar();
   } catch (error) {
-    mostrarEstado(error.message, true);
+    mostrarEstado(textoDeError(error), true);
+    // Sin passkey, que se vea qué hacer.
+    $('ayuda-entrar').open = true;
+  } finally {
+    clearTimeout(ayuda);
+    ponerOcupado(boton, false);
   }
 });
 
 $('boton-recuperar').addEventListener('click', async function () {
+  const boton = $('boton-recuperar');
+  ponerOcupado(boton, true);
   try {
+    mostrarEstado('Esperando a tu passkey…');
     const opciones = await pedir('auth/registro/opciones', { method: 'POST', cuerpo: { testigo: recuperacion } });
     const credencial = await crearPasskey(opciones.opciones);
-    await pedir('auth/registro/verificar', {
+    const hecho = await pedir('auth/registro/verificar', {
       method: 'POST',
       cuerpo: { desafio: opciones.desafio, testigo: recuperacion, credencial: credencial },
     });
     history.replaceState(null, '', location.pathname);
-    mostrarEstado('Passkey nueva registrada. Ya puedes entrar con ella.');
+    // El enlace ya se gastó: sin él, al salir se vuelve a la pantalla de entrar y no a la de recuperar.
+    recuperacion = null;
+    acabaDeEntrar = false;
+    mostrarEstado(hecho && hecho.sesion ? 'Passkey nueva registrada. Ya estás dentro.' : 'Passkey nueva registrada. Ya puedes entrar con ella.');
     await mirar();
   } catch (error) {
-    mostrarEstado(error.message, true);
+    mostrarEstado(textoDeError(error), true);
+  } finally {
+    ponerOcupado(boton, false);
   }
 });
 
@@ -288,24 +411,28 @@ $('form-pareja').addEventListener('submit', async function (evento) {
     $('pareja-codigo').textContent = pareja.codigo;
     $('pareja-servidor').textContent = pareja.servidor;
     $('pareja-enlace').textContent = pareja.enlace;
+    // Solo se puede abrir si es de la app (atenea://): lo demás se queda como texto.
+    if (/^atenea:\\/\\/emparejar\\?/.test(pareja.enlace)) $('pareja-enlace').setAttribute('href', pareja.enlace);
+    else $('pareja-enlace').removeAttribute('href');
     $('pareja-qr').src = pareja.qr;
     arrancarCuentaAtras(pareja.caduca);
   } catch (error) {
-    mostrarEstado(error.message, true);
+    mostrarEstado(textoDeError(error), true);
   }
 });
 
 $('boton-salir').addEventListener('click', async function () {
   try {
     await pedir('auth/salir', { method: 'POST', cuerpo: {} });
+    acabaDeEntrar = false;
     mostrarEstado('Sesión cerrada.');
     await mirar();
   } catch (error) {
-    mostrarEstado(error.message, true);
+    mostrarEstado(textoDeError(error), true);
   }
 });
 
 mirar().catch(function (error) {
-  mostrarEstado(error.message, true);
+  mostrarEstado(textoDeError(error), true);
 });
 `;

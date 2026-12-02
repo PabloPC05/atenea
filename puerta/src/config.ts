@@ -38,6 +38,11 @@ export type AppConfig = {
   clave: Buffer;
   claveArchivo: string;
   rutasPublicas: RutaPublica[];
+  /**
+   * Si la app tiene web en `/<nombre>/` (la página de la puerta enlaza a ella tras entrar). Por defecto sí, salvo
+   * la memoria, que es una capa sin web (contrato §1).
+   */
+  web: boolean;
   /** Plazo para la búsqueda y los eventos de esta app. */
   plazoMs: number;
   /** Tamaño máximo de cuerpo que se le admite. */
@@ -336,6 +341,8 @@ function leerApps(
       clave,
       claveArchivo: rutaClave,
       rutasPublicas: normalizarRutasPublicas(cruda['rutasPublicas'], nombre),
+      // `null` es «no lo digo»; la memoria no tiene web, el resto de apps sí.
+      web: typeof cruda['web'] === 'boolean' ? cruda['web'] : nombre !== 'memoria',
       plazoMs: Math.max(1, Math.trunc(plazoMs)),
       tamanoMaximo: Math.max(1024, Math.trunc(tamanoMaximo)),
     });

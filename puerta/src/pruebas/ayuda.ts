@@ -39,6 +39,7 @@ export function appConfig(
     url,
     clave,
     claveArchivo: `/tmp/${nombre}.clave`,
+    web: nombre !== 'memoria',
     plazoMs: 2000,
     tamanoMaximo: 1024 * 1024,
     ...resto,
