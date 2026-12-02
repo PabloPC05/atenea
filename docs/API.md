@@ -228,8 +228,9 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 }
 ```
 
-No se listan los archivos ocultos (los que empiezan por `.`) ni la carpeta de los metadatos del servidor. De una carpeta
-se leen como mucho **20 000** entradas de una vez; si hay más, `truncado` lo dice en vez de callarse.
+No se listan los archivos ocultos (los que empiezan por `.`), ni la carpeta de los metadatos del servidor, ni los enlaces
+simbólicos: un enlace no es un documento (y su tamaño y su fecha serían los de fuera). De una carpeta se leen como mucho
+**20 000** entradas de una vez; si hay más, `truncado` lo dice en vez de callarse.
 
 **Los nombres son los bytes del disco.** El nombre de un archivo no se normaliza: si en el disco está en NFD (`café`
 con la `e` y el acento sueltos, lo que dejan macOS, `rsync` y Syncthing), la `ruta` que dan `/archivos`, `/ruta`,
@@ -241,10 +242,21 @@ descriptor comprobado contra la raíz) y se sirve de ahí, así que cambiar el a
 comprobación y la lectura no sirve de nada: sale 404. Un archivo que ya no está es un **404** `no_encontrado`, no un
 500.
 
+**Y vale para todo lo que toca el disco**, no solo para servir: una carpeta se abre tramo a tramo, cada uno desde el
+descriptor de la de su padre (`O_NOFOLLOW` y `O_DIRECTORY`, y el camino real del descriptor comprobado contra la raíz), y
+lo de dentro se nombra **por el descriptor** (`/proc/self/fd/<fd>`) y no por su ruta: lo que se copia, se mueve, se tira a
+la papelera, se recupera, se sube o se crea es lo que se abrió, aunque el nombre pase a ser un enlace a mitad de la
+operación. Los metadatos también se leen así (`lstat` por el descriptor de la carpeta), así que listar o pedir el ID de
+algo no puede dar el tamaño ni la fecha de un archivo de fuera. Un enlace simbólico no es un documento: no se lista, no se
+copia, ni se le da ID, y una ruta que pase por uno es un **400**. (En un sistema sin `/proc/self/fd` ni `/dev/fd` se opera
+por la ruta ya comprobada, que es lo que había antes de esto; en Linux —lo que se despliega— siempre está.)
+
 **`/leer`** devuelve `{ id, ruta, texto, total, desde, siguiente }`; si `siguiente` no es `null`, se sigue con
 `?desde=<ese número>`. Formatos: PDF (con `pdftotext`), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
 OpenDocument (`.odt`, `.ods`, `.odp`), `.zip` (su listado) y cualquier archivo de texto. `?paginas=3` o `2-5` solo vale
-para PDF. Si no hay texto que sacar (un escaneo, un binario, falta `pdftotext`): **422** con el motivo.
+para PDF. Si no hay texto que sacar (un escaneo, un binario, falta `pdftotext`): **422** con el motivo. El listado de un
+`.zip` es el de `unzip -l`, con **la ruta del documento** (`Archive: Universidad/paquete.zip`): ni la copia de la que
+sale ni el camino de la instalación del servidor, que no se enseña.
 
 **`/resolver/<id>`** (la forma de una cita, §6):
 
@@ -300,7 +312,9 @@ se puede romper porque alguien tire el archivo.
   Un trozo tiene que empezar donde va la subida (`desde=<recibidos>`), salvo que se reenvíe uno que **ya estaba**: si
   los bytes coinciden, no pasa nada (un reintento después de un corte de red no rompe nada) y si no coinciden, 409. Si
   el trozo empieza más allá de lo recibido, 409 y el mensaje dice por dónde va. Una subida a la que le faltan bytes no
-  se puede cerrar (409).
+  se puede cerrar (409). La parte a medias la lleva el servidor en `.atenea/subidas` (0700, de nadie más): si ese nombre
+  es un enlace simbólico, el trozo y el cerrar contestan **400** en vez de seguir el enlace —ni se escribe fuera de la
+  raíz ni se pone el enlace en la carpeta con el nombre del documento.
 - **No se pisa nada**: subir o copiar con un nombre que ya está en la carpeta pone `nombre (1).ext`, no sobrescribe.
   Mover sí es estricto: si el destino existe, 409.
 - Si la carpeta de destino no existe: 404. No se crean carpetas por sorpresa.
@@ -519,6 +533,11 @@ Lo que hay que saber:
 - Los archivos que crea el servidor (subidos, copiados, carpetas) **heredan el grupo de su carpeta** y se quedan con
   `0660` (o `2770` con setgid, si es carpeta). En el sistema anterior un `copyFileSync` se dejaba el grupo del proceso y
   dejaba archivos a los que no llegaba todo el mundo: aquí no pasa, y hay una prueba que lo comprueba de verdad.
+- **La carpeta de los metadatos es 0700**: `.atenea` y las suyas (`.atenea/papelera`, `.atenea/subidas`,
+  `.atenea/lectura`) son del usuario del servicio y de nadie más. Antes nacían con el modo por defecto (0755, o 0770 con
+  el `UMask` del módulo), así que un miembro del grupo compartido podía escribir dentro — y una carpeta en la que otros
+  escriben da dónde dejar un enlace con el que el servidor acabe escribiendo fuera con su propia identidad. Las que ya
+  estén creadas se aprietan a 0700 la primera vez que se usan.
 - No se indexan: la carpeta de metadatos del servidor (`.atenea`), los archivos ocultos, `node_modules`, `.git`,
   `__pycache__`, `target`, `.venv`… ni los conflictos de los sincronizadores (`*.sync-conflict-*`), que se cuentan
   aparte porque no son documentos. Se puede ampliar con `ATENEA_ARCHIVOS_EXCLUSIONES`.
@@ -562,9 +581,9 @@ se habrá perdido nada, y quien quiera los usos de verdad se los pide a ella (§
 
 ---
 
-## 10. El contrato: lo que dice (v0.5) y lo que queda abierto
+## 10. El contrato: lo que dice (v0.6) y lo que queda abierto
 
-`GET /` dice la versión que esta app cumple: `"contrato": "v0.5"`. **Lo que las v0.2 a v0.5 añadieron, y aquí ya está:**
+`GET /` dice la versión que esta app cumple: `"contrato": "v0.6"`. **Lo que las v0.2 a v0.6 añadieron, y aquí ya está:**
 
 - **Una firma vale una sola vez** (§4.4): las aceptadas se recuerdan la ventana (60 s) y repetirlas es un 401. Ver §3.
 - **Las rutas públicas** (§3) van con `X-Atenea-Sujeto: anonimo` y sin permisos, y es la app la que comprueba el token.
@@ -581,6 +600,11 @@ se habrá perdido nada, y quien quiera los usos de verdad se los pide a ella (§
   seguir donde se quedó. La puerta los junta como `<app>:<id>`; eso es cosa suya.
 - **El id de una nota y `ruta_web` nula** (v0.5, §6 y §7): son de la memoria; Archivos da IDs a documentos y siempre tiene
   web, así que no le tocan.
+- **Los usos de un `f_…` los da la memoria** (v0.6, §6): `/usos/<id>` contesta `usos: []` con una nota, y las citas
+  adoptadas se quedan guardadas esperándola.
+- **Los campos de la búsqueda son cadenas** (v0.6, §7): `resumen` es `""` en una coincidencia por el nombre, nunca `null`.
+- **Lo grande, por trozos por debajo del tope de la puerta** (v0.6, §5): el trozo por defecto es de 16 MB (25 es el tope de
+  la puerta), y un `PUT` de 8 MiB se acepta.
 
 **Lo que sigue sin decir, y cómo se ha resuelto:**
 
@@ -602,7 +626,7 @@ se habrá perdido nada, y quien quiera los usos de verdad se los pide a ella (§
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (148 pruebas)
+npm run pruebas            # node --test (165 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -618,10 +642,12 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
 | `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle (también la de lo anónimo, con los permisos vacíos), el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
 | `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
-| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice y solo con GET o HEAD, `/ver` solo con GET y HEAD, y una búsqueda que no para el servidor. |
-| `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la subida por un enlace público (el cuerpo ya leído, que es lo que firma la puerta, y `guardar` escribiéndolo por el descriptor de la carpeta), la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice y solo con GET o HEAD, `/ver` solo con GET y HEAD, una búsqueda que no para el servidor y que el listado de un `.zip` dice la ruta del documento y ninguna del servidor. |
+| `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites (también el de un enlace público), un enlace plantado en `.atenea/subidas` (400 y nada de fuera) y que las carpetas privadas del servicio son 0700. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
+| `pruebas/carrera-operaciones.test.mjs` | La misma carrera, en las operaciones que escriben: copiar (un archivo y una carpeta), mover, la papelera, recuperar, subir, crear una carpeta, adoptar y escanear, y `/id`. Cada una, una vez sin atacante (tiene que funcionar) y luego muchas con el atacante girando: ni lo de fuera entra en la raíz, ni se escribe o se borra nada fuera, ni el índice se queda con sus datos. |
+| `pruebas/rutas.test.mjs` | Que `lstatDentro` no siga un enlace (ni dé el tamaño de lo que hay detrás), que un enlace en un tramo de en medio no se abra ni se mire, que dos formas del mismo nombre en una carpeta den siempre la misma respuesta, y que abrir y cerrar carpetas mil veces no deje descriptores abiertos. |
 | `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |
 | `pruebas/web.test.mjs` | La web: los estáticos (con su nombre codificado y sin enlaces simbólicos), el `<base>` y el `<meta>` de lo que se sabe de la ruta, la vista previa (y que SVG y HTML no se sirven en línea), la página del enlace en su ruta canónica y por el ID del documento, el 404 de un estático que falta, la CSP (también la de la vista previa, con el marco abierto a la propia web) y lo que no es de la web. |

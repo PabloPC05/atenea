@@ -7,14 +7,14 @@
 // Las rutas de aquí están ya sin el prefijo (la puerta lo quita, §3): `/buscar`, `/leer`, `/descargar`… El servidor
 // acepta las dos formas, con prefijo y sin él, para que valga detrás de la puerta y sola en las pruebas.
 
-import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, createReadStream, openSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { conflicto, demasiadasConexiones, malPeticion, noEsta, noSePuede } from "./errores.mjs";
 import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
 import { exigirPermiso } from "./puerta.mjs";
-import { METADATOS, abrirDentro, absolutaDe, limpiarRuta, nombreDe, rutaEnDisco } from "./rutas.mjs";
+import { METADATOS, O_NOFOLLOW, abrirDentro, limpiarRuta, lstatDentro, nombreDe, rutaEnDisco } from "./rutas.mjs";
 import { SinTexto, extraerTexto, podeLeerTexto, trozoAlrededor } from "./texto.mjs";
 import { ahoraIso, msAIso, plano } from "./tiempo.mjs";
 
@@ -128,43 +128,45 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     const carpeta = rutaEnDisco(indice.raiz, pedida)?.relativa ?? pedida;
     const limite = limiteDe(url);
     const despues = descodificarCursor(url.searchParams.get("despues"));
-    const { absoluta } = operaciones.carpetaExistente(carpeta);
-
-    const ids = indice.idsEnCarpeta(carpeta);
-    const elementos = [];
-    let total = 0;
-    for (const entrada of readdirSync(absoluta, { withFileTypes: true })) {
-      // Lo oculto no se lista: los archivos de control, la papelera del servidor… no son documentos de nadie.
-      if (entrada.name.startsWith(".")) continue;
-      if (entrada.name === METADATOS) continue;
-      let datos;
-      try {
-        datos = statSync(join(absoluta, entrada.name));
-      } catch {
-        continue;
+    // La carpeta, abierta y comprobada; y cada entrada se pregunta a ella: sin seguir un enlace, así que listar no
+    // puede enseñar el tamaño ni la fecha de un archivo de fuera (ni un enlace cuenta como documento).
+    const abierta = operaciones.carpetaExistente(carpeta);
+    try {
+      const ids = indice.idsEnCarpeta(carpeta);
+      const elementos = [];
+      let total = 0;
+      for (const entrada of abierta.entradas()) {
+        // Lo oculto no se lista: los archivos de control, la papelera del servidor… no son documentos de nadie.
+        if (entrada.name.startsWith(".")) continue;
+        if (entrada.name === METADATOS) continue;
+        if (entrada.isSymbolicLink()) continue; // un enlace no es un documento
+        const datos = abierta.info(entrada.name);
+        if (datos === null) continue;
+        const rel = carpeta ? `${carpeta}/${entrada.name}` : entrada.name;
+        const esCarpeta = datos.esCarpeta;
+        elementos.push({
+          id: esCarpeta ? null : (ids.get(rel) ?? null),
+          tipo: esCarpeta ? "carpeta" : "archivo",
+          titulo: entrada.name,
+          ruta: rel,
+          tamano: esCarpeta ? null : datos.tamano,
+          fecha: msAIso(datos.mtimeNs === null ? Date.now() : Number(datos.mtimeNs) / 1_000_000),
+          ruta_web: rutaWeb(rel),
+        });
+        total++;
+        if (total >= MAX_ENTRADAS_CARPETA) break;
       }
-      const rel = carpeta ? `${carpeta}/${entrada.name}` : entrada.name;
-      const esCarpeta = datos.isDirectory();
-      elementos.push({
-        id: esCarpeta ? null : (ids.get(rel) ?? null),
-        tipo: esCarpeta ? "carpeta" : "archivo",
-        titulo: entrada.name,
-        ruta: rel,
-        tamano: esCarpeta ? null : datos.size,
-        fecha: msAIso(datos.mtimeMs),
-        ruta_web: rutaWeb(rel),
+      // Un tope hay; lo que no puede es callarse.
+      const truncado = total >= MAX_ENTRADAS_CARPETA;
+      elementos.sort((a, b) => {
+        if (a.tipo !== b.tipo) return a.tipo === "carpeta" ? -1 : 1;
+        return a.titulo.localeCompare(b.titulo, "es", { numeric: true });
       });
-      total++;
-      if (total >= MAX_ENTRADAS_CARPETA) break;
+      const pagina = paginar(elementos, { limite, despues });
+      return { carpeta, total: elementos.length, truncado, elementos: pagina.elementos, siguiente: pagina.siguiente };
+    } finally {
+      closeSync(abierta.fd);
     }
-    // Un tope hay; lo que no puede es callarse.
-    const truncado = total >= MAX_ENTRADAS_CARPETA;
-    elementos.sort((a, b) => {
-      if (a.tipo !== b.tipo) return a.tipo === "carpeta" ? -1 : 1;
-      return a.titulo.localeCompare(b.titulo, "es", { numeric: true });
-    });
-    const pagina = paginar(elementos, { limite, despues });
-    return { carpeta, total: elementos.length, truncado, elementos: pagina.elementos, siguiente: pagina.siguiente };
   }
 
   /** GET /buscar: por nombre y por el texto de los documentos (§7). Devuelve la forma del contrato. */
@@ -199,32 +201,39 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       const candidatos = filas
         .filter((f) => !encontrados.has(f.id) && podeLeerTexto(f.ruta) && (f.tamano ?? 0) <= MAX_BYTES_CONTENIDO)
         .sort((a, b) => (BigInt(b.mtimeNs ?? 0) > BigInt(a.mtimeNs ?? 0) ? 1 : -1));
-      for (const fila of candidatos) {
-        if (abiertos >= MAX_DOCUMENTOS_CONTENIDO) break;
-        if (bytes + (fila.tamano ?? 0) > MAX_BYTES_BUSQUEDA) break;
-        abiertos++;
-        bytes += fila.tamano ?? 0;
-        // `extraerTexto` es síncrono: se cede el bucle para que una búsqueda no pare el servidor entero.
-        await cederBucle();
-        let abierto;
-        try {
-          // por `abrirDentro`, no por la ruta: comprobar y abrir es el mismo acto, así que un enlace simbólico (o un
-          // archivo que se cambia a mitad) no puede sacar la búsqueda de la raíz.
-          abierto = abrirDentro(indice.raiz, fila.ruta);
-        } catch {
-          continue;
+      // La carpeta de las copias para los programas de fuera, abierta: la copia se hace dentro de lo que se abrió, no
+      // de lo que diga una ruta que alguien pueda cambiar por un enlace.
+      const lectura = operaciones.abrirLectura();
+      try {
+        for (const fila of candidatos) {
+          if (abiertos >= MAX_DOCUMENTOS_CONTENIDO) break;
+          if (bytes + (fila.tamano ?? 0) > MAX_BYTES_BUSQUEDA) break;
+          abiertos++;
+          bytes += fila.tamano ?? 0;
+          // `extraerTexto` es síncrono: se cede el bucle para que una búsqueda no pare el servidor entero.
+          await cederBucle();
+          let abierto;
+          try {
+            // por `abrirDentro`, no por la ruta: comprobar y abrir es el mismo acto, así que un enlace simbólico (o un
+            // archivo que se cambia a mitad) no puede sacar la búsqueda de la raíz.
+            abierto = abrirDentro(indice.raiz, fila.ruta);
+          } catch {
+            continue;
+          }
+          let texto;
+          try {
+            texto = extraerTexto(abierto.absoluta, { fd: abierto.fd, carpetaCopias: lectura.en(), relativa: fila.ruta });
+          } catch {
+            continue; // un escaneo, un PDF roto o falta el programa: no es un fallo de la búsqueda
+          } finally {
+            closeSync(abierto.fd);
+          }
+          const planoTexto = plano(texto);
+          if (!terminos.every((t) => planoTexto.includes(t))) continue;
+          encontrados.set(fila.id, { ...documento(fila), resumen: trozoAlrededor(texto, terminos), en: "texto" });
         }
-        let texto;
-        try {
-          texto = extraerTexto(abierto.absoluta, { fd: abierto.fd, carpetaCopias: indice.carpetaLectura });
-        } catch {
-          continue; // un escaneo, un PDF roto o falta el programa: no es un fallo de la búsqueda
-        } finally {
-          closeSync(abierto.fd);
-        }
-        const planoTexto = plano(texto);
-        if (!terminos.every((t) => planoTexto.includes(t))) continue;
-        encontrados.set(fila.id, { ...documento(fila), resumen: trozoAlrededor(texto, terminos), en: "texto" });
+      } finally {
+        closeSync(lectura.fd);
       }
     }
 
@@ -244,11 +253,17 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       const maximo = parametroEntero(url, "max", { defecto: config.maxTexto, minimo: 1, maximo: config.maxTexto });
       const paginas = url.searchParams.get("paginas");
       let texto;
+      // La copia para `pdftotext`/`unzip` se hace en la carpeta abierta de los metadatos (no por su ruta).
+      const lectura = operaciones.abrirLectura();
       try {
-        texto = extraerTexto(abierto.absoluta, { paginas, fd: abierto.fd, carpetaCopias: indice.carpetaLectura });
-      } catch (e) {
-        if (e instanceof SinTexto) throw noSePuede(e.message);
-        throw e;
+        try {
+          texto = extraerTexto(abierto.absoluta, { paginas, fd: abierto.fd, carpetaCopias: lectura.en(), relativa: fila.ruta });
+        } catch (e) {
+          if (e instanceof SinTexto) throw noSePuede(e.message);
+          throw e;
+        }
+      } finally {
+        closeSync(lectura.fd);
       }
       const trozo = texto.slice(desde, desde + maximo);
       const siguiente = desde + maximo < texto.length ? desde + maximo : null;
@@ -287,10 +302,14 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     // El nombre tal como está en el disco (NFC o NFD); si no está, no hay ID que dar.
     const enDisco = rutaEnDisco(indice.raiz, rel);
     if (!enDisco) throw noEsta(`No existe «${rel}».`);
-    // Y por `absolutaDe`, que es la que dice que un enlace simbólico o algo que se sale no es un documento (400).
-    const { absoluta } = absolutaDe(indice.raiz, enDisco.relativa);
-    if (statSync(absoluta).isDirectory()) throw noSePuede(`«${rel}» es una carpeta: el contrato da IDs a los documentos, no a las carpetas.`);
-    const fila = indice.porRuta(enDisco.relativa) ?? indice.registrar(enDisco.relativa);
+    // Lo que hay, preguntándole a la carpeta abierta y **sin seguir un enlace en el nombre**: así no se dan el tamaño ni
+    // la fecha de un archivo de fuera, ni se le apunta en el índice el inodo (era el residuo 2.2: se miraba la ruta y se
+    // hacía `statSync`, que sigue los enlaces).
+    const info = lstatDentro(indice.raiz, enDisco.relativa);
+    if (info === null) throw noEsta(`No existe «${rel}».`);
+    if (info.esEnlace) throw malPeticion(`«${rel}» es un enlace simbólico: no es un documento de la carpeta.`);
+    if (info.esCarpeta) throw noSePuede(`«${rel}» es una carpeta: el contrato da IDs a los documentos, no a las carpetas.`);
+    const fila = indice.porRuta(enDisco.relativa) ?? indice.registrar(enDisco.relativa, info);
     if (!fila) throw noEsta(`No existe el archivo «${rel}».`);
     return documento(fila);
   }
@@ -388,11 +407,11 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     if (!temporal) throw malPeticion("No ha llegado ningún cuerpo que subir.");
     const carpeta = url.searchParams.get("carpeta") ?? "";
     const nombre = url.searchParams.get("nombre") ?? url.searchParams.get("archivo") ?? "archivo";
-    const destino = operaciones.prepararDestino(carpeta, nombre);
-    renameSync(temporal, destino.absoluta);
-    const fin = operaciones.terminarArchivo(destino);
-    indice.anotarEvento("archivo_subido", fin.id, { ruta: fin.relativa, tamano: statSync(destino.absoluta).size, sujeto });
-    return { id: fin.id, ruta: fin.relativa, tamano: statSync(destino.absoluta).size };
+    // `guardar` lo pone en su sitio por el descriptor de la carpeta (no por una ruta comprobada antes): una carrera de
+    // enlaces no puede dejar la subida fuera de la raíz.
+    const fin = operaciones.guardar(carpeta, nombre, temporal);
+    indice.anotarEvento("archivo_subido", fin.id, { ruta: fin.ruta, tamano: fin.tamano, sujeto });
+    return { id: fin.id, ruta: fin.ruta, tamano: fin.tamano };
   }
 
   // Las subidas por trozos: se puede cortar y seguir donde se quedó.
@@ -403,7 +422,9 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     const fila = indice.bd.prepare("SELECT id, carpeta, nombre, bytes, recibidos, creada, caduca, cerrada, archivo_id, sujeto FROM subidas WHERE id = ?").get(id);
     return fila ? { ...fila, recibidos: Number(fila.recibidos), bytes: fila.bytes === null ? null : Number(fila.bytes) } : null;
   };
-  const parteDe = (id) => join(indice.carpetaSubidas, `${id}.parte`);
+  /** El nombre del archivo a medias de una subida (dentro de `.atenea/subidas`). */
+  const nombreParte = (id) => `${id}.parte`;
+  const parteDe = (id) => join(indice.carpetaSubidas, nombreParte(id));
 
   /** POST /subidas: preparar una subida por trozos. */
   function prepararSubida({ cuerpo, sujeto }) {
@@ -419,8 +440,14 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     const id = `s_${Date.now().toString(36)}${randomBytes(4).toString("hex")}`;
     indice.bd.prepare("INSERT INTO subidas (id, carpeta, nombre, bytes, recibidos, creada, caduca, cerrada, archivo_id, sujeto) VALUES (?, ?, ?, ?, 0, ?, ?, NULL, NULL, ?)")
       .run(id, destino.carpeta, destino.nombre, bytes, ahoraIso(), msAIso(Date.now() + 24 * 3600 * 1000), sujeto ?? null);
-    mkdirSync(indice.carpetaSubidas, { recursive: true });
-    writeFileSync(parteDe(id), Buffer.alloc(0), { flag: "wx" });
+    // La parte a medias se crea dentro de la carpeta abierta de las subidas, y sin pisar (`wx`): un `.atenea` que sea
+    // un enlace, o algo plantado con ese nombre, no puede llevar la escritura fuera de la raíz.
+    const subidas = operaciones.abrirSubidas();
+    try {
+      writeFileSync(subidas.en(nombreParte(id)), Buffer.alloc(0), { flag: "wx" });
+    } finally {
+      closeSync(subidas.fd);
+    }
     return { id, carpeta: destino.carpeta, nombre: destino.nombre, bytes, recibidos: 0, caduca: unaSubida(id).caduca };
   }
 
@@ -441,14 +468,25 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     if (desde > subida.recibidos) {
       throw conflicto(`Esta subida va por ${subida.recibidos} bytes: el trozo tiene que empezar ahí («desde=${subida.recibidos}»).`);
     }
-    const parte = parteDe(subida.id);
-    if (!existsSync(parte)) throw noEsta("La parte a medias de esa subida ya no está: empieza otra.");
-
     const recibidosNuevos = Math.max(subida.recibidos, desde + cuerpo.length);
     if (recibidosNuevos > config.maxSubida) throw noSePuede(`Esa subida pasa del límite de ${Math.round(config.maxSubida / 1024 / 1024)} MB.`);
 
-    const fd = openSync(parte, "r+");
+    const subidas = operaciones.abrirSubidas();
+    let fd = null;
     try {
+      try {
+        // **Sin seguir un enlace en el último tramo** (`O_NOFOLLOW`), y por el descriptor de la carpeta: la parte a
+        // medias la nombra el servidor dentro de `.atenea/subidas`, y con `"r+"` un enlace plantado ahí
+        // (`ln -s …/fuera .atenea/subidas/<id>.parte`) hacía que el trozo se escribiera *fuera* de la raíz, con la
+        // identidad del servicio. Ahora eso es un `ELOOP`, que se cuenta como 400.
+        fd = openSync(subidas.en(nombreParte(subida.id)), constants.O_RDWR | O_NOFOLLOW);
+      } catch (error) {
+        if (error.code === "ENOENT") throw noEsta("La parte a medias de esa subida ya no está: empieza otra.");
+        if (error.code === "ELOOP") {
+          throw malPeticion("La parte a medias de esa subida es un enlace simbólico: no es un archivo del servidor.");
+        }
+        throw error;
+      }
       // Lo que se solapa con lo ya recibido tiene que ser igual: si no, se está colando otro contenido a mitad.
       const solapado = Math.min(subida.recibidos - desde, cuerpo.length);
       if (solapado > 0) {
@@ -463,7 +501,8 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
         writeSync(fd, cuerpo, desplazamiento, cuerpo.length - desplazamiento, subida.recibidos);
       }
     } finally {
-      closeSync(fd);
+      if (fd !== null) closeSync(fd);
+      closeSync(subidas.fd);
     }
     indice.bd.prepare("UPDATE subidas SET recibidos = ? WHERE id = ?").run(recibidosNuevos, subida.id);
     return { id: subida.id, recibidos: recibidosNuevos, bytes: subida.bytes, completo: subida.bytes !== null && recibidosNuevos >= subida.bytes };
@@ -477,19 +516,22 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     if (subida.bytes !== null && subida.recibidos !== subida.bytes) {
       throw conflicto(`Faltan bytes: la subida va por ${subida.recibidos} de ${subida.bytes}.`);
     }
-    const destino = operaciones.prepararDestino(subida.carpeta, subida.nombre);
-    renameSync(parteDe(subida.id), destino.absoluta);
-    const fin = operaciones.terminarArchivo(destino);
+    const fin = operaciones.guardar(subida.carpeta, subida.nombre, parteDe(subida.id));
     indice.bd.prepare("UPDATE subidas SET cerrada = ?, archivo_id = ? WHERE id = ?").run(ahoraIso(), fin.id, subida.id);
-    indice.anotarEvento("archivo_subido", fin.id, { ruta: fin.relativa, tamano: subida.recibidos, sujeto });
-    return { id: fin.id, ruta: fin.relativa, tamano: subida.recibidos };
+    indice.anotarEvento("archivo_subido", fin.id, { ruta: fin.ruta, tamano: fin.tamano ?? subida.recibidos, sujeto });
+    return { id: fin.id, ruta: fin.ruta, tamano: fin.tamano ?? subida.recibidos };
   }
 
   /** DELETE /subidas/<id>: dejarlo estar. */
   function cancelarSubida({ params }) {
     const subida = unaSubida(params[0]);
     if (!subida) throw noEsta("No existe esa subida.");
-    rmSync(parteDe(subida.id), { force: true });
+    const subidas = operaciones.abrirSubidas();
+    try {
+      rmSync(subidas.en(nombreParte(subida.id)), { force: true });
+    } finally {
+      closeSync(subidas.fd);
+    }
     indice.bd.prepare("DELETE FROM subidas WHERE id = ?").run(subida.id);
     return { id: subida.id, cancelada: true };
   }
@@ -499,7 +541,10 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   /** POST /compartir: un enlace con caducidad y de un solo uso. */
   function compartir({ cuerpo, sujeto }) {
     // Un enlace de subida tiene que apuntar a una carpeta que exista: mejor decirlo ahora que cuando alguien suba.
-    if ((cuerpo.tipo ?? "descarga") === "subida") operaciones.carpetaExistente(cuerpo.carpeta ?? "");
+    if ((cuerpo.tipo ?? "descarga") === "subida") {
+      const carpeta = operaciones.carpetaExistente(cuerpo.carpeta ?? "");
+      closeSync(carpeta.fd);
+    }
     return enlaces.crear({
       archivoId: cuerpo.id ?? null,
       ruta: cuerpo.ruta ?? null,
@@ -588,8 +633,8 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   ruta("GET", /^\/$/, "leer", () => ({
     app: "archivos",
     version,
-    // La versión del contrato que esta app cumple: lo que se mira para saber si una pieza está al día (hoy, la v0.5).
-    contrato: "v0.5",
+    // La versión del contrato que esta app cumple: lo que se mira para saber si una pieza está al día (hoy, la v0.6).
+    contrato: "v0.6",
     ...indice.estadisticas(),
   }));
 

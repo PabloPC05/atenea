@@ -8,6 +8,7 @@ import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, r
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import { execFileSync } from "node:child_process";
+import { caminoRealDe } from "./rutas.mjs";
 import { plano } from "./tiempo.mjs";
 
 /** Cuando un archivo no da texto: es binario, es un escaneo sin capa de texto o no hay con qué leerlo. */
@@ -214,7 +215,9 @@ const tamanoDe = (fuente) => (typeof fuente === "number" ? Number(fstatSync(fuen
 function copiaDelDescriptor(fd, extension, carpetaBase = null) {
   if (carpetaBase !== null) mkdirSync(carpetaBase, { recursive: true });
   const carpeta = carpetaBase === null ? mkdtempSync(join(tmpdir(), "atenea-lectura-")) : mkdtempSync(join(carpetaBase, "lectura-"));
-  const ruta = join(carpeta, `documento${extension}`);
+  // La carpeta se ha creado por donde se dijo (que puede ser el descriptor de la de los metadatos); los programas de
+  // fuera no ven nuestros descriptores, así que a ellos se les da el camino real de lo que se acaba de crear.
+  const ruta = join(caminoRealDe(carpeta), `documento${extension}`);
   try {
     const salida = openSync(ruta, "wx");
     try {
@@ -240,14 +243,21 @@ function copiaDelDescriptor(fd, extension, carpetaBase = null) {
  * `paginas` solo vale para PDF (`3` o `2-5`). Con `fd` se lee **por ese descriptor** (ya abierto y comprobado, ver
  * `abrirDentro`): el texto se saca de él tal cual, y los formatos que necesitan un programa de fuera se leen de una
  * copia suya (`carpetaCopias`), para no volver a resolver la ruta.
+ *
+ * `relativa` es la ruta del documento dentro de la carpeta (lo que un cliente puede usar). Es la que sale en el listado
+ * de un zip, en vez de la del archivo del servidor: `absoluta` es un camino de la instalación y no se enseña.
  */
-export function extraerTexto(absoluta, { paginas = null, fd = null, carpetaCopias = null } = {}) {
+export function extraerTexto(absoluta, { paginas = null, fd = null, carpetaCopias = null, relativa = absoluta } = {}) {
   const ext = extname(absoluta).toLowerCase();
   const dePrograma = PDF.includes(ext) || DOCX.includes(ext) || PPTX.includes(ext) || XLSX.includes(ext) || ABIERTOS.includes(ext) || ZIP.includes(ext);
   if (fd !== null && dePrograma) {
     const copia = copiaDelDescriptor(fd, ext, carpetaCopias);
     try {
-      return extraerTexto(copia.ruta, { paginas });
+      const texto = extraerTexto(copia.ruta, { paginas });
+      // El listado de un zip (`unzip -l`) lleva la ruta del archivo que se le da, que aquí es la de la copia temporal:
+      // se cambia por la del documento, que es lo que quien llama quiere enseñar. Se pasó por `absoluta` una vez y eso
+      // enseñaba el camino de la instalación (`Archive: /var/lib/atenea-archivos/archivos/paquete.zip`).
+      return ZIP.includes(ext) ? texto.split(copia.ruta).join(relativa) : texto;
     } finally {
       rmSync(copia.carpeta, { recursive: true, force: true });
     }

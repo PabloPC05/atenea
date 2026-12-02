@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { ahoraIso, msAIso } from "../src/tiempo.mjs";
-import { cabecerasAnonimas, cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto } from "./apoyo.mjs";
+import { cabecerasAnonimas, cabecerasDeLaPuerta, conServidor, docxConTexto, escribir, pdfConTexto, zipConEntradas } from "./apoyo.mjs";
 
 test("sin la firma de la puerta no se hace nada: 401 con el error del contrato", async () => {
   await conServidor(async ({ base, pedir }) => {
@@ -476,6 +476,41 @@ test("un enlace de subida recibe el archivo firmado como lo anónimo, y se gasta
   });
 });
 
+test("la subida por un enlace público va con la firma de lo anónimo y con su propio tope", async () => {
+  // Dos cosas de la mezcla con la fase 1: el cuerpo de una subida pública se lee **antes** de comprobar la firma (su
+  // sha256 va en la firma, así que hay que tenerlo), y su tope es el del enlace (`maxEnlace`), no el de la API
+  // (`maxSubida`). Con los dos números cambiados, un cuerpo que la API acepta no lo acepta un enlace; y sin firma no se
+  // escribe nada, aunque el cuerpo se haya leído.
+  await conServidor(
+    async ({ pedir, base, config }) => {
+      const enlace = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { tipo: "subida", carpeta: "", nombre: "desde-fuera.bin" } });
+      assert.equal(enlace.estado, 200);
+      const rutaPublica = new URL(enlace.datos.url).pathname;
+      const enSuSitio = () => existsSync(join(config.raiz, "desde-fuera.bin"));
+
+      // Sin la firma de la puerta (lo público llega firmado como `anonimo`, §3) no se escribe nada.
+      const cuerpo = Buffer.alloc(2 * 1024 * 1024, 7);
+      const sinFirma = await fetch(`${base}${rutaPublica}`, { method: "PUT", body: cuerpo });
+      assert.equal(sinFirma.status, 401);
+      assert.equal((await sinFirma.json()).error.codigo, "sin_firma");
+      assert.equal(enSuSitio(), false, "y no queda nada escrito en la raíz");
+
+      // Firmada, pero por encima del tope del enlace (y por debajo del de la API): 413 sin gastar el uso.
+      const grande = await pedir({ metodo: "PUT", ruta: rutaPublica, cuerpo, sujeto: "anonimo", permisos: "" });
+      assert.equal(grande.estado, 413);
+      assert.equal(grande.datos.error.codigo, "demasiado_grande");
+      assert.equal(enSuSitio(), false, "ni un archivo a medias en la raíz");
+
+      // Lo que cabe en el tope del enlace entra, y el enlace sigue valiendo (el 413 no se lo gastó).
+      const bien = await pedir({ metodo: "PUT", ruta: rutaPublica, cuerpo: Buffer.from("lo que sí cabe"), sujeto: "anonimo", permisos: "" });
+      assert.equal(bien.estado, 201);
+      assert.equal(bien.datos.ruta, "desde-fuera.bin");
+      assert.equal(readFileSync(join(config.raiz, "desde-fuera.bin"), "utf8"), "lo que sí cabe");
+    },
+    { config: { maxEnlace: 1024 * 1024, maxSubida: 8 * 1024 * 1024 } },
+  );
+});
+
 test("la subida por trozos se puede cortar y seguir, y no admite un trozo fuera de sitio", async () => {
   await conServidor(async ({ pedir }) => {
     const parte1 = "Los primeros bytes. ".repeat(40);
@@ -740,6 +775,27 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y comp
     assert.equal(publico.estado, 200, "y el enlace público, que es lo que más duele si no");
     assert.equal(publico.texto, contenido);
 
+    // Compartir también por la ruta, y con cualquiera de las dos formas del nombre: era la única ruta que se había
+    // quedado sin resolver la del disco, y `docs/API.md` ya decía que pedir en NFC «también vale».
+    for (const ruta of [enNfd, enNfc]) {
+      const porRuta = await pedir({ metodo: "POST", ruta: "/compartir", cuerpo: { ruta, usos: 1, caduca: 3600 } });
+      assert.equal(porRuta.estado, 200, `compartir por «${ruta}»`);
+      assert.equal(porRuta.datos.ruta, enNfd, "el enlace apunta al nombre del disco");
+      // Lo público llega **firmado** por la puerta, con sujeto `anonimo` y sin permisos (§3): el servidor no atiende
+      // nada sin firma, y el token sigue siendo la credencial. Por eso va por `pedir` y no por un `fetch` a pelo.
+      const publicado = await pedir({ ruta: `/compartido/${porRuta.datos.token}`, sujeto: "anonimo", permisos: "" });
+      assert.equal(publicado.estado, 200, `y su enlace público, pedido por «${ruta}»`);
+      assert.equal(publicado.texto, contenido);
+    }
+
+    // Y subir con el nombre en la otra forma no crea un gemelo que se ve igual: se le pone «(1)», como a cualquier
+    // nombre ocupado (el residuo 2.5: dos nombres indistinguibles a la vista en la misma carpeta).
+    const gemelo = `${enNfc.replace(/\.txt$/, "")} (1).txt`;
+    const subida = await pedir({ metodo: "POST", ruta: `/subir?nombre=${encodeURIComponent(enNfc)}`, cuerpo: Buffer.from("otra cosa") });
+    assert.equal(subida.estado, 200);
+    assert.equal(subida.datos.ruta, gemelo, "no se crea un segundo nombre que se ve igual que el del disco");
+    assert.equal(readFileSync(join(config.raiz, enNfd), "utf8"), contenido, "y el del disco no se toca");
+
     // La carpeta en NFD también se lista y se entra con su nombre en NFC.
     const carpeta = await pedir({ ruta: `/archivos?carpeta=${encodeURIComponent(`${enNfc}-carpeta`)}` });
     assert.equal(carpeta.estado, 200);
@@ -748,6 +804,25 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y comp
     const dentro = await pedir({ ruta: `/leer?ruta=${encodeURIComponent(`${enNfc}-carpeta/dentro.txt`)}` });
     assert.equal(dentro.estado, 200, "un tramo en NFC y otro en NFD se resuelven por separado");
     assert.equal(dentro.datos.texto, "lo de dentro");
+  });
+});
+
+test("el listado de un zip dice la ruta del documento, no la del servidor", async () => {
+  // Para pasárselo a `unzip`, un zip se leía de una copia en `.atenea/lectura/lectura-…` hecha del descriptor. Su listado
+  // enseñaba esa ruta, que además desaparece: lo que se enseña es el documento (el residuo 2.5). Pero se cambió por
+  // `abierto.absoluta`, o sea por el camino del servidor (`GET /leer?ruta=paquete.zip` → `Archive: /var/lib/…/paquete.zip`):
+  // lo que un cliente puede usar es la ruta del documento, que en la misma respuesta va como `ruta` (§2.2 de la
+  // comprobación 3).
+  await conServidor(async ({ pedir, config }) => {
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=paquete.zip", cuerpo: zipConEntradas({ "uno.txt": "uno" }) });
+    assert.equal(subida.estado, 200);
+    const leido = await pedir({ ruta: `/leer?ruta=paquete.zip` });
+    assert.equal(leido.estado, 200);
+    assert.equal(leido.datos.ruta, "paquete.zip");
+    assert.match(leido.datos.texto, /^Archive:\s+paquete\.zip$/m, "el listado dice la ruta del documento");
+    assert.ok(!leido.datos.texto.includes(config.raiz), "y ninguna ruta de la instalación del servidor");
+    assert.ok(!leido.datos.texto.includes(".atenea"), "ni la carpeta de los metadatos");
+    assert.ok(!leido.datos.texto.includes("lectura-"), "ni la copia temporal");
   });
 });
 

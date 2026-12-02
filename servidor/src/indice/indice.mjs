@@ -23,13 +23,14 @@
 // elimina la fila.
 
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, createReadStream, mkdirSync, rmSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ESQUEMA, ESQUEMA_VERSION } from "./esquema.mjs";
+import { malPeticion } from "../errores.mjs";
 import { nuevoId } from "../ids.mjs";
-import { METADATOS, absolutaDe, carpetaDe } from "../rutas.mjs";
+import { METADATOS, abrirCarpetaDeMetadatos, abrirCarpetaDentro, abrirDentro, carpetaDe, lstatDentro } from "../rutas.mjs";
 import { ahoraIso, isoAMs, msAIso, plano } from "../tiempo.mjs";
 
 /** Lo que no se indexa: herramientas y sincronizadores, no documentos. Se puede ampliar con un JSON en la configuración. */
@@ -63,10 +64,18 @@ function aFila(fila) {
 
 const coincidePorInodo = (a, b) => a.inodo !== null && b.inodo !== null && a.inodo === b.inodo && a.tamano === b.tamano && a.mtimeNs === b.mtimeNs;
 
-/** El sha256 de un archivo, leyéndolo por trozos (un vídeo de 10 GB no cabe en memoria). */
-export async function hashear(absoluta) {
+/**
+ * El sha256 de un archivo, leyéndolo por trozos (un vídeo de 10 GB no cabe en memoria). Con un número se lee **por ese
+ * descriptor** (ya abierto y comprobado, ver `abrirDentro`), que es como se hashea aquí: la ruta comprobada y abierta
+ * después dejaría la ventana de la carrera abierta también para el hash.
+ */
+export async function hashear(fuente) {
   const h = createHash("sha256");
-  for await (const trozo of createReadStream(absoluta)) h.update(trozo);
+  const flujo =
+    typeof fuente === "number"
+      ? createReadStream(null, { fd: fuente, autoClose: false, start: 0 })
+      : createReadStream(fuente);
+  for await (const trozo of flujo) h.update(trozo);
   return h.digest("hex");
 }
 
@@ -180,27 +189,26 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
 
   /** El ID de un archivo, registrándolo si no estaba (lo que hacía `archivos id` en el sistema anterior). Las carpetas
    * no tienen ID: el contrato se lo da a los documentos, y el escaneo solo mira archivos. */
-  function registrar(rel) {
+  function registrar(rel, info = null) {
     const existente = porRuta(rel);
     if (existente) return existente;
-    // Por `absolutaDe`: un enlace simbólico (a un archivo de fuera, sobre todo) no es un documento y no puede tener ID.
-    const { absoluta } = absolutaDe(raiz, rel);
-    let st;
-    try {
-      st = statSync(absoluta, { bigint: true });
-    } catch {
-      return null;
-    }
-    if (!st.isFile()) return null;
+    // Lo que hay, preguntándole a la carpeta abierta (`lstatDentro`): no sigue un enlace en el nombre ni puede salirse de
+    // la raíz, así que no se le da un ID —ni se le apuntan el inodo y el tamaño— a un archivo de fuera. Antes se
+    // comprobaba la ruta y se miraba con `statSync`, que sigue los enlaces: con la carrera, la fila se quedaba con el
+    // inodo y el tamaño de un archivo de fuera.
+    const datos = info ?? lstatDentro(raiz, rel);
+    if (datos === null) return null;
+    if (datos.esEnlace) throw malPeticion(`«${rel}» es un enlace simbólico: no es un documento de la carpeta.`);
+    if (!datos.esArchivo) return null; // una carpeta no es un documento (§6): no tiene ID
     const ahora = ahoraIso();
     const id = nuevoId();
     hacer(
       "INSERT INTO archivos (id, ruta, inodo, tamano, mtime_ns, sha256, creado, visto, borrado, borrado_ruta) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL)",
       id,
       rel,
-      String(st.ino),
-      Number(st.size),
-      String(st.mtimeNs),
+      datos.inodo,
+      datos.tamano,
+      datos.mtimeNs,
       ahora,
       ahora,
     );
@@ -294,36 +302,49 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     const limite = ahora - papeleraDias * 24 * 3600 * 1000;
     let purgados = 0;
 
-    // 1. Lo que está en la papelera: su copia y su fila.
-    const enPapelera = preparar("SELECT id, copia, borrado FROM papelera").all().map((f) => ({ id: f.id, copia: f.copia, borrado: f.borrado }));
-    for (const p of enPapelera) {
-      if (isoAMs(p.borrado) >= limite) continue;
-      rmSync(join(raiz, METADATOS, "papelera", p.copia), { force: true, recursive: true });
-      hacer("DELETE FROM papelera WHERE id = ?", p.id);
-      purgados++;
-    }
+    // La papelera, abierta por su descriptor: borrar por la ruta (`join(raiz, METADATOS, …)`) con `.atenea` cambiada por
+    // un enlace borraba lo que hubiera al otro lado, y en modo recursivo.
+    const papelera = abrirCarpetaDeMetadatos(raiz, "papelera");
+    try {
+      // 1. Lo que está en la papelera: su copia y su fila.
+      const enPapelera = preparar("SELECT id, copia, borrado FROM papelera").all().map((f) => ({ id: f.id, copia: f.copia, borrado: f.borrado }));
+      for (const p of enPapelera) {
+        if (isoAMs(p.borrado) >= limite) continue;
+        rmSync(papelera.en(p.copia), { force: true, recursive: true });
+        hacer("DELETE FROM papelera WHERE id = ?", p.id);
+        purgados++;
+      }
 
-    // 2. Las filas del índice que llevan borradas más días: se van, y con ellas su copia (si la hubiera).
-    const viejos = preparar(`SELECT ${COLUMNAS} FROM archivos WHERE borrado IS NOT NULL`).all().map(aFila).filter((f) => isoAMs(f.borrado) < limite);
-    for (const fila of viejos) {
-      rmSync(join(raiz, METADATOS, "papelera", fila.id), { force: true, recursive: true });
-      hacer("DELETE FROM archivos WHERE id = ?", fila.id);
-      hacer("DELETE FROM citas WHERE archivo_id = ?", fila.id);
-      purgados++;
+      // 2. Las filas del índice que llevan borradas más días: se van, y con ellas su copia (si la hubiera).
+      const viejos = preparar(`SELECT ${COLUMNAS} FROM archivos WHERE borrado IS NOT NULL`).all().map(aFila).filter((f) => isoAMs(f.borrado) < limite);
+      for (const fila of viejos) {
+        rmSync(papelera.en(fila.id), { force: true, recursive: true });
+        hacer("DELETE FROM archivos WHERE id = ?", fila.id);
+        hacer("DELETE FROM citas WHERE archivo_id = ?", fila.id);
+        purgados++;
+      }
+    } finally {
+      closeSync(papelera.fd);
     }
     return purgados;
   }
 
   // --- el escaneo ------------------------------------------------------------------------------------------
 
-  /** Recorre la raíz y devuelve lo que hay ahora: ruta → { inodo, tamano, mtimeNs }, y los conflictos que se saltan. */
+  /**
+   * Recorre la raíz y devuelve lo que hay ahora: ruta → { inodo, tamano, mtimeNs }, y los conflictos que se saltan.
+   *
+   * Se recorre **por descriptores de carpeta**: de cada entrada se mira lo que hay en la carpeta abierta (`lstat`, que no
+   * sigue el nombre) y cada subcarpeta se abre desde la de su padre. Antes se hacía `statSync(join(...))`, que sigue los
+   * enlaces: con la carrera, el índice apuntaba el inodo y el tamaño de un archivo de fuera.
+   */
   function recorrerDisco() {
     const encontrados = new Map();
     let conflictos = 0;
-    const visitar = (absolutaDir, relDir) => {
+    const visitar = (abierta, relDir) => {
       let entradas;
       try {
-        entradas = readdirSync(absolutaDir, { withFileTypes: true });
+        entradas = abierta.entradas();
       } catch {
         return;
       }
@@ -332,7 +353,17 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
         if (entrada.isSymbolicLink()) continue; // un enlace no es un documento
         if (entrada.isDirectory()) {
           if (excluida(rel, true)) continue;
-          visitar(join(absolutaDir, entrada.name), rel);
+          let sub;
+          try {
+            sub = abierta.subcarpeta(entrada.name);
+          } catch {
+            continue; // se la han llevado, o ya es un enlace: no es una carpeta de documentos
+          }
+          try {
+            visitar(sub, rel);
+          } finally {
+            closeSync(sub.fd);
+          }
           continue;
         }
         if (!entrada.isFile()) continue;
@@ -341,21 +372,47 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
           continue;
         }
         if (excluida(rel, false)) continue;
-        let st;
-        try {
-          st = statSync(join(absolutaDir, entrada.name), { bigint: true });
-        } catch {
-          continue; // se lo han llevado mientras mirábamos
-        }
-        encontrados.set(rel, { inodo: String(st.ino), tamano: Number(st.size), mtimeNs: String(st.mtimeNs) });
+        const st = abierta.info(entrada.name);
+        if (st === null || !st.esArchivo) continue; // se lo han llevado (o es un enlace) mientras mirábamos
+        encontrados.set(rel, { inodo: st.inodo, tamano: st.tamano, mtimeNs: st.mtimeNs });
       }
     };
-    visitar(raiz, "");
+    let abierta = null;
+    try {
+      abierta = abrirCarpetaDentro(raiz, "");
+    } catch {
+      return { encontrados, conflictos };
+    }
+    try {
+      visitar(abierta, "");
+    } finally {
+      closeSync(abierta.fd);
+    }
     return { encontrados, conflictos };
   }
 
   /** Lo más que se hashea en una pasada, y lo que se espera antes de hashear algo que se acaba de escribir. */
   const TOPE_HASH_BYTES = 512 * 1024 * 1024;
+
+  /**
+   * El sha256 de una ruta de la raíz, **por el descriptor que se abre y se comprueba** (`abrirDentro`): hashear por la
+   * ruta dejaba la misma ventana de la carrera abierta. Null si no se puede abrir (se ha ido, es un enlace).
+   */
+  async function hashearDentro(rel) {
+    let abierto;
+    try {
+      abierto = abrirDentro(raiz, rel);
+    } catch {
+      return null;
+    }
+    try {
+      return await hashear(abierto.fd);
+    } catch {
+      return null;
+    } finally {
+      closeSync(abierto.fd);
+    }
+  }
 
   /**
    * Pone al día el índice con la carpeta. Devuelve el resumen de lo que ha cambiado.
@@ -467,8 +524,8 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
       const candidatos = porTamano.get(info.tamano) ?? [];
       let casada = null;
       if (candidatos.length > 0) {
-        const sha = await hashear(join(raiz, rel));
-        casada = candidatos.find((f) => f.sha256 === sha) ?? null;
+        const sha = await hashearDentro(rel);
+        casada = sha === null ? null : (candidatos.find((f) => f.sha256 === sha) ?? null);
         hasheados.push({ id: casada?.id ?? null, ruta: rel });
       }
       if (!casada) {
@@ -525,16 +582,11 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
         if (fila.mtimeNs === null) continue;
         // Solo se hashea lo que lleva un rato quieto: lo que se acaba de escribir puede estar a medio escribir.
         if (esperaHashS > 0 && Number(fila.mtimeNs) / 1_000_000 > espera) continue;
-        const absoluta = join(raiz, fila.ruta);
-        if (!existsSync(absoluta)) continue;
-        try {
-          const sha = await hashear(absoluta);
-          hacer("UPDATE archivos SET sha256 = ? WHERE id = ?", sha, fila.id);
-          bytesHasheados += fila.tamano ?? 0;
-          hasheados.push({ id: fila.id, ruta: fila.ruta });
-        } catch {
-          // si no se puede leer, se probará en la siguiente pasada
-        }
+        const sha = await hashearDentro(fila.ruta);
+        if (sha === null) continue; // si no se puede leer, se probará en la siguiente pasada
+        hacer("UPDATE archivos SET sha256 = ? WHERE id = ?", sha, fila.id);
+        bytesHasheados += fila.tamano ?? 0;
+        hasheados.push({ id: fila.id, ruta: fila.ruta });
       }
     }
 
@@ -645,8 +697,6 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     metadatos: join(raiz, METADATOS),
     carpetaPapelera: join(raiz, METADATOS, "papelera"),
     carpetaSubidas: join(raiz, METADATOS, "subidas"),
-    /** Donde se deja la copia de un documento mientras lo lee un programa de fuera (`pdftotext`, `unzip`). */
-    carpetaLectura: join(raiz, METADATOS, "lectura"),
     /** El nombre del archivo de una ruta (para los títulos). */
     nombreDe: (ruta) => (ruta ? ruta.split("/").pop() : ""),
     carpetaDe,

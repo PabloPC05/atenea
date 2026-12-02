@@ -15,12 +15,12 @@
 //
 // Y solo se sirve en línea lo que el navegador puede enseñar sin ejecutar nada (PDF, imágenes y texto).
 
-import { createReadStream, readFileSync, statSync } from "node:fs";
-import { extname, join } from "node:path";
+import { closeSync, createReadStream, readFileSync } from "node:fs";
+import { extname } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { noEsta } from "./errores.mjs";
 import { disposicion, tipoDe } from "./http.mjs";
-import { absolutaDe, nombreDe } from "./rutas.mjs";
+import { abrirDentro, lstatDentro, nombreDe } from "./rutas.mjs";
 
 /** La política de seguridad de la suite (web-comun): nada de fuera y nada en línea. */
 const CSP_SIN_MARCO = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'";
@@ -120,14 +120,39 @@ export function escaparHtml(texto) {
   return String(texto).replace(/[&<>"']/g, (letra) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[letra]);
 }
 
+/**
+ * Un archivo de la carpeta de la web, abierto **comprobando y abriendo en el mismo acto**: `abrirDentro`, el mismo
+ * ayudante que abre un documento de la carpeta de archivos. Se abre con `O_NOFOLLOW` (un enlace simbólico plantado en
+ * `web/dist` no se sigue) y lo que se comprueba es el descriptor, así que la respuesta no puede salir de la carpeta ni
+ * por un enlace ni por una carrera entre comprobar y abrir. Devuelve `null` si no hay un archivo ahí; quien llama cierra
+ * el descriptor.
+ */
+function abrirDeLaWeb(carpeta, rel) {
+  try {
+    return abrirDentro(carpeta, rel);
+  } catch {
+    return null;
+  }
+}
+
+/** Un archivo de texto de la carpeta de la web, leído entero, o `null` si no está (o no se puede leer). */
+function leerDeLaWeb(carpeta, rel) {
+  const abierto = abrirDeLaWeb(carpeta, rel);
+  if (abierto === null) return null;
+  try {
+    return readFileSync(abierto.fd, "utf8");
+  } catch {
+    return null;
+  } finally {
+    closeSync(abierto.fd);
+  }
+}
+
 /** La hoja de la página pública, o una mínima si todavía no se ha construido la web (`web/dist`). */
 function hojaDeEstilo(carpeta) {
-  try {
-    const css = readFileSync(join(carpeta, "compartido.css"), "utf8");
-    if (css.trim().length > 0) return css;
-  } catch {
-    // Sin la web construida la página se lee igual, con la letra y los colores del sistema.
-  }
+  const css = leerDeLaWeb(carpeta, "compartido.css");
+  if (css !== null && css.trim().length > 0) return css;
+  // Sin la web construida la página se lee igual, con la letra y los colores del sistema.
   return ":root{color-scheme:light dark}body{margin:0;padding:2rem 1rem;font:16px/1.55 system-ui,sans-serif}";
 }
 
@@ -165,21 +190,23 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
 
   /**
    * El index.html, con el `<base href>` de la app delante de todo. Con `base: './'` (web-comun) los estáticos van en
-   * rutas relativas: así cuadran desde `/archivos/` y desde `/archivos/Universidad/tasa.pdf`.
+   * rutas relativas: así cuadran desde `/archivos/` y desde `/archivos/Universidad/tasa.pdf`. Se lee como todo lo demás
+   * de la carpeta de la web (`abrirDeLaWeb`): un enlace simbólico en `web/dist/index.html` no se sigue.
    */
   function index() {
-    const ruta = join(carpeta, "index.html");
-    let datos;
+    const abierto = abrirDeLaWeb(carpeta, "index.html");
+    if (abierto === null) return null;
     try {
-      datos = statSync(ruta);
+      if (html === null || abierto.mtimeMs !== sello) {
+        const base = `<base href="/${APP}/">`;
+        const leido = readFileSync(abierto.fd, "utf8");
+        html = leido.includes("<head>") ? leido.replace("<head>", `<head>\n    ${base}`) : `${base}${leido}`;
+        sello = abierto.mtimeMs;
+      }
     } catch {
       return null;
-    }
-    if (html === null || datos.mtimeMs !== sello) {
-      const base = `<base href="/${APP}/">`;
-      const leido = readFileSync(ruta, "utf8");
-      html = leido.includes("<head>") ? leido.replace("<head>", `<head>\n    ${base}`) : `${base}${leido}`;
-      sello = datos.mtimeMs;
+    } finally {
+      closeSync(abierto.fd);
     }
     return html;
   }
@@ -214,8 +241,8 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
 
   /**
    * Una ruta de la web troceada y decodificada (`/Notas/Idea%20con%20acentos.md` → `["Notas", "Idea con acentos.md"]`),
-   * o `null` si algún trozo viene mal. Los estáticos y el archivo del disco de una ruta se buscan con esto: `absolutaDe`
-   * no decodifica, y un nombre con espacios o acentos llegaba tal cual (`%20`) y no se encontraba.
+   * o `null` si algún trozo viene mal. Los estáticos se buscan con esto: la ruta no decodifica, y un nombre con
+   * espacios o acentos llegaba tal cual (`%20`) y no se encontraba.
    */
   function trozosDecodificados(ruta) {
     const trozos = [];
@@ -231,43 +258,33 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
   /**
    * Sirve un archivo de la web si está en `dist`; si no, devuelve `false`.
    *
-   * La ruta la resuelve `absolutaDe`, el mismo ayudante que usan los documentos: rechaza `..`, un enlace simbólico en
-   * el último tramo y cualquier camino real que se salga de la carpeta. Antes se comprobaba con cadenas
-   * (`startsWith`), que deja pasar un `ln -s /etc/hostname web/dist/fuga.txt`. Y los trozos se decodifican antes
+   * Lo abre `abrirDeLaWeb` (`abrirDentro`, el mismo ayudante que abre un documento): rechaza `..`, no sigue un enlace
+   * simbólico y comprueba el descriptor, así que un `ln -s /etc/hostname web/dist/fuga.txt` no sirve el de fuera. Antes
+   * se comprobaba con cadenas (`startsWith`), que lo dejaba pasar. Los trozos se decodifican antes
    * (`/con%20espacio.js` es `con espacio.js`): sin eso, un nombre con espacios o acentos no se encontraba.
    */
   function estatico(req, res, ruta) {
     const trozos = trozosDecodificados(ruta);
     if (trozos === null) return false;
-    let absoluta;
-    let relativa;
-    try {
-      ({ absoluta, relativa } = absolutaDe(carpeta, trozos.join("/")));
-    } catch {
-      return false;
-    }
-    let datos;
-    try {
-      datos = statSync(absoluta);
-    } catch {
-      return false;
-    }
-    if (!datos.isFile()) return false;
+    const abierto = abrirDeLaWeb(carpeta, trozos.join("/"));
+    if (abierto === null) return false;
 
-    const tipo = TIPOS_WEB[extname(absoluta).toLowerCase()] ?? tipoDe(absoluta);
+    const tipo = TIPOS_WEB[extname(abierto.relativa).toLowerCase()] ?? tipoDe(abierto.relativa);
     res.writeHead(200, {
       "content-type": tipo,
-      "content-length": datos.size,
+      "content-length": abierto.tamano,
       "x-content-type-options": "nosniff",
       "referrer-policy": "same-origin",
       // Los de Vite llevan una huella en el nombre: no cambian, así que se pueden guardar. El resto, no.
-      "cache-control": relativa.split("/")[0] === CARPETA_ESTATICOS ? CACHE_ESTATICO : SIN_CACHE,
+      "cache-control": abierto.relativa.split("/")[0] === CARPETA_ESTATICOS ? CACHE_ESTATICO : SIN_CACHE,
     });
     if (req.method === "HEAD") {
+      closeSync(abierto.fd);
       res.end();
       return true;
     }
-    const flujo = createReadStream(absoluta);
+    // Se sirve desde el descriptor comprobado (y se cierra al acabar): lo que se manda es lo que se comprobó.
+    const flujo = createReadStream(null, { fd: abierto.fd });
     flujo.on("error", () => res.destroy());
     flujo.pipe(res);
     return true;
@@ -357,51 +374,45 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     if (!fila) throw noEsta(`No existe el documento ${id}.`);
     if (fila.borrado !== null) throw noEsta(`El documento ${id} está en la papelera: recupéralo para verlo.`);
 
-    let absoluta;
+    // El documento se abre como lo abre la API (`abrirDentro`): comprobando y abriendo en el mismo acto, sin seguir un
+    // enlace simbólico. La ruta es la del índice (los bytes del disco), así que un nombre en NFD se encuentra.
+    const abierto = abrirDeLaWeb(config.raiz, fila.ruta);
+    if (abierto === null) throw noEsta(`No existe el archivo de ${id}.`);
     try {
-      absoluta = absolutaDe(config.raiz, fila.ruta).absoluta;
-    } catch {
-      throw noEsta(`No existe el archivo de ${id}.`);
-    }
-    let datos;
-    try {
-      datos = statSync(absoluta);
-    } catch {
-      throw noEsta(`El archivo de ${id} ya no está en disco.`);
-    }
-    if (!datos.isFile()) throw noEsta(`${id} no es un archivo.`);
-
-    const tipo = tipoDe(fila.ruta);
-    if (!EN_LINEA.has(tipo)) {
-      responderHtml(
-        res,
-        415,
-        pagina({
-          titulo: "No se puede ver aquí",
-          cuerpo: `<h1>Este archivo no se ve en el navegador</h1>
+      const tipo = tipoDe(fila.ruta);
+      if (!EN_LINEA.has(tipo)) {
+        responderHtml(
+          res,
+          415,
+          pagina({
+            titulo: "No se puede ver aquí",
+            cuerpo: `<h1>Este archivo no se ve en el navegador</h1>
 <p class="pista">«${escaparHtml(nombreDe(fila.ruta))}» se descarga, que es lo que se puede hacer con su tipo.</p>`,
-        }),
-      );
-      return true;
-    }
+          }),
+        );
+        return true;
+      }
 
-    res.writeHead(200, {
-      "content-type": tipo,
-      "content-length": datos.size,
-      "content-disposition": disposicion(nombreDe(fila.ruta), { enLinea: true }),
-      "x-content-type-options": "nosniff",
-      // La política de la suite, con el marco abierto a la propia web (es quien la enseña): ver `CSP_VISTA_PREVIA`.
-      "content-security-policy": CSP_VISTA_PREVIA,
-      "referrer-policy": "same-origin",
-      "cache-control": "private, no-store",
-      "x-atenea-id": fila.id,
-    });
-    if (metodo === "HEAD") {
-      res.end();
+      res.writeHead(200, {
+        "content-type": tipo,
+        "content-length": abierto.tamano,
+        "content-disposition": disposicion(nombreDe(fila.ruta), { enLinea: true }),
+        "x-content-type-options": "nosniff",
+        // La política de la suite, con el marco abierto a la propia web (es quien la enseña): ver `CSP_VISTA_PREVIA`.
+        "content-security-policy": CSP_VISTA_PREVIA,
+        "referrer-policy": "same-origin",
+        "cache-control": "private, no-store",
+        "x-atenea-id": fila.id,
+      });
+      if (metodo === "HEAD") {
+        res.end();
+        return true;
+      }
+      await pipeline(createReadStream(null, { fd: abierto.fd, autoClose: false }), res).catch(() => res.destroy());
       return true;
+    } finally {
+      closeSync(abierto.fd);
     }
-    await pipeline(createReadStream(absoluta), res).catch(() => res.destroy());
-    return true;
   }
 
   /**
@@ -420,6 +431,9 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
    * Lo que el servidor ya sabe de la ruta de esta página: si es una carpeta, un archivo o no está. Se le dice a la web
    * en el `index.html`, porque una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo y preguntarlo
    * por la API deja un 422 en la consola cada vez que se recarga una carpeta.
+   *
+   * Se mira con `lstatDentro`, que le pregunta a la carpeta abierta: un enlace simbólico no se sigue, así que un enlace
+   * no es un archivo de la carpeta (para la web, no está: «nada»).
    */
   function queEs(relativa) {
     const trozos = trozosDecodificados(relativa);
@@ -427,11 +441,12 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     if (trozos.length === 0) return "carpeta";
     let datos;
     try {
-      datos = statSync(absolutaDe(config.raiz, trozos.join("/")).absoluta);
+      datos = lstatDentro(config.raiz, trozos.join("/"));
     } catch {
       return "nada";
     }
-    return datos.isDirectory() ? "carpeta" : "archivo";
+    if (datos === null || datos.esEnlace) return "nada";
+    return datos.esCarpeta ? "carpeta" : "archivo";
   }
 
   /** El index.html con lo que ya se sabe de la ruta, en un `<meta>` del `<head>` (la web lo lee al arrancar). */

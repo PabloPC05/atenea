@@ -15,9 +15,9 @@
 // credencial: lo anónimo no tiene permisos, así que la API y la vista previa le contestan 403.
 
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, createReadStream, createWriteStream, openSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Fallo, noEsta, sinFirma } from "./errores.mjs";
 import { abrirDentro, nombreDe } from "./rutas.mjs";
@@ -38,13 +38,37 @@ export function formasDeRuta(pathname, search = "") {
   return { ruta, formas };
 }
 
-/** El cuerpo de una subida a un archivo temporal, calculando su sha256 por el camino (para la firma). */
-async function aTemporal(req, { carpeta, maximo, que }) {
-  mkdirSync(carpeta, { recursive: true });
-  const ruta = join(carpeta, `subiendo-${Date.now().toString(36)}-${randomBytes(8).toString("hex")}`);
+/** Borra un archivo de una carpeta de los metadatos **por su descriptor** (no por su ruta, que puede ser un enlace). */
+function borrarDe(abrir, nombre) {
+  let abierta = null;
+  try {
+    abierta = abrir();
+    rmSync(abierta.en(nombre), { force: true });
+  } catch {
+    // si no se puede, que lo recoja el sistema: no es un fallo de la petición
+  } finally {
+    if (abierta !== null) closeSync(abierta.fd);
+  }
+}
+
+/**
+ * El cuerpo de una subida a un archivo temporal, calculando su sha256 por el camino (para la firma).
+ *
+ * El temporal se crea **dentro de la carpeta abierta** de las subidas a medias (`abrir`), no por su ruta: un `.atenea`
+ * que fuera un enlace habría dejado la subida escrita fuera de la raíz. `wx` (crear y que no exista) ya no sigue un
+ * enlace plantado en el nombre.
+ */
+async function aTemporal(req, { carpeta, maximo, que, abrir }) {
+  const nombre = `subiendo-${Date.now().toString(36)}-${randomBytes(8).toString("hex")}`;
+  const ruta = join(carpeta, nombre);
   const firma = createHash("sha256");
-  // `wx`: si en ese nombre hay algo (un enlace simbólico plantado, por ejemplo), falla en vez de escribir por él.
-  const salida = createWriteStream(ruta, { flags: "wx" });
+  const metadatos = abrir();
+  let salida;
+  try {
+    salida = createWriteStream(null, { fd: openSync(metadatos.en(nombre), "wx") });
+  } finally {
+    closeSync(metadatos.fd);
+  }
   const falloDeEscritura = new Promise((_, mal) => salida.once("error", mal));
   try {
     const total = await Promise.race([
@@ -66,7 +90,7 @@ async function aTemporal(req, { carpeta, maximo, que }) {
     return { temporal: ruta, sha256: firma.digest("hex"), tamano: total };
   } catch (error) {
     salida.destroy();
-    rmSync(ruta, { force: true });
+    borrarDe(abrir, nombre);
     throw error;
   }
 }
@@ -74,6 +98,11 @@ async function aTemporal(req, { carpeta, maximo, que }) {
 /** El servidor. Devuelve cómo escuchar, cómo pararlo y su dirección. */
 export function crearServidor({ config, indice, api, enlaces, operaciones, idempotencia, version }) {
   const carpetaTemporal = join(config.raiz, config.metadatos, "subidas");
+
+  /** Borra un temporal de los de `aTemporal` por el descriptor de su carpeta (no por su ruta, que puede ser un enlace). */
+  const borrarTemporal = (temporal) => {
+    if (temporal) borrarDe(() => operaciones.abrirSubidas(), basename(temporal));
+  };
   // §4.4: una firma vale una vez. Las aceptadas se recuerdan la ventana (60 s) para que una petición capturada no se
   // pueda repetir.
   const firmasVistas = crearGuardaDeFirmas({ ventanaMs: config.firmasVentanaMs ?? 60_000 });
@@ -176,14 +205,14 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
 
     if ((metodo === "PUT" || metodo === "POST") && fila.tipo === "subida") {
       if (temporal === null) throw new Fallo(400, "peticion_invalida", "La subida de este enlace va con el archivo en el cuerpo.");
-      // Si algo falla aquí (el destino, el `rename`), el temporal no se queda: lo borra el `finally` de `atender`.
+      // El cuerpo ya está leído (la firma de la puerta lleva su sha256) y `guardar` lo pone en su sitio **por el descriptor
+      // de la carpeta**, no por una ruta comprobada antes: una carrera de enlaces no puede dejar la subida fuera de la
+      // raíz. Si algo falla, el temporal no se queda: lo borra el `finally` de `atender`.
       const reclamado = enlaces.reclamar(token, { ip: req.socket.remoteAddress ?? null });
       const nombre = url.searchParams.get("nombre") ?? fila.nombre;
-      const destino = operaciones.prepararDestino(fila.carpeta ?? "", nombre);
-      renameSync(temporal, destino.absoluta);
-      const fin = operaciones.terminarArchivo(destino);
-      enlaces.anotarBytes(reclamado.id, statSync(destino.absoluta).size);
-      responderJson(res, 201, { id: fin.id, ruta: fin.relativa, tamano: statSync(destino.absoluta).size });
+      const fin = operaciones.guardar(fila.carpeta ?? "", nombre, temporal);
+      enlaces.anotarBytes(reclamado.id, fin.tamano ?? 0);
+      responderJson(res, 201, { id: fin.id, ruta: fin.ruta, tamano: fin.tamano });
       return;
     }
 
@@ -240,6 +269,9 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
           carpeta: carpetaTemporal,
           maximo,
           que: esSubidaPublica ? "El archivo de este enlace" : "El archivo que se sube",
+          // El temporal se crea dentro de la carpeta abierta de las subidas a medias, no por su ruta: un `.atenea` que
+          // fuera un enlace habría dejado la subida escrita fuera de la raíz.
+          abrir: () => operaciones.abrirSubidas(),
         });
         temporal = resultado.temporal;
         sha256Cuerpo = resultado.sha256;
@@ -352,7 +384,7 @@ export function crearServidor({ config, indice, api, enlaces, operaciones, idemp
       responderFallo(res, error);
     } finally {
       // El temporal de una subida se va siempre: si salió bien, el handler ya lo habrá movido a su sitio.
-      if (temporal !== null) rmSync(temporal, { force: true });
+      if (temporal !== null) borrarTemporal(temporal);
     }
   }
 

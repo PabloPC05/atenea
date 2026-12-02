@@ -168,7 +168,8 @@ test("no se sale de la carpeta de la web", async () => {
 
 test("los estáticos no siguen enlaces simbólicos", async () => {
   // Un enlace simbólico dentro de `web/dist` se servía tal cual (`ln -s /etc/hostname web/dist/fuga.txt` devolvía el
-  // archivo de fuera). Ahora la ruta la resuelve `absolutaDe`, el mismo ayudante que usan los documentos.
+  // archivo de fuera). Ahora lo abre `abrirDentro`, el mismo ayudante que abre un documento: `O_NOFOLLOW` y el
+  // descriptor comprobado.
   const deFuera = escribir(raizDocumentos, "de-fuera.txt", "esto no se sirve desde la web");
   const carpetaDeFuera = join(raizDocumentos, "Universidad");
   symlinkSync(deFuera, join(carpetaWeb, "fuga.txt"));
@@ -188,6 +189,51 @@ test("los estáticos no siguen enlaces simbólicos", async () => {
   const icono = await pedir("/icono.svg");
   assert.equal(icono.status, 200);
   assert.equal(icono.headers.get("content-type"), "image/svg+xml");
+});
+
+test("la vista previa y lo que se sabe de la ruta abren por el descriptor, sin seguir un enlace", async () => {
+  // `web.mjs` resolvía el archivo de la vista previa y el tipo de una ruta con `absolutaDe`, que la fase 1 quitó de
+  // `rutas.mjs` (y sin él el servidor ni arrancaba). Ahora usa las de allí (`abrirDentro`, `lstatDentro`), que comprueban
+  // el descriptor y no la ruta: un enlace simbólico donde estaba el documento no sirve el de fuera, ni en la vista
+  // previa ni en el `<meta>` del index.html.
+  await conServidor(
+    async ({ pedir, config }) => {
+      const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=tasa.pdf", cuerpo: pdfConTexto("la tasa de matrícula") });
+      assert.equal(subida.estado, 200);
+      const id = subida.datos.id;
+
+      // Antes, el documento se ve: el PDF en línea y la ruta es un archivo.
+      const antes = await pedir({ ruta: `/ver/${id}`, permisos: "leer" });
+      assert.equal(antes.estado, 200);
+      assert.match(antes.texto, /^%PDF-/);
+      const meta = async () =>
+        (
+          await pedir({
+            ruta: "/tasa.pdf",
+            cabeceras: { "x-atenea-ruta-original": "/archivos/tasa.pdf", accept: "text/html" },
+          })
+        ).texto;
+      assert.match(await meta(), /<meta name="atenea-que-es" content="archivo">/);
+
+      // Ahora ese nombre es un enlace a un archivo de fuera de la raíz.
+      const deFuera = join(config.raiz, "..", "de-fuera.txt");
+      writeFileSync(deFuera, "esto no se ve desde la vista previa");
+      const suRuta = join(config.raiz, subida.datos.ruta);
+      rmSync(suRuta, { force: true });
+      symlinkSync(deFuera, suRuta);
+      try {
+        const despues = await pedir({ ruta: `/ver/${id}`, permisos: "leer" });
+        assert.equal(despues.estado, 404, "un enlace no es un documento de la carpeta");
+        assert.ok(!despues.texto.includes("esto no se ve"), "ni un byte del archivo de fuera");
+        assert.match(await meta(), /<meta name="atenea-que-es" content="nada">/, "y la ruta ya no es un archivo");
+      } finally {
+        rmSync(suRuta, { force: true });
+        rmSync(deFuera, { force: true });
+      }
+    },
+    // La web construida de la prueba, para que el index.html exista y se le pueda poner el `<meta>`.
+    { config: { web: carpetaWeb } },
+  );
 });
 
 test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () => {

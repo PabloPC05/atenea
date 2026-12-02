@@ -133,7 +133,9 @@ in
     users.groups.${cfg.grupo} = { };
 
     # Con setgid en la carpeta, lo que se cree dentro nace ya con el grupo bueno; y el servidor además lo pone él
-    # mismo en cada archivo (0660) y cada carpeta (2770), que es lo que antes se perdía con `copyFileSync`.
+    # mismo en cada archivo (0660) y cada carpeta (2770), que es lo que antes se perdía con `copyFileSync`. La carpeta
+    # de los metadatos (`.atenea`, con la papelera, las subidas a medias y las copias de lectura) se la pone el servidor
+    # en 0700: es suya, no del grupo, y así el `UMask` de aquí no le da a nadie dónde escribir dentro.
     systemd.tmpfiles.rules = [
       "d ${datos} 2770 ${cfg.usuario} ${cfg.grupo} -"
       "d ${cfg.raiz} 2770 ${cfg.usuario} ${cfg.grupo} -"
