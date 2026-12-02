@@ -25,6 +25,7 @@ import { crearMotor } from "../motor.mjs";
 import { analizar } from "../mime.mjs";
 import { crearSincronizador, partirDe } from "../sincronizador.mjs";
 import { idDeCorreo } from "../ids.mjs";
+import { levantarApiDeJuguete } from "./api-juguete.mjs";
 import { levantarImapJuguete } from "./imap-juguete.mjs";
 import { levantarSmtpJuguete } from "./smtp-juguete.mjs";
 
@@ -457,6 +458,64 @@ test("un adjunto por referencia ({ de, indice }) se resuelve en el servidor, en 
         }
         assert.equal(s.smtp.recibidos.length, 2, "una referencia mala mandó el correo");
     } finally {
+        await s.cerrar();
+    }
+});
+
+test("preparar: `deSugerido` es **tu** dirección para contestar (la que recibió el correo o desde la que lo mandaste), no la del remitente", { timeout: 30_000 }, async () => {
+    const s = montarCopia();
+    try {
+        const a = s.sembrar({ de: "Luis <luis@ejemplo.com>", para: ["Ana <ana.alias@ejemplo.com>"] });
+        const b = s.sembrar({ de: "Luis <luis@ejemplo.com>", para: ["grupo@ejemplo.com"], cc: ["ana@ejemplo.com"] });
+        const c = s.sembrar({ de: "Luis <luis@ejemplo.com>", para: ["grupo@ejemplo.com"] }); // por copia oculta o por una lista
+        const d = s.sembrar({ de: "Ana <ana.alias@ejemplo.com>", para: ["luis@ejemplo.com"] });
+        const pedir = async id => s.motor.llamar("preparar", { id, modo: "responder" });
+        assert.equal((await pedir(a)).deSugerido, "ana.alias@ejemplo.com");
+        assert.equal((await pedir(b)).deSugerido, "ana@ejemplo.com");
+        assert.equal((await pedir(c)).deSugerido, "ana@ejemplo.com", "sin dirección propia a la vista: la de la cuenta");
+        assert.equal((await pedir(d)).deSugerido, "ana.alias@ejemplo.com", "si lo mandé yo, desde la misma dirección");
+        assert.equal((await pedir(a)).cuenta, "ana@ejemplo.com");
+    } finally {
+        s.cerrar();
+    }
+});
+
+test("enviar: una dirección que no lo es es un error claro (400) y no sale el correo sin esa persona; sin nadie, «falta a quién»", { timeout: 60_000 }, async () => {
+    const s = await montarConProveedor([fuenteDe({ id: "mala-1", asunto: "Para direcciones malas" })]);
+    try {
+        for (const para of ["marta@ejemplo.com, pepe", ["marta@ejemplo.com", "no es nada"], [{ name: "Pepe" }], "pepe"]) {
+            await assert.rejects(() => s.motor.llamar("enviar", { para, asunto: "Mal", texto: "x" }), e => e?.codigo === 2 || e?.codigo === "peticion_mal" || /direcci/i.test(String(e?.message)), JSON.stringify(para));
+        }
+        await assert.rejects(() => s.motor.llamar("enviar", { para: [], asunto: "Nadie", texto: "x" }), /falta a quién/);
+        assert.equal(s.smtp.recibidos.length, 0, "salió un correo a medias");
+    } finally {
+        await s.cerrar();
+    }
+});
+
+test("por la API: una dirección mala es 400 `peticion_mal`, una referencia a un correo que no hay es un 4xx claro, y `preparar` contesta las listas con su forma", { timeout: 60_000 }, async () => {
+    const s = await montarConProveedor([fuenteDe({ id: "http-1", asunto: "Por HTTP", responderA: "Soporte <soporte@ejemplo.com>" })]);
+    const api = await levantarApiDeJuguete({ llamar: (accion, argumentos, contexto) => s.motor.llamar(accion, argumentos, contexto) });
+    try {
+        const pedir = (ruta, cuerpo) => api.pedir("POST", `/api/v1/correo/acciones/${ruta}`, { permisos: ["gestionar"], cuerpo });
+        const mala = await pedir("enviar", { para: "marta@ejemplo.com, pepe", asunto: "Mal", texto: "x" });
+        assert.equal(mala.estado, 400, mala.texto);
+        assert.equal(mala.json?.error?.codigo, "peticion_mal", mala.texto);
+        assert.match(mala.json.error.mensaje, /pepe/);
+        const sinReferencia = await pedir("enviar", { para: "marta@ejemplo.com", asunto: "Ref", adjuntos: [{ de: "c_inexistente0", indice: 0 }] });
+        assert.ok(sinReferencia.estado >= 400 && sinReferencia.estado < 500, sinReferencia.texto);
+        assert.match(sinReferencia.json.error.mensaje, /c_inexistente0/);
+        assert.equal(s.smtp.recibidos.length, 0);
+
+        const p = await pedir("preparar", { id: s.idDe("Por HTTP"), modo: "responder", a_todos: true });
+        assert.equal(p.estado, 200, p.texto);
+        assert.deepEqual(p.json.para, [{ name: "Soporte", address: "soporte@ejemplo.com" }]);
+        assert.deepEqual([p.json.cc, p.json.cco], [[], []]);
+        const respuesta = await pedir("responder", { id: s.idDe("Por HTTP"), texto: "Voy." });
+        assert.equal(respuesta.estado, 200, respuesta.texto);
+        assert.deepEqual(s.ultimo().para, ["soporte@ejemplo.com"]);
+    } finally {
+        api.cerrar();
         await s.cerrar();
     }
 });

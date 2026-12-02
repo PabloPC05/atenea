@@ -152,7 +152,7 @@ export function clienteGmail({ token, base = API_POR_DEFECTO, log = () => {}, cu
         });
 
     /** Los metadatos de un mensaje (cabeceras, etiquetas, extracto), sin bajarse el cuerpo entero. */
-    const metadatos = (gid, cabeceras = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References", "In-Reply-To", "Content-Type"]) =>
+    const metadatos = (gid, cabeceras = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References", "In-Reply-To", "Reply-To", "Content-Type"]) =>
         llamar(`/messages/${gid}`, { consulta: { format: "metadata", metadataHeaders: cabeceras } });
 
     /** El mensaje entero, con la estructura de sus partes y los cuerpos en base64url. */

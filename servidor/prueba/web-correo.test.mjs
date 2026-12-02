@@ -97,19 +97,19 @@ const direcciones = valor => (valor ?? [])
 test("hallazgo 5: responder no pone tu propia dirección en «Para»", { timeout: 60_000 }, async () => {
     const s = montar();
     try {
-        // Un correo de Bea a Ana: se responde a Bea.
-        const deBea = sembrar(s.almacen, CUENTA, 1, { de: "Bea <bea@ejemplo.com>", para: [CUENTA.correo] });
+        // Un correo de Marta a Ana: se responde a Marta. (Bea es otra cuenta de Ana: desde el encargo de responder, también es «propia».)
+        const deBea = sembrar(s.almacen, CUENTA, 1, { de: "Marta <marta@ejemplo.com>", para: [CUENTA.correo] });
         const uno = await s.motor.llamar("preparar", { id: deBea.idC });
-        assert.deepEqual(direcciones(uno.para), ["bea@ejemplo.com"], `se responde a ${JSON.stringify(uno.para)}`);
+        assert.deepEqual(direcciones(uno.para), ["marta@ejemplo.com"], `se responde a ${JSON.stringify(uno.para)}`);
         // Uno que salió de tu propio buzón (o te lo mandaste a ti misma): no hay a quién responderse a uno mismo.
         const propio = sembrar(s.almacen, CUENTA, 2, { de: CUENTA.correo, para: [CUENTA.correo] });
         const dos = await s.motor.llamar("preparar", { id: propio.idC });
         assert.deepEqual(direcciones(dos.para), [], `responder a un correo tuyo te pone a ti: ${JSON.stringify(dos.para)}`);
         assert.equal(dos.deSugerido, CUENTA.correo);
         // Con «a todos», la propia dirección tampoco está en el `cc`.
-        const conCopia = sembrar(s.almacen, CUENTA, 3, { de: "Bea <bea@ejemplo.com>", para: [CUENTA.correo], cc: [CUENTA.correo] });
+        const conCopia = sembrar(s.almacen, CUENTA, 3, { de: "Marta <marta@ejemplo.com>", para: [CUENTA.correo], cc: [CUENTA.correo] });
         const tres = await s.motor.llamar("preparar", { id: conCopia.idC, a_todos: true });
-        assert.deepEqual(direcciones(tres.para), ["bea@ejemplo.com"], JSON.stringify(tres.para));
+        assert.deepEqual(direcciones(tres.para), ["marta@ejemplo.com"], JSON.stringify(tres.para));
         assert.deepEqual(direcciones(tres.cc), [], `el cc lleva tu propia dirección: ${JSON.stringify(tres.cc)}`);
     } finally {
         s.cerrar();
