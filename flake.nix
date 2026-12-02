@@ -9,29 +9,10 @@
       paraCada = f: nixpkgs.lib.genAttrs sistemas (sistema: f nixpkgs.legacyPackages.${sistema});
     in
     {
-      # El paquete: el servidor tal cual (JavaScript sin dependencias) y un lanzador con Node 22.
+      # El paquete: el servidor (JavaScript sin dependencias) con su web construida y un lanzador con Node 22. La web se construye
+      # aparte (Vite, sin red) en `nixos/paquete.nix`, que es también de donde el módulo saca su paquete por defecto.
       packages = paraCada (pkgs: {
-        default = pkgs.stdenv.mkDerivation {
-          pname = "atenea-correo";
-          version = "0.1.0";
-          src = pkgs.lib.cleanSource ./servidor;
-          nativeBuildInputs = [ pkgs.makeWrapper ];
-          installPhase = ''
-            runHook preInstall
-            mkdir -p $out/lib/atenea-correo
-            cp -r . $out/lib/atenea-correo/
-            makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/atenea-correo \
-              --add-flags "$out/lib/atenea-correo/servidor.mjs"
-            runHook postInstall
-          '';
-          meta = {
-            description = "El servidor de correo de Atenea";
-            homepage = "https://github.com/PabloPC05/atenea-correo";
-            license = pkgs.lib.licenses.agpl3Only;
-            mainProgram = "atenea-correo";
-            platforms = sistemas;
-          };
-        };
+        default = import ./nixos/paquete.nix { inherit pkgs; };
       });
 
       # El módulo de NixOS (contrato §9): `nixosModules.default`.
