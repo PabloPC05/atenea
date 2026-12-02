@@ -11,7 +11,12 @@ directo a una carpeta o a un archivo (`/archivos/Universidad/tasa.pdf`) se puede
 
 La puerta sigue delante: quita el prefijo de la app, firma la petición y le deja al servidor la cabecera
 `X-Atenea-Ruta-Original`. Por esa cabecera el servidor sabe que la petición viene por la web (y no por la API). La sesión
-es la de la puerta: si la API contesta 401, la web manda al navegador a `/`, que es donde se entra.
+es la de la puerta: si la API contesta 401, la web manda al navegador a `/`, que es donde se entra. La **vista previa**
+(`/ver/<id>`, la del `<iframe>` del PDF y el `<img>` de una imagen) va firmada como el resto de la API y pide el permiso
+`leer`; los estáticos y el `index.html` no, que esos los pide el navegador para pintar.
+
+La página de un enlace para compartir la sirve el servidor en `/compartido/<token>` —la misma dirección que da la API al
+crear el enlace—, y se ve sin sesión: el token es la credencial.
 
 ## Construirla
 
@@ -30,9 +35,9 @@ Para el servidor: `ATENEA_ARCHIVOS_WEB` dice dónde está `web/dist` (por defect
 
 ```bash
 cd web
-npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (68)
+npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (70)
 npm run tipos     # TypeScript, sin emitir nada
-npm run e2e       # de punta a punta, con Playwright (13 + 3 en móvil)
+npm run e2e       # de punta a punta, con Playwright (15 de escritorio y 3 de móvil: 18 en total)
 ```
 
 Las de punta a punta levantan un servidor de verdad y una **puerta de juguete** (`e2e/puerta-juguete.mjs`, la firma del
