@@ -91,15 +91,32 @@
           };
 
           sinApps = { };
+
+          # La web y la API en dominios distintos, con la página de la puerta en su ruta (v0.7).
+          dosOrigenes = conApps // {
+            origen = "https://panel.ejemplo.com";
+            origenApi = "https://nube.ejemplo.com";
+            rutaPuerta = "/atenea/";
+            apps = conApps.apps // {
+              correo = conApps.apps.correo // {
+                rutasPublicas = [
+                  {
+                    ruta = "/api/v1/correo/oauth/volver";
+                    origen = "web";
+                  }
+                ];
+              };
+            };
+          };
         in
         {
           # Con apps y sin ellas: la aserción de las claves de las apps se evaluaba contra un conjunto.
           modulo-evalua = builtins.seq (toplevelDe conApps) (
-            builtins.seq (toplevelDe sinApps) (
+            builtins.seq (toplevelDe sinApps) (builtins.seq (toplevelDe dosOrigenes) (
               pkgs.runCommandLocal "atenea-modulo-evalua" { } ''
-                echo 'el módulo de la puerta evalúa con apps y sin ellas' > $out
+                echo 'el módulo de la puerta evalúa con apps, sin ellas y con dos orígenes' > $out
               ''
-            )
+            ))
           );
 
           # Y lo que escribe: las claves por credencial de systemd, también la .p8 de APNs.
@@ -119,6 +136,15 @@
             grep -q '"PUT"' ${configuracionDe conApps}
             grep -q '"ruta": "/api/v1/archivos/ver/\*"' ${configuracionDe conApps}
             grep -q '"HEAD"' ${configuracionDe conApps}
+            # Con un solo origen, lo de siempre: la API sin decir, la página en `/` y las rutas públicas por la API.
+            grep -q '"origenApi": null' ${configuracionDe conApps}
+            grep -q '"rutaPuerta": "/"' ${configuracionDe conApps}
+            grep -q '"origen": "api"' ${configuracionDe conApps}
+            # Con dos (v0.7): cada origen, la ruta de la página y la vuelta del OAuth por la web.
+            grep -q '"origen": "https://panel.ejemplo.com"' ${configuracionDe dosOrigenes}
+            grep -q '"origenApi": "https://nube.ejemplo.com"' ${configuracionDe dosOrigenes}
+            grep -q '"rutaPuerta": "/atenea/"' ${configuracionDe dosOrigenes}
+            grep -q '"origen": "web"' ${configuracionDe dosOrigenes}
             echo 'la configuración generada es la que toca' > $out
           '';
         }

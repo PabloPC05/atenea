@@ -52,8 +52,132 @@ rato de trabajo.
 4. **La puerta**: pon el origen en su configuración (`"origen": "https://atenea.ejemplo.com"` o `ATENEA_DOMINIO=atenea.ejemplo.com`).
 5. Abre `https://atenea.ejemplo.com` y escribe el código del primer arranque, que sale en el registro de la puerta.
 
+Si quieres la web en un dominio y la API en otro, o la web dentro de otra que ya tienes, mira
+[más abajo](#la-web-dentro-de-otra-web-y-la-api-en-otro-dominio).
+
 La puerta cree la IP del visitante que le pasa el proxy (el último salto de `X-Forwarded-For`) solo si la petición le llega desde la
 propia máquina o la red privada, y nunca da por buena una petición por venir de `127.0.0.1`: con un proxy delante, todo llega de ahí.
+
+## La web dentro de otra web y la API en otro dominio
+
+Si ya tienes una web en un dominio (un panel, `panel.ejemplo.com`) y quieres que las webs de Correo y Archivos vivan dentro de ella
+(`panel.ejemplo.com/correo/`, `panel.ejemplo.com/archivos/`), mientras las apps y los agentes hablan con otro dominio
+(`nube.ejemplo.com`), la puerta lo admite desde la v0.7 del contrato. Con un solo dominio no hace falta nada de esto.
+
+**Qué va en cada sitio:**
+
+| | `panel.ejemplo.com` (la web) | `nube.ejemplo.com` (la API) |
+|---|---|---|
+| Passkeys y cookie de sesión | sí, solo aquí | no (una cookie aquí no cuenta) |
+| La página de la puerta (entrar, dispositivos, emparejar) | en `/atenea/` (`rutaPuerta`) | `/` manda a la de la web |
+| Las webs de Correo y Archivos | `/correo/`, `/archivos/` | mandan a la de la web |
+| `/api/v1/*` | sí, **solo con la cookie** (lo usan esas webs) | sí, **solo con claves** (apps de Apple, agentes, comando, MCP) |
+| Emparejar y los tokens de avisos | no (421) | sí |
+| Enlaces compartidos de Archivos | mandan a la API | sí, sin sesión |
+| Vuelta del OAuth de Correo | sí, sin sesión | manda a la web |
+| `/`, y las `/api/<nombre>` sin versión | **de la otra web**: el proxy no se las manda a la puerta | — |
+
+La puerta mira el `Host` de cada petición (el que le pasa el proxy) y **rechaza con 421 uno que no sea ninguno de los dos**.
+
+**La puerta** (`puerta.json`, o las variables de al lado):
+
+```json
+{
+  "origen": "https://panel.ejemplo.com",
+  "origenApi": "https://nube.ejemplo.com",
+  "rutaPuerta": "/atenea/"
+}
+```
+
+`origen` es el de la web (`ATENEA_ORIGEN` o `ATENEA_ORIGEN_WEB`) y `origenApi` el de la API (`ATENEA_ORIGEN_API`); `rutaPuerta`
+(`ATENEA_RUTA_PUERTA`), la ruta de la página de la puerta y de su `auth/`. Si alguna cookie de la otra web se llamara como la de
+Atenea, `cookieNombre` (`ATENEA_COOKIE_NOMBRE`) la cambia. El RP ID de las passkeys es el dominio de la web; `rpId` lo puede fijar
+en un sufijo suyo (`ejemplo.com`), nunca en el de la API ni en un dominio de primer nivel. En las rutas públicas de cada app, la que
+tiene que ir por la web lleva `"origen": "web"` (la vuelta del OAuth de Correo); las demás van por la API. Y a cada app, su dirección
+pública: a Correo (`ATENEA_URL`) la de la web, que es donde vuelve el OAuth; a Archivos (`ATENEA_ARCHIVOS_URL_PUBLICA`) la de la API,
+que es donde van los enlaces compartidos.
+
+**El proxy.** En el dominio de la otra web van a la puerta **exactamente** estas rutas, y ninguna más:
+
+- `/atenea` y `/atenea/…` (la página de la puerta y su `auth/`; si cambias `rutaPuerta`, la tuya);
+- `/api/v1/…`;
+- `/correo` y `/correo/…`, `/archivos` y `/archivos/…` (una pareja por cada app con web).
+
+Todo lo demás, `/` incluida, sigue yendo a la otra web. En el dominio de la API, todo va a la puerta. Con Caddy (la otra web,
+en el ejemplo, escucha en `127.0.0.1:3000`):
+
+```caddy
+panel.ejemplo.com {
+	@atenea path /atenea /atenea/* /api/v1/* /correo /correo/* /archivos /archivos/*
+	handle @atenea {
+		reverse_proxy 127.0.0.1:8790
+	}
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+
+nube.ejemplo.com {
+	reverse_proxy 127.0.0.1:8790
+}
+```
+
+Caddy pasa el `Host` tal cual y pone `X-Forwarded-For`, que es lo que mira la puerta. Con nginx, lo común en un archivo aparte
+(`/etc/nginx/atenea-puerta.conf`):
+
+```nginx
+proxy_pass http://127.0.0.1:8790;
+proxy_set_header Host $host;                 # la puerta distingue la web de la API por esto
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_buffering off;                         # los eventos en vivo (SSE)
+proxy_request_buffering off;                 # las subidas, en flujo
+proxy_read_timeout 1h;
+client_max_body_size 0;                      # el límite de tamaño lo pone Atenea
+```
+
+y los dos `server`:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name panel.ejemplo.com;
+    ssl_certificate     /etc/letsencrypt/live/panel.ejemplo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panel.ejemplo.com/privkey.pem;
+
+    # Lo de Atenea, y nada más. `^~` gana a cualquier `location` con expresión regular de la otra web.
+    location = /atenea      { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /atenea/    { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /api/v1/    { include /etc/nginx/atenea-puerta.conf; }
+    location = /correo      { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /correo/    { include /etc/nginx/atenea-puerta.conf; }
+    location = /archivos    { include /etc/nginx/atenea-puerta.conf; }
+    location ^~ /archivos/  { include /etc/nginx/atenea-puerta.conf; }
+
+    # Lo demás, `/` incluida, es de la otra web.
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name nube.ejemplo.com;
+    ssl_certificate     /etc/letsencrypt/live/nube.ejemplo.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/nube.ejemplo.com/privkey.pem;
+
+    location / { include /etc/nginx/atenea-puerta.conf; }
+}
+```
+
+**El riesgo de compartir origen.** La web de Atenea y la otra viven en el mismo origen (`https://panel.ejemplo.com`), y para el
+navegador son la misma web: la cookie de sesión de Atenea es `HttpOnly` (un script no la lee) y no va a las rutas de la otra web,
+pero **un fallo de XSS en la otra web le deja a quien lo aproveche hacer peticiones a `/api/v1/…` con tu sesión** (leer y enviar
+correo, borrar archivos, crear un código para emparejar un aparato suyo), porque salen del mismo origen y pasan el
+`Sec-Fetch-Site: same-origin` y el `Origin`. Atenea pasa a ser tan segura como la menos segura de las dos webs. Si no te fías del
+todo de la otra web, dale a Atenea su propio dominio para la web (`atenea.ejemplo.com`, con `rutaPuerta` en `/`): sigue pudiendo ir
+con la API en otro.
 
 ## Si no tienes dominio
 

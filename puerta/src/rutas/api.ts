@@ -37,7 +37,7 @@ export async function manejarApi(
 
   if (ruta === '/api/v1/buscar') {
     if (metodo !== 'GET') throw metodoNoPermitido('La búsqueda se pide con un GET.');
-    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    const llamante = resolverLlamante(ctx, req, ahoraMs);
     if (!llamante) throw sinSesion('La búsqueda pide sesión o una clave con «leer».');
     if (!tienePermiso(llamante.permisos, 'leer')) throw sinPermiso('leer');
 
@@ -65,7 +65,7 @@ export async function manejarApi(
 
   if (ruta === '/api/v1/eventos') {
     if (metodo !== 'GET') throw metodoNoPermitido('Los eventos se siguen con un GET.');
-    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    const llamante = resolverLlamante(ctx, req, ahoraMs);
     if (!llamante) throw sinSesion('Los eventos piden sesión o una clave con «leer».');
     if (!tienePermiso(llamante.permisos, 'leer')) throw sinPermiso('leer');
 

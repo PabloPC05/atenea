@@ -4,8 +4,11 @@
 // Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
 
 /**
- * El JavaScript de la página del dueño: sessión, dispositivos y emparejar. Sin dependencias y sin
+ * El JavaScript de la página del dueño: sesión, dispositivos y emparejar. Sin dependencias y sin
  * `innerHTML` con datos de fuera, para no abrir la puerta por la puerta.
+ *
+ * Lo de la propia página (`auth/…`) va con rutas relativas, porque la página puede vivir en `/atenea/` y no en
+ * `/` (v0.7); la API, en `/api/v1/…` del mismo origen.
  */
 
 export const JS_APP = `const $ = (id) => document.getElementById(id);
@@ -118,7 +121,7 @@ function ocultarSecciones() {
 }
 
 async function mirar() {
-  const datos = await pedir('/auth/sesion');
+  const datos = await pedir('auth/sesion');
   ocultarSecciones();
   if (datos.sesion) {
     $('dentro').hidden = false;
@@ -227,9 +230,9 @@ function arrancarCuentaAtras(caduca) {
 $('form-codigo').addEventListener('submit', async function (evento) {
   evento.preventDefault();
   try {
-    const opciones = await pedir('/auth/registro/opciones', { method: 'POST', cuerpo: { codigo: $('codigo').value } });
+    const opciones = await pedir('auth/registro/opciones', { method: 'POST', cuerpo: { codigo: $('codigo').value } });
     const credencial = await crearPasskey(opciones.opciones);
-    await pedir('/auth/registro/verificar', {
+    await pedir('auth/registro/verificar', {
       method: 'POST',
       cuerpo: { desafio: opciones.desafio, codigo: $('codigo').value, credencial: credencial },
     });
@@ -242,9 +245,9 @@ $('form-codigo').addEventListener('submit', async function (evento) {
 
 $('boton-entrar').addEventListener('click', async function () {
   try {
-    const opciones = await pedir('/auth/sesion/opciones', { method: 'POST', cuerpo: {} });
+    const opciones = await pedir('auth/sesion/opciones', { method: 'POST', cuerpo: {} });
     const credencial = await usarPasskey(opciones.opciones);
-    await pedir('/auth/sesion/verificar', {
+    await pedir('auth/sesion/verificar', {
       method: 'POST',
       cuerpo: { desafio: opciones.desafio, credencial: credencial },
     });
@@ -257,13 +260,13 @@ $('boton-entrar').addEventListener('click', async function () {
 
 $('boton-recuperar').addEventListener('click', async function () {
   try {
-    const opciones = await pedir('/auth/registro/opciones', { method: 'POST', cuerpo: { testigo: recuperacion } });
+    const opciones = await pedir('auth/registro/opciones', { method: 'POST', cuerpo: { testigo: recuperacion } });
     const credencial = await crearPasskey(opciones.opciones);
-    await pedir('/auth/registro/verificar', {
+    await pedir('auth/registro/verificar', {
       method: 'POST',
       cuerpo: { desafio: opciones.desafio, testigo: recuperacion, credencial: credencial },
     });
-    history.replaceState(null, '', '/');
+    history.replaceState(null, '', location.pathname);
     mostrarEstado('Passkey nueva registrada. Ya puedes entrar con ella.');
     await mirar();
   } catch (error) {
@@ -283,6 +286,7 @@ $('form-pareja').addEventListener('submit', async function (evento) {
     });
     $('pareja').hidden = false;
     $('pareja-codigo').textContent = pareja.codigo;
+    $('pareja-servidor').textContent = pareja.servidor;
     $('pareja-enlace').textContent = pareja.enlace;
     $('pareja-qr').src = pareja.qr;
     arrancarCuentaAtras(pareja.caduca);
@@ -293,7 +297,7 @@ $('form-pareja').addEventListener('submit', async function (evento) {
 
 $('boton-salir').addEventListener('click', async function () {
   try {
-    await pedir('/auth/salir', { method: 'POST', cuerpo: {} });
+    await pedir('auth/salir', { method: 'POST', cuerpo: {} });
     mostrarEstado('Sesión cerrada.');
     await mirar();
   } catch (error) {

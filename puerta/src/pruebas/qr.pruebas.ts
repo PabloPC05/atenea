@@ -174,8 +174,9 @@ test('la página y su JavaScript se hablan: todos los ids que usa el JS existen 
 
 test('la página no lleva scripts en línea, para que valga una política estricta', () => {
   assert.doesNotMatch(HTML_PAGINA, /<script(?![^>]*\bsrc=)[^>]*>/);
-  assert.match(HTML_PAGINA, /<script src="\/app\.js"/);
-  assert.match(HTML_PAGINA, /<link rel="stylesheet" href="\/app\.css">/);
+  // Relativas: la página puede vivir en `/atenea/` y no en `/` (v0.7).
+  assert.match(HTML_PAGINA, /<script src="app\.js"/);
+  assert.match(HTML_PAGINA, /<link rel="stylesheet" href="app\.css">/);
   assert.doesNotMatch(HTML_PAGINA, /onclick=|onload=/);
 });
 

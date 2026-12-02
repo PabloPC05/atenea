@@ -3,7 +3,12 @@
 //
 // Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
 
-/** La página del dueño (contrato §4.1 y §4.2): entrar, dispositivos, emparejar con el QR. Sin framework. */
+/**
+ * La página del dueño (contrato §4.1 y §4.2): entrar, dispositivos, emparejar con el QR. Sin framework.
+ *
+ * Sus recursos y su `auth/` van con rutas relativas: la página vive en `rutaPuerta`, que es `/` o, si la web
+ * comparte dominio con otra, algo como `/atenea/` (v0.7).
+ */
 
 export const HTML_PAGINA = `<!DOCTYPE html>
 <html lang="es">
@@ -11,7 +16,7 @@ export const HTML_PAGINA = `<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Atenea</title>
-<link rel="stylesheet" href="/app.css">
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
 <main>
@@ -77,6 +82,7 @@ export const HTML_PAGINA = `<!DOCTYPE html>
       <p>Escanea el QR con la app o escribe el código. Caduca en <strong id="pareja-caduca"></strong>.</p>
       <img id="pareja-qr" alt="Código QR para emparejar" width="240" height="240">
       <p class="codigo" id="pareja-codigo"></p>
+      <p>Dirección del servidor, para la app o el agente: <strong id="pareja-servidor"></strong></p>
       <p id="pareja-enlace" class="pista"></p>
     </div>
 
@@ -85,7 +91,7 @@ export const HTML_PAGINA = `<!DOCTYPE html>
     <ul id="lista-passkeys" class="lista"></ul>
   </section>
 </main>
-<script src="/app.js" type="module"></script>
+<script src="app.js" type="module"></script>
 </body>
 </html>
 `;

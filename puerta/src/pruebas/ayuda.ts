@@ -30,7 +30,7 @@ export function appConfig(
   url: string,
   clave: Buffer,
   extra: Partial<Omit<AppConfig, 'rutasPublicas'>> & {
-    rutasPublicas?: Array<string | { ruta: string; metodos?: string[] }>;
+    rutasPublicas?: Array<string | { ruta: string; metodos?: string[]; origen?: 'web' | 'api' }>;
   } = {},
 ): AppConfig {
   const { rutasPublicas, ...resto } = extra;
@@ -43,7 +43,9 @@ export function appConfig(
     tamanoMaximo: 1024 * 1024,
     ...resto,
     rutasPublicas: (rutasPublicas ?? []).map((ruta) =>
-      typeof ruta === 'string' ? { ruta, metodos: ['GET', 'HEAD'] } : { ruta: ruta.ruta, metodos: ruta.metodos ?? ['GET', 'HEAD'] },
+      typeof ruta === 'string'
+        ? { ruta, metodos: ['GET', 'HEAD'], origen: 'api' as const }
+        : { ruta: ruta.ruta, metodos: ruta.metodos ?? ['GET', 'HEAD'], origen: ruta.origen ?? 'api' },
     ),
   };
 }
@@ -54,10 +56,14 @@ export function configDePrueba(apps: AppConfig[], extra: Partial<Config> = {}): 
     puerto: 0,
     datos: join(tmpdir(), 'atenea-pruebas-datos'),
     origen: ORIGEN,
+    origenApi: ORIGEN,
+    dosOrigenes: false,
     origenes: [ORIGEN],
     dominio: 'atenea.ejemplo.com',
     rpId: 'atenea.ejemplo.com',
     rpNombre: 'Atenea',
+    rutaPuerta: '/',
+    cookieNombre: 'atenea_sesion',
     sesionDias: 30,
     codigoArranqueMinutos: 30,
     emparejamientoMinutos: 5,

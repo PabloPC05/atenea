@@ -541,8 +541,10 @@ test('las rutas literales que pide el JavaScript de la web contestan algo (ni 40
   await conLaPuerta(async ({ url, base }) => {
     const js = await pedir(`${url}/app.js`);
     const rutas = new Set<string>();
-    for (const coincidencia of js.texto.matchAll(/'(\/[a-z0-9/_-]+)'/gi)) {
-      const ruta = coincidencia[1] as string;
+    // Las de la propia página van relativas (`auth/…`, v0.7); con la página en `/`, cuelgan de ahí.
+    for (const coincidencia of js.texto.matchAll(/'(\/[a-z0-9/_-]+|auth\/[a-z0-9/_-]+)'/gi)) {
+      const cruda = coincidencia[1] as string;
+      const ruta = cruda.startsWith('/') ? cruda : `/${cruda}`;
       // Las que acaban en barra son prefijos que el JavaScript completa con un id, no rutas enteras.
       if (ruta === '/' || ruta.endsWith('/')) continue;
       rutas.add(ruta);

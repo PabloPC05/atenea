@@ -18,7 +18,7 @@
       "plazoMs": 2000,
       "tamanoMaximo": 26214400,
       "rutasPublicas": [
-        "/api/v1/correo/oauth/volver"
+        { "ruta": "/api/v1/correo/oauth/volver", "origen": "web" }
       ]
     },
     {

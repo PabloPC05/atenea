@@ -7,10 +7,10 @@ Node 22 o posterior y TypeScript. Todo lo que se guarda de una clave o de un tok
 
 ## Qué hace
 
-- **La web del dueño** en `/`: registrar la primera passkey con el código del primer arranque, entrar, salir,
+- **La web del dueño** en `/` (o en `rutaPuerta`, v0.7): registrar la primera passkey con el código del primer arranque, entrar, salir,
   ver los dispositivos y los agentes, emparejar uno nuevo con su QR y revocar los que ya no valgan. Sin
   framework: HTML y JavaScript a pelo, con una política de seguridad estricta (`script-src 'self'`).
-- **`/auth/*`**: passkeys (§4.1). Sesión en una cookie `HttpOnly`, `Secure`, `SameSite=Strict`, con caducidad;
+- **`/auth/*`** (o `<rutaPuerta>auth/*`): passkeys (§4.1). Sesión en una cookie `HttpOnly`, `Secure`, `SameSite=Strict`, con caducidad;
   las escrituras con cookie exigen además `Sec-Fetch-Site: same-origin`. Los desafíos de WebAuthn son de un
   solo uso y caducan a los cinco minutos, y el contador de la passkey se comprueba (un contador que no sube se
   rechaza: huele a copia).
@@ -36,6 +36,7 @@ Node 22 o posterior y TypeScript. Todo lo que se guarda de una clave o de un tok
 - **`/api/v1/eventos`** (§8): Server-Sent Events de todas las apps juntos, con `Last-Event-ID` y latido.
 - **Los avisos al iPhone** (§8): guarda los tokens de APNs de cada dispositivo y la clave `.p8`, y manda el
   aviso cuando un evento lo pide.
+- **La web y la API en orígenes distintos** (v0.7), si se quiere: ver más abajo.
 - **`/salud`**: para saber si el proceso está vivo, sin sesión y sin tocar a las apps. Solo dice `estado`:
   la versión y qué apps hay no se cuentan sin credencial.
 
@@ -93,9 +94,13 @@ Hay un ejemplo completo en [`puerta.ejemplo.json`](puerta.ejemplo.json).
 | `escucha` | Dirección en la que escucha (`ATENEA_ESCUCHA`) | `127.0.0.1` |
 | `puerto` | Puerto (`ATENEA_PUERTO`) | `8790` |
 | `datos` | Carpeta de datos, con la base SQLite (`ATENEA_DATOS`) | `./datos` |
-| `origen` | Origen público exacto, el de las passkeys (`ATENEA_ORIGEN`) | — o `https://` + `dominio` |
+| `origen` | Origen público exacto, el de las passkeys y la web (`ATENEA_ORIGEN`) | — o `https://` + `dominio` |
 | `dominio` | Atajo de `origen` (`ATENEA_DOMINIO`) | — |
-| `rpId` | RP ID de WebAuthn (`ATENEA_RP_ID`) | el dominio del origen |
+| `origenWeb` | El de la web, si va aparte (`ATENEA_ORIGEN_WEB`); manda sobre `origen` | `origen` |
+| `origenApi` | El de la API, si va en otro dominio (`ATENEA_ORIGEN_API`) | `origen` |
+| `rutaPuerta` | Dónde vive la página de la puerta y su `auth/` (`ATENEA_RUTA_PUERTA`) | `/` |
+| `cookieNombre` | Nombre de la cookie de sesión (`ATENEA_COOKIE_NOMBRE`) | `atenea_sesion` |
+| `rpId` | RP ID de WebAuthn (`ATENEA_RP_ID`): el dominio de la web o un sufijo suyo | el dominio de la web |
 | `rpNombre` | Nombre que se ve al registrar la passkey (`ATENEA_RP_NOMBRE`) | `Atenea` |
 | `sesionDias` | Días que dura la sesión (`ATENEA_SESION_DIAS`) | `30` |
 | `codigoArranqueMinutos` | Vida del código del primer arranque | `30` |
@@ -113,7 +118,35 @@ Cada app: `nombre` (minúsculas, números y guiones; `api`, `auth` y `salud` est
 
 En `rutasPublicas`, cada entrada es una ruta —vale `GET` y `HEAD`— o un objeto
 `{ "ruta": "/api/v1/archivos/compartido/*", "metodos": ["GET", "HEAD", "PUT"] }` cuando la app necesita
-otros métodos, como los enlaces públicos de subida de Archivos.
+otros métodos, como los enlaces públicos de subida de Archivos. Con la web y la API separadas, el objeto
+puede decir además `"origen": "web"` o `"api"` (por defecto, `api`).
+
+### La web en un origen y la API en otro (v0.7)
+
+Con `origen` (o `origenWeb`) y `origenApi` distintos, la puerta mira el `Host` de cada petición:
+
+- en el **de la web**: las passkeys, la cookie (solo ahí), la página de la puerta en `rutaPuerta`, las webs
+  de las apps y `/api/v1/*` **solo con la cookie**. Una clave de app o de agente se rechaza (401
+  `clave_fuera_de_la_api`, con la dirección buena). Las escrituras con cookie que traen `Origin` tienen que
+  traer el de la web.
+- en el **de la API**: `/api/v1/*` **solo con claves**, emparejar y los tokens de APNs. La cookie no cuenta.
+  `/` manda a la página de la web.
+- **un `Host` que no es ninguno**: 421 `host_desconocido`. `/salud` contesta igual, para quien vigila desde
+  la máquina.
+- **lo que vive en el otro origen**: un `GET`/`HEAD` va allí con la misma ruta (302); lo demás, 421
+  `otro_origen` sin reenviar nada. Las rutas públicas van por la API salvo las que digan `"origen": "web"`.
+
+Con `rutaPuerta` distinta de `/` (la web comparte dominio con otra), la página está en, por ejemplo,
+`/atenea/`, su `auth/` en `/atenea/auth/*`, y `/` no es de la puerta. La cookie ya no va con `Path=/`: va
+una por cada ruta de Atenea (`/atenea`, `/api/v1` y `/<app>`), y a las apps les llega `X-Atenea-Portada:
+/atenea/` para que sus webs sepan a dónde mandar a quien no tiene sesión. Qué rutas tiene que mandar el
+proxy y el riesgo de compartir origen con otra web están en [`DOMINIO.md`](../docs/DOMINIO.md).
+
+**Decisión: las claves, solo en la API.** Una clave no se manda sola (no es una cookie), así que admitirla
+en la web no abriría un CSRF; pero en el dominio de la web la API pasa por el proxy de otra web, que la
+puede registrar o cortar. Así todo lo que no es un navegador va por un solo sitio, un cliente mal
+configurado falla en seguida y con la dirección buena en el mensaje, y la web se puede cerrar o proteger
+aparte sin que se entere ningún agente.
 
 De los avisos: `claveArchivo` (la `.p8`), `equipo`, `keyId`, `tema`, `entorno` (`produccion` o `desarrollo`) y,
 para las pruebas, `urlBase` (`ATENEA_APNS_URL`).
@@ -152,8 +185,8 @@ Están aquí para que se puedan discutir, no porque sean invisibles:
    (§4.2, v0.4), porque la app ya sabe a qué puerta habla; el `enlace` `atenea://emparejar?…` va aparte, en la
    misma respuesta, para quien lo pueda abrir. La web del dueño pinta ese `data:` directamente; no hay ninguna
    ruta que sirva el QR aparte.
-6. **Un solo origen, sin CORS**. La puerta no pone `Access-Control-Allow-Origin`: no quiere que nadie la llame
-   desde otro sitio con una cookie.
+6. **Sin CORS**. La puerta no pone `Access-Control-Allow-Origin`: no quiere que nadie la llame desde otro
+   sitio con una cookie. Tampoco con dos orígenes: la web llama a su propio origen y la API no usa cookie.
 7. **`anonimo`** llega con la cabecera `X-Atenea-Permisos` vacía, no sin cabecera.
 8. **El ID del correo y el del documento** (`f_`/`c_`) usan base32 de Crockford en minúscula; los ejemplos del
    contrato llevan `0` y `1`, que la RFC 4648 no tiene, así que se elige el alfabeto que sí encaja con ellos. Lo
@@ -206,7 +239,7 @@ nix build .#puerta              # el paquete, con su LICENSE dentro
 ## Pruebas
 
 ```sh
-npm test          # compila y pasa todo (143 pruebas)
+npm test          # desde la raíz del repo: compila y pasa todo (175 pruebas, con las del contrato)
 ```
 
 Lo que se prueba: el reparto y el prefijo que se quita, la firma (buena, mala, caducada y con el cuerpo
@@ -215,4 +248,7 @@ juguete (registro, entrada, repetición de un desafío, origen ajeno, recuperaci
 revocación, los permisos, las rutas públicas, la búsqueda con una app lenta y otra caída, los eventos con
 `Last-Event-ID` y latido, los avisos (con un APNs de juguete por HTTP/2), el QR, la configuración, las rutas
 raras, los límites (cabecera reenviada, peticiones a la vez, flujos), la paginación de la búsqueda, las firmas
-repetidas y que el código y la AGPL-3.0 estén donde tienen que estar.
+repetidas y que el código y la AGPL-3.0 estén donde tienen que estar. Y la web y la API en orígenes
+distintos (`origenes.pruebas.ts`): que con un solo origen nada cambia, y cruzándolos a propósito (la cookie
+en la API, una clave en la web, un `Host` falso, la portada en `/`, emparejar por la web, un `Origin` ajeno,
+cada ruta pública por el origen que no es).

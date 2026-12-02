@@ -143,6 +143,23 @@ test('la orden del enlace de recuperación da una dirección con su testigo', as
   }
 });
 
+test('con la web en otro origen y otra ruta, el enlace de recuperación va a la página de la web', async () => {
+  const { entorno, borrar } = configurar();
+  try {
+    const ejecucion = await ejecutar(['orden', 'enlace-recuperacion'], {
+      ...entorno,
+      ATENEA_ORIGEN_WEB: 'https://panel.ejemplo.com',
+      ATENEA_ORIGEN_API: 'https://nube.ejemplo.com',
+      ATENEA_RUTA_PUERTA: '/atenea/',
+    });
+    assert.equal(ejecucion.codigo, 0, ejecucion.errores);
+    assert.match(ejecucion.salida, /https:\/\/panel\.ejemplo\.com\/atenea\/auth\/recuperacion\?testigo=/);
+    assert.doesNotMatch(ejecucion.salida, /nube\.ejemplo\.com/);
+  } finally {
+    borrar();
+  }
+});
+
 test('una orden que no existe se dice y sale con 2', async () => {
   const { entorno, borrar } = configurar();
   try {

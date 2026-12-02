@@ -15,11 +15,19 @@ import { leerClaveDeArchivo } from '@atenea/contrato';
  * nunca se escribe en el registro con sus claves dentro.
  */
 
+/** En qué origen vive algo cuando la web y la API van separadas (con un solo origen, en los dos). */
+export type Zona = 'web' | 'api';
+
 export type RutaPublica = {
   /** Ruta pública, tal y como la ve quien llama. Un `*` al final vale por cualquier cosa detrás. */
   ruta: string;
   /** Métodos que se admiten. Por defecto, solo `GET` y `HEAD`. */
   metodos: string[];
+  /**
+   * El origen por el que entra, si la web y la API van separadas (v0.7). Por defecto el de la API, que no
+   * tiene cookie: lo que abre cualquiera con un enlace no se sirve en el origen de la sesión.
+   */
+  origen: Zona;
 };
 
 export type AppConfig = {
@@ -53,12 +61,27 @@ export type Config = {
   escucha: string;
   puerto: number;
   datos: string;
-  /** El origen exacto con el que se registran las passkeys, sin barra final. */
+  /**
+   * El origen de la web, sin barra final: el de las passkeys, la cookie de sesión y las webs de las apps. Con
+   * un solo origen es también el de la API.
+   */
   origen: string;
-  /** Orígenes de más que se aceptan en WebAuthn (por ejemplo, con y sin `www`). */
+  /** El origen de la API (apps, agentes, emparejar, enlaces públicos). Con un solo origen, el mismo que `origen`. */
+  origenApi: string;
+  /** Si la web y la API van en orígenes distintos (v0.7): entonces se mira el `Host` de cada petición. */
+  dosOrigenes: boolean;
+  /** Orígenes de la web que se aceptan en WebAuthn: `origen` y los de más (por ejemplo, con y sin `www`). */
   origenes: string[];
+  /** El dominio de la web. */
   dominio: string;
   rpId: string;
+  /**
+   * La ruta de la página propia de la puerta (sesión, dispositivos, emparejar) y de su `auth/`, con barra al
+   * principio y al final: `/` (lo de siempre) o, si la web comparte dominio con otra, algo como `/atenea/`.
+   */
+  rutaPuerta: string;
+  /** El nombre de la cookie de sesión. */
+  cookieNombre: string;
   rpNombre: string;
   sesionDias: number;
   codigoArranqueMinutos: number;
@@ -197,16 +220,23 @@ function normalizarRutasPublicas(valor: unknown, nombreApp: string): RutaPublica
   }
   return valor.map((entrada) => {
     if (typeof entrada === 'string') {
-      return { ruta: normalizarPatron(entrada, nombreApp), metodos: ['GET', 'HEAD'] };
+      return { ruta: normalizarPatron(entrada, nombreApp), metodos: ['GET', 'HEAD'], origen: 'api' as Zona };
     }
     if (esObjeto(entrada) && typeof entrada['ruta'] === 'string') {
       const metodos = Array.isArray(entrada['metodos'])
         ? entrada['metodos'].map((m) => String(m).toUpperCase())
         : ['GET', 'HEAD'];
-      return { ruta: normalizarPatron(entrada['ruta'], nombreApp), metodos };
+      const origenCrudo = entrada['origen'];
+      if (origenCrudo !== undefined && origenCrudo !== null && origenCrudo !== 'web' && origenCrudo !== 'api') {
+        throw new ErrorConfiguracion(
+          `El «origen» de la ruta pública «${String(entrada['ruta'])}» de «${nombreApp}» es «web» o «api».`,
+        );
+      }
+      const origen: Zona = origenCrudo === 'web' ? 'web' : 'api';
+      return { ruta: normalizarPatron(entrada['ruta'], nombreApp), metodos, origen };
     }
     throw new ErrorConfiguracion(
-      `Cada ruta pública de «${nombreApp}» es un texto o un objeto con «ruta» y, si hace falta, «metodos».`,
+      `Cada ruta pública de «${nombreApp}» es un texto o un objeto con «ruta» y, si hace falta, «metodos» y «origen».`,
     );
   });
 }
@@ -371,27 +401,34 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const datos = texto(bruto, 'datos', 'ATENEA_DATOS', env, datosPorDefecto);
   const carpetaClaves = env['ATENEA_CLAVES'] ?? join(datos, 'claves');
 
+  // Un origen para todo (`origen` o `dominio`, lo de siempre) o uno para la web y otro para la API (v0.7). Lo
+  // que no se dice sale del otro: con uno solo, todo funciona como antes.
   const origenCrudo = texto(bruto, 'origen', 'ATENEA_ORIGEN', env, '');
   const dominioCrudo = env['ATENEA_DOMINIO'] ?? (typeof bruto['dominio'] === 'string' ? bruto['dominio'] : '');
-  const origenTexto = origenCrudo.length > 0 ? origenCrudo : dominioCrudo.length > 0 ? `https://${dominioCrudo}` : '';
-  if (origenTexto.length === 0) {
+  const comun = origenCrudo.length > 0 ? origenCrudo : dominioCrudo.length > 0 ? `https://${dominioCrudo}` : '';
+  const webCrudo = texto(bruto, 'origenWeb', 'ATENEA_ORIGEN_WEB', env, '');
+  const apiCrudo = texto(bruto, 'origenApi', 'ATENEA_ORIGEN_API', env, '');
+  const webTexto = webCrudo || comun || apiCrudo;
+  const apiTexto = apiCrudo || comun || webCrudo;
+  if (webTexto.length === 0) {
     throw new ErrorConfiguracion(
-      'Falta el origen público de la instalación: pon «origen» (o «dominio», o ATENEA_ORIGEN / ATENEA_DOMINIO). ' +
-        'Ejemplo: https://atenea.ejemplo.com',
+      'Falta el origen público de la instalación: pon «origen» (o «dominio», o ATENEA_ORIGEN / ATENEA_DOMINIO), o ' +
+        '«origenWeb» y «origenApi» si la web y la API van en dominios distintos. Ejemplo: https://atenea.ejemplo.com',
     );
   }
 
-  let origenUrl: URL;
-  try {
-    origenUrl = new URL(origenTexto);
-  } catch {
-    throw new ErrorConfiguracion(`El origen «${origenTexto}» no es una URL válida.`);
-  }
-  if (origenUrl.pathname !== '/' || origenUrl.search !== '' || origenUrl.hash !== '') {
-    throw new ErrorConfiguracion('El origen no lleva ruta ni consulta: solo esquema, dominio y, si acaso, el puerto.');
-  }
+  const origenUrl = leerOrigen(webTexto, 'El origen');
+  const origenApiUrl = leerOrigen(apiTexto, 'El origen de la API');
   const origen = origenUrl.origin;
+  const origenApi = origenApiUrl.origin;
   const dominio = origenUrl.hostname;
+  const dosOrigenes = origen !== origenApi;
+  if (dosOrigenes && origenUrl.host === origenApiUrl.host) {
+    throw new ErrorConfiguracion(
+      `La web («${origen}») y la API («${origenApi}») tienen que ir en dominios distintos: la puerta las distingue ` +
+        'por el «Host» de cada petición, y el esquema no llega.',
+    );
+  }
 
   const extras = env['ATENEA_ORIGENES_EXTRA'] ?? '';
   const origenesExtra = extras
@@ -405,12 +442,22 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
         throw new ErrorConfiguracion(`«ATENEA_ORIGENES_EXTRA» trae un origen que no vale: «${valor}».`);
       }
     });
+  if (dosOrigenes && origenesExtra.some((extra) => new URL(extra).host === origenApiUrl.host)) {
+    throw new ErrorConfiguracion('«ATENEA_ORIGENES_EXTRA» son orígenes de la web: no puede estar el de la API.');
+  }
 
-  const rpId = texto(bruto, 'rpId', 'ATENEA_RP_ID', env, dominio);
+  const rpId = texto(bruto, 'rpId', 'ATENEA_RP_ID', env, dominio).toLowerCase();
   const rpNombre = texto(bruto, 'rpNombre', 'ATENEA_RP_NOMBRE', env, 'Atenea');
-  if (dominio !== rpId && !dominio.endsWith(`.${rpId}`)) {
+  comprobarRpId(rpId, dominio);
+
+  const rutaPuerta = leerRutaPuerta(texto(bruto, 'rutaPuerta', 'ATENEA_RUTA_PUERTA', env, '/'));
+  const cookieNombre = texto(bruto, 'cookieNombre', 'ATENEA_COOKIE_NOMBRE', env, 'atenea_sesion');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(cookieNombre)) {
+    throw new ErrorConfiguracion(`El nombre de la cookie («${cookieNombre}») va con letras, números, «_» y «-».`);
+  }
+  if (cookieNombre.startsWith('__Host-') && rutaPuerta !== '/') {
     throw new ErrorConfiguracion(
-      `El RP ID de las passkeys («${rpId}») tiene que ser el dominio («${dominio}») o un sufijo suyo.`,
+      'Una cookie «__Host-» tiene que ir con «Path=/», y con «rutaPuerta» la puerta la limita a sus rutas: elige otro nombre.',
     );
   }
 
@@ -427,10 +474,14 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
     puerto,
     datos: isAbsolute(datos) ? datos : resolve(process.cwd(), datos),
     origen,
+    origenApi,
+    dosOrigenes,
     origenes: [origen, ...origenesExtra],
     dominio,
     rpId,
     rpNombre,
+    rutaPuerta,
+    cookieNombre,
     sesionDias: numero(bruto, 'sesionDias', 'ATENEA_SESION_DIAS', env, 30, 1, 365),
     codigoArranqueMinutos: numero(bruto, 'codigoArranqueMinutos', 'ATENEA_CODIGO_ARRANQUE_MINUTOS', env, 30, 1, 1440),
     emparejamientoMinutos: numero(bruto, 'emparejamientoMinutos', 'ATENEA_EMPAREJAMIENTO_MINUTOS', env, 5, 1, 60),
@@ -439,9 +490,75 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tamanoMaximo,
     peticionesSimultaneas: numero(bruto, 'peticionesSimultaneas', 'ATENEA_PETICIONES_SIMULTANEAS', env, 64, 1, 4096),
     confiarProxy: booleano(bruto, 'confiarProxy', 'ATENEA_CONFIAR_PROXY', env, true),
-    apps: leerApps(bruto, datos, carpetaClaves, plazoAppMs, tamanoMaximo, env),
+    apps: comprobarNombresContraRuta(leerApps(bruto, datos, carpetaClaves, plazoAppMs, tamanoMaximo, env), rutaPuerta),
     avisos: leerAvisos(bruto, datos, env),
   };
+}
+
+function leerOrigen(texto: string, que: string): URL {
+  let url: URL;
+  try {
+    url = new URL(texto);
+  } catch {
+    throw new ErrorConfiguracion(`${que} («${texto}») no es una URL válida.`);
+  }
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+    throw new ErrorConfiguracion(`${que} no lleva ruta ni consulta: solo esquema, dominio y, si acaso, el puerto.`);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new ErrorConfiguracion(`${que} es https (o http para probar en local); llegó «${url.protocol}».`);
+  }
+  return url;
+}
+
+/**
+ * Las reglas de WebAuthn para el RP ID: el dominio de la web o un sufijo suyo que se pueda registrar. No se
+ * puede comprobar la lista de sufijos públicos sin traerla, así que se cierra lo evidente: ni un dominio de
+ * primer nivel (`com`), ni un puerto, ni un esquema, ni una IP distinta de la del origen.
+ */
+function comprobarRpId(rpId: string, dominio: string): void {
+  if (rpId === dominio) return;
+  if (!/^[a-z0-9.-]+$/.test(rpId) || rpId.startsWith('.') || rpId.endsWith('.') || rpId.includes('..')) {
+    throw new ErrorConfiguracion(`El RP ID de las passkeys («${rpId}») es un dominio a secas: sin esquema, puerto ni ruta.`);
+  }
+  if (dominio !== rpId && !dominio.endsWith(`.${rpId}`)) {
+    throw new ErrorConfiguracion(
+      `El RP ID de las passkeys («${rpId}») tiene que ser el dominio de la web («${dominio}») o un sufijo suyo.`,
+    );
+  }
+  if (!rpId.includes('.')) {
+    throw new ErrorConfiguracion(`El RP ID («${rpId}») no puede ser un dominio de primer nivel: los navegadores lo rechazan.`);
+  }
+  if (/^[0-9.]+$/.test(dominio)) {
+    throw new ErrorConfiguracion('Con una IP, el RP ID es la IP entera (y las passkeys no van sobre IPs: mira DOMINIO.md).');
+  }
+}
+
+/** La ruta de la página propia de la puerta: `/` o una ruta de segmentos sencillos, con barra al final. */
+function leerRutaPuerta(cruda: string): string {
+  let ruta = cruda.trim();
+  if (!ruta.startsWith('/')) ruta = `/${ruta}`;
+  if (!ruta.endsWith('/')) ruta = `${ruta}/`;
+  if (ruta !== '/' && !/^(\/[a-z0-9][a-z0-9._-]*)+\/$/.test(ruta)) {
+    throw new ErrorConfiguracion(
+      `«rutaPuerta» («${cruda}») es «/» o una ruta en minúsculas como «/atenea/», sin «..» ni segmentos vacíos.`,
+    );
+  }
+  const primero = ruta.split('/')[1] ?? '';
+  if (ruta !== '/' && ['api', 'salud', 'auth'].includes(primero)) {
+    throw new ErrorConfiguracion(`«rutaPuerta» no puede empezar por /${primero}/: esa ruta ya es de la puerta.`);
+  }
+  return ruta;
+}
+
+/** Una app no puede llamarse como el primer segmento de la página de la puerta: las dos querrían esa ruta. */
+function comprobarNombresContraRuta(apps: AppConfig[], rutaPuerta: string): AppConfig[] {
+  const primero = rutaPuerta.split('/')[1] ?? '';
+  const choca = apps.find((app) => app.nombre === primero);
+  if (choca) {
+    throw new ErrorConfiguracion(`La app «${choca.nombre}» y «rutaPuerta» (${rutaPuerta}) quieren la misma ruta.`);
+  }
+  return apps;
 }
 
 /** Lo que se puede contar de la configuración sin soltar ningún secreto. */
@@ -451,7 +568,9 @@ export function resumenConfig(config: Config): Record<string, unknown> {
     puerto: config.puerto,
     datos: config.datos,
     origen: config.origen,
+    ...(config.dosOrigenes ? { origenApi: config.origenApi } : {}),
     rpId: config.rpId,
+    rutaPuerta: config.rutaPuerta,
     apps: config.apps.map((app) => ({
       nombre: app.nombre,
       url: app.url,

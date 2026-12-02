@@ -107,10 +107,10 @@ export async function manejarDispositivos(
   if (ruta === '/api/v1/dispositivos/parejas') {
     if (metodo !== 'POST') throw metodoNoPermitido('Para crear un código de emparejamiento, un POST.');
     const llamante = exigirSesionDelDueno(
-      resolverLlamante(ctx.base, req, ahoraMs),
+      resolverLlamante(ctx, req, ahoraMs),
       'Para crear un código de emparejamiento hace falta la sesión del dueño en la web.',
     );
-    exigirMismoSitio(req, llamante);
+    exigirMismoSitio(req, llamante, ctx.config);
     const cuerpo = await leerJson(req, LIMITE);
     const tipo = tipoDe(cuerpo['tipo']);
     const permisos = permisosDelCuerpo(cuerpo['permisos']);
@@ -120,13 +120,16 @@ export async function manejarDispositivos(
       ahoraMs,
       minutos: ctx.config.emparejamientoMinutos,
     });
-    const enlace = enlaceDeEmparejamiento(ctx.config.origen, creado.codigoPlano);
+    // La app y el agente hablan con la API, que puede ir en otro dominio que esta web (v0.7).
+    const enlace = enlaceDeEmparejamiento(ctx.config.origenApi, creado.codigoPlano);
     responderJson(res, 201, {
       id: creado.id,
       codigo: creado.codigo,
       caduca: new Date(creado.caducaEn).toISOString(),
       tipo: creado.tipo,
       permisos: creado.permisos,
+      // La dirección que se escribe en la app o en el agente (v0.7): la de la API.
+      servidor: ctx.config.origenApi,
       enlace,
       // El QR lleva el código y nada más (contrato §4.2, v0.4): la app ya sabe a qué puerta habla.
       qr: qrComoDataUrl(creado.codigo),
@@ -165,7 +168,7 @@ export async function manejarDispositivos(
   if (ruta === '/api/v1/dispositivos') {
     if (metodo !== 'GET') throw metodoNoPermitido('Esta lista se lee con un GET.');
     exigirGestion(
-      resolverLlamante(ctx.base, req, ahoraMs),
+      resolverLlamante(ctx, req, ahoraMs),
       'Para ver los dispositivos hace falta la sesión del dueño o una clave con «gestionar».',
     );
     const dispositivos = listarDispositivos(ctx.base);
@@ -175,7 +178,7 @@ export async function manejarDispositivos(
 
   if (ruta === '/api/v1/dispositivos/quien') {
     if (metodo !== 'GET') throw metodoNoPermitido('Esta ruta se lee con un GET.');
-    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    const llamante = resolverLlamante(ctx, req, ahoraMs);
     if (!llamante) throw sinSesion();
     responderJson(res, 200, {
       // El contrato (§4.3, v0.6) pide el `sujeto`; el `id` va también, sin el prefijo, para que un cliente
@@ -193,7 +196,7 @@ export async function manejarDispositivos(
   // puede hacer contra la puerta de verdad. `/quien` es el nombre del contrato (§4.3, v0.6).
   if (ruta === '/api/v1/dispositivos/yo') {
     if (metodo !== 'GET') throw metodoNoPermitido('Esta ruta se lee con un GET.');
-    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    const llamante = resolverLlamante(ctx, req, ahoraMs);
     if (!llamante || llamante.tipo === 'anonimo') throw sinSesion();
     responderJson(res, 200, {
       id: llamante.id,
@@ -206,7 +209,7 @@ export async function manejarDispositivos(
 
   if (ruta === '/api/v1/dispositivos/avisos') {
     if (metodo !== 'POST') throw metodoNoPermitido('Para apuntar el token de APNs, un POST.');
-    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    const llamante = resolverLlamante(ctx, req, ahoraMs);
     if (!llamante || llamante.tipo === 'sesion' || llamante.tipo === 'anonimo') {
       throw sinSesion('Los tokens de APNs los apunta el propio dispositivo, con su clave.');
     }
@@ -233,7 +236,7 @@ export async function manejarDispositivos(
   const aviso = /^\/api\/v1\/dispositivos\/avisos\/([^/]+)$/.exec(ruta);
   if (aviso) {
     if (metodo !== 'DELETE') throw metodoNoPermitido('Para quitar un token de APNs, un DELETE.');
-    const llamante = resolverLlamante(ctx.base, req, ahoraMs);
+    const llamante = resolverLlamante(ctx, req, ahoraMs);
     if (!llamante || llamante.tipo === 'sesion' || llamante.tipo === 'anonimo') {
       throw sinSesion('Los tokens de APNs los quita el propio dispositivo, con su clave.');
     }
@@ -249,7 +252,7 @@ export async function manejarDispositivos(
   if (dispositivo) {
     if (metodo === 'GET') {
       exigirGestion(
-        resolverLlamante(ctx.base, req, ahoraMs),
+        resolverLlamante(ctx, req, ahoraMs),
         'Para ver un dispositivo hace falta la sesión del dueño o «gestionar».',
       );
       const fila = buscarDispositivo(ctx.base, decodeURIComponent(dispositivo[1] ?? ''));
@@ -259,10 +262,10 @@ export async function manejarDispositivos(
     }
     if (metodo === 'DELETE') {
       const llamante = exigirSesionDelDueno(
-        resolverLlamante(ctx.base, req, ahoraMs),
+        resolverLlamante(ctx, req, ahoraMs),
         'Para revocar un dispositivo hace falta la sesión del dueño en la web.',
       );
-      exigirMismoSitio(req, llamante);
+      exigirMismoSitio(req, llamante, ctx.config);
       const id = decodeURIComponent(dispositivo[1] ?? '');
       if (!revocarDispositivo(ctx.base, id, ahoraMs)) throw noEncontrado('Ese dispositivo no existe.');
       responderSinContenido(res);

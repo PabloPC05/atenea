@@ -18,6 +18,8 @@ import { leerCuerpo } from './http/cuerpo.js';
 import { limpiarCaducados } from './db.js';
 import { ErrorHttp, noEncontrado, rutaPublicaNoAdmitida, sinSesion } from './http/errores.js';
 import { motivoDeRutaProhibida, rutaInvalida } from './http/ruta.js';
+import { enRutaPuerta, rutaPropia, zonaDe, type ZonaPeticion } from './http/origen.js';
+import { claveDeCabecera } from './auth/llamante.js';
 import { redirigir, responderError, responderErrorCrudo, responderJson } from './http/respuesta.js';
 import { reenviarConFirma } from './proxy.js';
 import { appDeLaRuta, buscarRutaPublica, partirRutaDeApp } from './rutas.js';
@@ -99,15 +101,16 @@ async function manejarApp(
   if (!app) throw noEncontrado(`No hay ninguna app para ${url.pathname}.`);
 
   const esApi = url.pathname.startsWith(`/api/v1/${app.nombre}`);
-  const llamante = resolverLlamante(ctx.base, req, ctx.reloj());
+  const llamante = resolverLlamante(ctx, req, ctx.reloj());
   if (!llamante) {
     if (!esApi && (metodo === 'GET' || metodo === 'HEAD')) {
-      redirigir(res, '/');
+      // A la página de la puerta, esté donde esté (v0.7: no tiene por qué ser `/`).
+      redirigir(res, enRutaPuerta(ctx.config));
       return;
     }
     throw sinSesion();
   }
-  exigirMismoSitio(req, llamante);
+  exigirMismoSitio(req, llamante, ctx.config);
 
   const partes = partirRutaDeApp(app, rutaConConsulta);
   if (!partes) throw noEncontrado(`La ruta ${url.pathname} no entra por el prefijo de «${app.nombre}».`);
@@ -118,6 +121,7 @@ async function manejarApp(
       app,
       rutaApp: partes.rutaApp,
       rutaPublica: partes.rutaPublica,
+      portada: ctx.config.rutaPuerta,
       metodo,
       cuerpo,
       sujeto: llamante.sujeto,
@@ -161,11 +165,54 @@ async function manejar(
     return;
   }
 
-  if (manejarWeb(req, res, url)) return;
+  // La web y la API, cada una en su origen (v0.7). Con un solo origen, `ambas` y nada cambia.
+  const zona = zonaDe(ctx.config, req);
+  if (zona === undefined) {
+    await descartarCuerpoPequeno(req);
+    throw new ErrorHttp(
+      421,
+      'host_desconocido',
+      'Esta puerta no contesta por ese nombre: la web y la API tienen cada una el suyo.',
+    );
+  }
+  if (zona === 'web' && claveDeCabecera(req) !== undefined) {
+    await descartarCuerpoPequeno(req);
+    throw new ErrorHttp(
+      401,
+      'clave_fuera_de_la_api',
+      `Las claves de las apps y de los agentes van por ${ctx.config.origenApi}, no por la web.`,
+    );
+  }
 
-  if (ruta === '/auth' || ruta.startsWith('/auth/') || entraPor(ruta, '/api/v1/passkeys')) {
+  // La página propia de la puerta y su `auth/`, en `rutaPuerta` (`/` por defecto).
+  if (ctx.config.rutaPuerta !== '/' && `${ruta}/` === ctx.config.rutaPuerta) {
+    if (zona === 'api') return alOtroOrigen(ctx, req, res, metodo, 'web', url);
+    redirigir(res, `${ctx.config.rutaPuerta}${url.search}`);
+    return;
+  }
+  const propia = rutaPropia(ctx.config, ruta);
+  if (propia !== undefined && esRutaPropia(propia)) {
+    if (zona === 'api') return alOtroOrigen(ctx, req, res, metodo, 'web', url);
+    const urlPropia = new URL(url);
+    urlPropia.pathname = propia;
+    if (manejarWeb(req, res, urlPropia)) return;
+    await manejarAuth(ctx, req, res, urlPropia);
+    return;
+  }
+  // En la API no hay página: quien abre su dirección en el navegador va a la de la web.
+  if (zona === 'api' && ruta === '/' && (metodo === 'GET' || metodo === 'HEAD')) {
+    redirigir(res, `${ctx.config.origen}${ctx.config.rutaPuerta}`);
+    return;
+  }
+
+  if (entraPor(ruta, '/api/v1/passkeys')) {
     await manejarAuth(ctx, req, res, url);
     return;
+  }
+
+  // Emparejar y apuntar el token de APNs son cosa del aparato, con su clave: van por la API.
+  if (zona === 'web' && (entraPor(ruta, '/api/v1/dispositivos/emparejar') || entraPor(ruta, '/api/v1/dispositivos/avisos'))) {
+    return alOtroOrigen(ctx, req, res, metodo, 'api', url);
   }
 
   if (entraPor(ruta, '/api/v1/dispositivos')) {
@@ -177,8 +224,10 @@ async function manejar(
     return;
   }
 
-  // Las rutas públicas, antes de pedir sesión: es lo que la app declara público.
+  // Las rutas públicas, antes de pedir sesión: es lo que la app declara público. Con dos orígenes, cada una
+  // en el suyo (v0.7); por el otro, el navegador va al bueno.
   const publica = buscarRutaPublica(ctx.config, `${url.pathname}${url.search}`, metodo);
+  if (publica && !enSuZona(zona, publica.origen)) return alOtroOrigen(ctx, req, res, metodo, publica.origen, url);
   if (publica) {
     const partes = partirRutaDeApp(publica.app, `${url.pathname}${url.search}`);
     if (!partes) {
@@ -194,6 +243,7 @@ async function manejar(
         app: publica.app,
         rutaApp: partes.rutaApp,
         rutaPublica: partes.rutaPublica,
+        portada: ctx.config.rutaPuerta,
         metodo,
         cuerpo,
         sujeto: 'anonimo',
@@ -210,12 +260,67 @@ async function manejar(
   });
   if (publicaOtroMetodo) throw rutaPublicaNoAdmitida(metodo, publicaOtroMetodo.ruta);
 
-  if (appDeLaRuta(ctx.config, ruta)) {
+  const app = appDeLaRuta(ctx.config, ruta);
+  if (app) {
+    // La web de cada app vive en el origen de la web (v0.7).
+    if (zona === 'api' && !entraPor(ruta, `/api/v1/${app.nombre}`)) return alOtroOrigen(ctx, req, res, metodo, 'web', url);
     await manejarApp(ctx, req, res, url);
     return;
   }
 
   throw noEncontrado(`No hay nada en ${url.pathname}.`);
+}
+
+/**
+ * Antes de rechazar por el origen, se lee un cuerpo pequeño (el de un JSON) para que el cliente reciba la
+ * respuesta: cortar la conexión con datos sin leer la resetea y el cliente se queda sin saber por qué. Uno
+ * grande no se lee: lo corta `responderFallo`, como siempre.
+ */
+async function descartarCuerpoPequeno(req: IncomingMessage): Promise<void> {
+  if (req.complete) return;
+  const largo = Number(req.headers['content-length'] ?? '0');
+  if (!Number.isFinite(largo) || largo > 64 * 1024 || req.headers['transfer-encoding'] !== undefined) return;
+  await new Promise<void>((listo) => {
+    req.on('end', listo);
+    req.on('error', () => listo());
+    req.on('close', () => listo());
+    req.resume();
+  });
+}
+
+/** Las rutas de la página propia de la puerta, ya sin `rutaPuerta` delante. */
+function esRutaPropia(propia: string): boolean {
+  return ['/', '/app.js', '/app.css', '/favicon.ico'].includes(propia) || entraPor(propia, '/auth');
+}
+
+/** ¿Una ruta que vive en `origen` se sirve en esta zona? Con un solo origen, siempre. */
+function enSuZona(zona: ZonaPeticion, origen: 'web' | 'api'): boolean {
+  return zona === 'ambas' || zona === origen;
+}
+
+/**
+ * Lo que vive en el otro origen (v0.7). Un navegador (`GET`/`HEAD`) va allí con la misma ruta; lo demás se
+ * rechaza con 421 y se dice dónde está, sin repetir la petición ni su cuerpo en otro sitio.
+ */
+async function alOtroOrigen(
+  ctx: Contexto,
+  req: IncomingMessage,
+  res: ServerResponse,
+  metodo: string,
+  destino: 'web' | 'api',
+  url: URL,
+): Promise<void> {
+  const origen = destino === 'web' ? ctx.config.origen : ctx.config.origenApi;
+  await descartarCuerpoPequeno(req);
+  if (metodo === 'GET' || metodo === 'HEAD') {
+    redirigir(res, `${origen}${url.pathname}${url.search}`);
+    return;
+  }
+  throw new ErrorHttp(
+    421,
+    'otro_origen',
+    `${url.pathname} va por ${origen}${destino === 'web' ? ' (la web)' : ' (la API)'}.`,
+  );
 }
 
 function responderFallo(ctx: Contexto, req: IncomingMessage, res: ServerResponse, error: unknown): void {

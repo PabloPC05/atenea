@@ -1,4 +1,4 @@
-# El contrato común de Atenea (v0.6)
+# El contrato común de Atenea (v0.7)
 
 Lo que cumplen todas las piezas de Atenea. Si una aplicación lo cumple, encaja en la suite; si algo de aquí cambia, cambia la
 versión y se avisa en cada repo. En caso de duda, manda este documento y se pregunta antes de inventar.
@@ -41,18 +41,37 @@ utilidades del contrato para Node que publica este repo.
                 └────────┘  └───────────┘  └──────────────┘   solo acepta peticiones firmadas por la puerta
 ```
 
-- **Una sola dirección pública, con el dominio de cada instalación** (por ejemplo, `atenea.ejemplo.com`), con HTTPS que pone el
+- **Una dirección pública, con el dominio de cada instalación** (por ejemplo, `atenea.ejemplo.com`), con HTTPS que pone el
   proxy de delante (Caddy, nginx o el que use cada uno), como en Nextcloud o Immich. El dominio es **configuración** (el `origen` de
   la puerta), nunca código: ninguna pieza lo escribe ni lo supone, y las webs van con rutas relativas. Quien no tenga dominio tiene
   alternativas en [`DOMINIO.md`](DOMINIO.md). Quien se conecta nunca necesita una VPN.
+- **O dos: la web en un origen y la API en otro** (v0.7). Es opcional; con uno solo todo es como arriba. Con dos:
+  - el **origen de la web** (`origen`, por ejemplo `https://panel.ejemplo.com`) lleva las passkeys, la cookie de sesión, la página
+    de la puerta, las webs de las apps (`/<app>/`) y la API **solo con la cookie** (es lo que usan esas webs);
+  - el **origen de la API** (`origenApi`, por ejemplo `https://nube.ejemplo.com`) lleva la API **solo con claves** (apps de Apple,
+    agentes, el comando y el MCP), emparejar (`POST /api/v1/dispositivos/emparejar`) y los tokens de avisos;
+  - la puerta sabe de cuál es cada petición por su `Host` (el que pasa el proxy) y **rechaza (421) un `Host` que no sea ninguno
+    de los dos**; `/salud` contesta sea cual sea. Una petición `GET`/`HEAD` a algo que vive en el otro origen se redirige allí
+    con la misma ruta; cualquier otra, 421 con el origen bueno en el mensaje (su cuerpo no se reenvía).
+  - La web puede vivir **dentro de otra web** del mismo dominio: entonces la página de la puerta y su `auth/` van en
+    `rutaPuerta` (por ejemplo, `/atenea/` y `/atenea/auth/*`) en vez de en `/`, y el proxy de ese dominio solo manda a la puerta
+    `rutaPuerta`, `/api/v1/*` y `/<app>` de cada app con web. Lo demás (`/`, y las `/api/<nombre>` sin versión de la otra web) no
+    es de Atenea, y la puerta no lo contesta aunque le llegue. Ojo: al compartir origen, un fallo de XSS en la otra web puede
+    usar la sesión de Atenea (ver [`DOMINIO.md`](DOMINIO.md)).
 - **Detrás del proxy**: la puerta solo cree `X-Forwarded-For` (el último salto) si la petición le llega desde la propia máquina o la
   red privada, y **nunca da por buena una petición por venir de `127.0.0.1`**: con un proxy o un túnel delante, todo llega de ahí.
-- **La puerta** (este repo) es lo único expuesto. Rutas propias: `/auth/*` (passkeys), `/api/v1/dispositivos/*` (emparejar y revocar),
-  `/api/v1/buscar` (búsqueda en todas las apps), `/api/v1/eventos` (eventos de todas), `/salud`. El resto lo reparte por prefijo:
-  `/api/v1/<app>/…` → el servidor de esa app, quitando el prefijo. La web de cada app se sirve en `/<app>/`.
+- **La puerta** (este repo) es lo único expuesto. Rutas propias: su página y `auth/*` (passkeys) en `rutaPuerta` (`/` por
+  defecto: `/` y `/auth/*`), `/api/v1/dispositivos/*` (emparejar y revocar), `/api/v1/buscar` (búsqueda en todas las apps),
+  `/api/v1/eventos` (eventos de todas), `/salud`. El resto lo reparte por prefijo: `/api/v1/<app>/…` → el servidor de esa app,
+  quitando el prefijo. La web de cada app se sirve en `/<app>/`. Quien enlaza o redirige a la página de la puerta usa
+  `rutaPuerta`, nunca `/` a pelo: la puerta se la manda a cada app en `X-Atenea-Portada` cuando no es `/` (§4.4).
 - **Rutas públicas**: lo que una app declara público (por ejemplo, un enlace compartido de Archivos: `/compartido/<token>`) pasa por la
   puerta **sin sesión**, con `X-Atenea-Sujeto: anonimo` y sin permisos; la app comprueba el token y sus límites (caducidad, un solo
-  uso). Cada app declara sus rutas públicas en su documentación y la puerta las lee de su configuración.
+  uso). Cada app declara sus rutas públicas en su documentación y la puerta las lee de su configuración. Con dos orígenes, cada
+  ruta pública vive en uno (v0.7): **por defecto en el de la API**, que no tiene cookie, porque lo que abre cualquiera con un enlace
+  (los compartidos de Archivos) no debe servirse donde está la sesión; en el de la web solo lo que abre el navegador del dueño
+  viniendo de allí (la vuelta del OAuth de Correo). Cada app genera sus URLs públicas con el origen de la suya (la configuración de
+  la instalación se lo da: Archivos, el de la API; la vuelta del OAuth de Correo, el de la web).
 - **Rutas raras, fuera**: la puerta rechaza (400) cualquier ruta con separadores codificados (`%2f`, `%5c`), `%00`, segmentos
   vacíos (`//`) o `..`, antes de mirar a qué app va, y **nunca reenvía las cabeceras `X-Atenea-*` que mande el cliente**: las
   quita y pone las suyas.
@@ -67,16 +86,28 @@ WebAuthn (passkeys) con el dominio de la instalación (el RP ID es ese dominio: 
 registran otra vez con el enlace de recuperación y las apps se vuelven a emparejar). La primera passkey se registra con un código de
 un solo uso que da la instalación al arrancar por primera vez (en el registro del servicio). Sesión en una cookie `HttpOnly`,
 `Secure`, `SameSite=Strict`, con caducidad; las peticiones que escriben con cookie exigen además `Sec-Fetch-Site: same-origin`.
-Recuperación: una orden de la instalación que da un enlace de un solo uso (nunca por la web).
+Recuperación: una orden de la instalación que da un enlace de un solo uso (nunca por la web), a la página de la puerta.
+
+Con dos orígenes (v0.7), **todo esto vale solo en el de la web**: las passkeys se registran y se usan con ese origen, la cookie solo
+se pone ahí y en el de la API no cuenta (una petición que solo trae la cookie es como si no trajera nada), y las escrituras con
+cookie que traigan `Origin` tienen que traer el de la web. El RP ID es el dominio de la web o, si se fija aparte, un sufijo suyo que se
+pueda registrar (`ejemplo.com` para `panel.ejemplo.com`; nunca un dominio de primer nivel, el de la API si no es sufijo, ni una IP).
+Si la página de la puerta no está en `/` (comparte dominio con otra web), la cookie no va con `Path=/`: va una por cada ruta de
+Atenea (`rutaPuerta`, `/api/v1` y `/<app>`), para no llegarle a la otra web, y su nombre se puede cambiar por si choca con uno de
+ella.
 
 ### 4.2 Las apps: dispositivos emparejados
 1. Con la sesión abierta en la web, el dueño pide «añadir dispositivo»: la puerta da un **código de un solo uso** (5 minutos) como QR y
    como 8 caracteres legibles: **base32 de Crockford** (`0123456789ABCDEFGHJKMNPQRSTVWXYZ`, 32 símbolos, sin `I`, `L`, `O` ni `U`),
    sacados sin sesgo (un byte aleatorio por carácter, `& 31`). Quien lo lee no distingue mayúsculas y minúsculas, cambia `I` y `L`
    por `1` y `O` por `0`, e ignora espacios y guiones. El QR lleva el mismo código y nada más (la app ya sabe a qué puerta habla).
-2. La app manda el código y un nombre (`POST /api/v1/dispositivos/emparejar`) y recibe **una clave propia** (32 bytes aleatorios,
+   La web dice además **la dirección que se escribe en la app o en el agente**, que es el origen de la API (`servidor` en la respuesta
+   de `POST /api/v1/dispositivos/parejas`); con un solo origen, el de siempre.
+2. La app manda el código y un nombre (`POST /api/v1/dispositivos/emparejar`, en el origen de la API) y recibe **una clave propia** (32 bytes aleatorios,
    base64url) y los permisos que el dueño eligió. La app la guarda en el **Llavero** del aparato.
-3. Cada petición de la app lleva `Authorization: Bearer <clave>`. La puerta guarda solo el **sha256** de cada clave.
+3. Cada petición de la app lleva `Authorization: Bearer <clave>`. La puerta guarda solo el **sha256** de cada clave. Con dos
+   orígenes, las claves **solo valen en el de la API**; en el de la web se rechazan (401 `clave_fuera_de_la_api`, con la dirección
+   buena en el mensaje), para que nada que no sea un navegador dependa del proxy de la otra web.
 4. Revocar (desde la web) vale en la petición siguiente.
 
 ### 4.3 Los agentes
@@ -95,6 +126,9 @@ Cualquiera que llame (sesión, dispositivo o agente) puede preguntar quién es y
   durante la ventana, 60 s, para que una petición capturada no se pueda repetir), y decide con `X-Atenea-Permisos` qué deja hacer (403 si no le
   llega).
 - Cada app declara en su documentación qué permiso pide cada acción.
+- Además de las firmadas, la puerta manda dos cabeceras **informativas, que no van en la firma ni autorizan nada**:
+  `X-Atenea-Ruta-Original` (la ruta pública por la que se entró) y, si la página de la puerta no está en `/`, `X-Atenea-Portada`
+  (su ruta, por ejemplo `/atenea/`): es a donde la web de una app manda a quien no tiene sesión (v0.7). Sin ella, `/`.
 
 ## 5. Convenciones de la API
 - JSON en UTF-8, rutas en español y en minúsculas, versionadas: `/api/v1/…`.
@@ -162,6 +196,11 @@ si no hay extracto) salvo `ruta_web`, que es la ruta en la web de la app (`/<app
 - Ramas y PR en borrador; sin merge ni despliegue sin que lo pida el dueño.
 
 ## Cambios
+- **v0.7** (2026-12-02): la web y la API pueden ir en orígenes distintos (§3): passkeys, cookie y `Sec-Fetch-Site`/`Origin` solo
+  en el de la web, claves solo en el de la API, un `Host` ajeno se rechaza (421) y el RP ID se puede fijar aparte (§4.1); la página
+  de la puerta y su `auth/` pueden vivir en una ruta (`rutaPuerta`) dentro de otra web, con la cookie limitada a las rutas de
+  Atenea y `X-Atenea-Portada` para las apps (§3, §4.4); la web dice la dirección de la API al emparejar, y el QR sigue con el código
+  solo (§4.2); cada ruta pública vive en un origen, el de la API por defecto (§3). Con un solo origen, nada cambia.
 - **v0.6** (2026-12-02): `GET /api/v1/dispositivos/quien` para saber quién llama y con qué permisos (§4.3); los usos de un `f_…` o
   un `c_…` los da la memoria, y la memoria la puede leer cualquiera con `leer`, no solo los agentes (§3, §6); las rutas de notas van
   con `/`, nunca `%2f` (§6); los campos de la búsqueda, cadenas salvo `ruta_web` (§7); el aviso de un evento,

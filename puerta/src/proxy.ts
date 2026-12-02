@@ -30,6 +30,11 @@ export type DestinoProxy = {
   rutaApp: string;
   /** La ruta pública original, para `X-Atenea-Ruta-Original`. */
   rutaPublica: string;
+  /**
+   * La ruta de la página de la puerta, para `X-Atenea-Portada`, si no es `/` (v0.7): a dónde manda la web de
+   * una app a quien no tiene sesión. Como la ruta original, es informativa y no va firmada.
+   */
+  portada?: string;
   metodo: string;
   cuerpo: Buffer;
   sujeto: string;
@@ -78,6 +83,7 @@ function cabecerasParaLaApp(destino: DestinoProxy): Record<string, string> {
       destino.app.clave,
     ),
     'x-atenea-ruta-original': destino.rutaPublica,
+    ...(destino.portada !== undefined && destino.portada !== '/' ? { 'x-atenea-portada': destino.portada } : {}),
     'content-length': String(destino.cuerpo.length),
   };
 

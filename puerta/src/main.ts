@@ -58,7 +58,8 @@ function ejecutarOrden(orden: string, config: Config): number {
         ahoraMs: ahora,
         minutos: config.recuperacionMinutos,
       });
-      const enlace = `${config.origen}/auth/recuperacion?testigo=${encodeURIComponent(creado.valor)}`;
+      // En la web, donde viva su página (v0.7).
+      const enlace = `${config.origen}${config.rutaPuerta}auth/recuperacion?testigo=${encodeURIComponent(creado.valor)}`;
       const caduca = new Date(creado.caducaEn).toISOString();
       process.stdout.write(`Enlace de recuperación (un solo uso, caduca a las ${caduca}):\n`);
       process.stdout.write(`  ${enlace}\n`);
@@ -94,12 +95,17 @@ async function levantar(config: Config): Promise<void> {
     // El código se dice una sola vez, y por aquí: es lo que lee quien mira el registro del servicio.
     process.stderr.write(
       `\n  Primer arranque de Atenea: no hay ninguna passkey.\n` +
-        `  Abre ${config.origen} y escribe este código (caduca en ${config.codigoArranqueMinutos} minutos):\n\n` +
+        `  Abre ${config.origen}${config.rutaPuerta} y escribe este código (caduca en ${config.codigoArranqueMinutos} minutos):\n\n` +
         `      ${codigo}\n\n`,
     );
   }
 
-  registro.info('La puerta escucha', { escucha: config.escucha, puerto: config.puerto, origen: config.origen });
+  registro.info('La puerta escucha', {
+    escucha: config.escucha,
+    puerto: config.puerto,
+    origen: config.origen,
+    ...(config.dosOrigenes ? { origenApi: config.origenApi } : {}),
+  });
 
   const parar = async (senal: string): Promise<void> => {
     registro.info('La puerta se apaga', { senal });

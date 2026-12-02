@@ -7,11 +7,13 @@ import type { IncomingMessage } from 'node:http';
 
 import { permisosCanonicos } from '@atenea/contrato';
 
+import type { Config } from '../config.js';
 import type { BaseDeDatos } from '../db.js';
 import { autenticarClave, sujetoDe } from '../dispositivos/dispositivos.js';
-import { buscarSesion, COOKIE_SESION } from './sesiones.js';
+import { buscarSesion } from './sesiones.js';
 import { cabecera, leerCookie } from '../http/cuerpo.js';
 import { ErrorHttp } from '../http/errores.js';
+import { admiteClave, admiteCookie } from '../http/origen.js';
 
 /**
  * Quién llama (contrato §4): una sesión de la web, un dispositivo o agente emparejado, o nadie.
@@ -48,16 +50,24 @@ export function claveDeCabecera(req: IncomingMessage): string | undefined {
   return clave.length > 0 ? clave : undefined;
 }
 
+/** Lo que hace falta para saber quién llama: la base y la configuración (los orígenes y la cookie). */
+export type FuenteLlamante = { base: BaseDeDatos; config: Config };
+
 /**
  * Resuelve quién llama. Devuelve `undefined` si no hay nada válido o si la credencial ya no vale (una
  * clave revocada, una sesión caducada).
+ *
+ * Con la web y la API en orígenes distintos (v0.7), la cookie solo cuenta en el de la web y las claves solo
+ * en el de la API: una cookie que llega a la API es como no traer nada (la puerta no la pone nunca ahí).
+ * Una clave en el origen de la web ni llega aquí: la puerta la rechaza antes, diciendo por dónde va.
  */
 export function resolverLlamante(
-  base: BaseDeDatos,
+  fuente: FuenteLlamante,
   req: IncomingMessage,
   ahoraMs: number,
 ): Llamante | undefined {
-  const clave = claveDeCabecera(req);
+  const { base, config } = fuente;
+  const clave = admiteClave(config, req) ? claveDeCabecera(req) : undefined;
   if (clave) {
     const dispositivo = autenticarClave(base, clave, ahoraMs);
     if (!dispositivo) return undefined;
@@ -69,7 +79,7 @@ export function resolverLlamante(
     };
   }
 
-  const testigo = leerCookie(req.headers, COOKIE_SESION);
+  const testigo = admiteCookie(config, req) ? leerCookie(req.headers, config.cookieNombre) : undefined;
   if (testigo) {
     const sesion = buscarSesion(base, testigo, ahoraMs);
     if (!sesion) return undefined;
@@ -93,8 +103,11 @@ export function esEscritura(metodo: string): boolean {
 /**
  * Con una cookie de sesión, toda escritura tiene que venir del propio sitio (contrato §4.1): si no,
  * cualquiera podría mandar un formulario desde fuera con la cookie puesta.
+ *
+ * Con la web y la API separadas (v0.7) se mira además el `Origin`, si viene: tiene que ser el de la web. La
+ * cookie ya solo cuenta en ese origen; esto lo dice en voz alta por si un proxy mezcla los dos.
  */
-export function exigirMismoSitio(req: IncomingMessage, llamante: Llamante): void {
+export function exigirMismoSitio(req: IncomingMessage, llamante: Llamante, config?: Config): void {
   if (llamante.tipo !== 'sesion') return;
   if (!esEscritura(req.method ?? 'GET')) return;
   const sitio = (cabecera(req.headers, 'sec-fetch-site') ?? '').toLowerCase();
@@ -103,6 +116,14 @@ export function exigirMismoSitio(req: IncomingMessage, llamante: Llamante): void
       403,
       'sec_fetch_site',
       'Con la cookie de la web, las escrituras tienen que venir del propio sitio (Sec-Fetch-Site: same-origin).',
+    );
+  }
+  const origen = cabecera(req.headers, 'origin');
+  if (config?.dosOrigenes === true && origen !== undefined && !config.origenes.includes(origen)) {
+    throw new ErrorHttp(
+      403,
+      'origen_ajeno',
+      `Con la cookie de la web, las escrituras vienen de ${config.origen}; esta trae «Origin: ${origen}».`,
     );
   }
 }

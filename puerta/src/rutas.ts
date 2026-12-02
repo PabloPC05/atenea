@@ -17,6 +17,8 @@ export type Coincidencia = {
   app: Config['apps'][number];
   /** La ruta pública, sin consulta. */
   ruta: string;
+  /** El origen por el que entra, si la web y la API van separadas (v0.7). */
+  origen: 'web' | 'api';
 };
 
 /** Quita la consulta de una ruta. */
@@ -47,11 +49,11 @@ export function buscarRutaPublica(
   for (const app of config.apps) {
     for (const declarada of app.rutasPublicas) {
       if (!coincide(declarada.ruta, ruta)) continue;
-      if (opciones.ignorarMetodo === true) return { app, ruta };
+      if (opciones.ignorarMetodo === true) return { app, ruta, origen: declarada.origen };
       const valeElMetodo =
         declarada.metodos.includes(metodoMayusculas) ||
         (metodoMayusculas === 'HEAD' && declarada.metodos.includes('GET'));
-      if (valeElMetodo) return { app, ruta };
+      if (valeElMetodo) return { app, ruta, origen: declarada.origen };
     }
   }
   return undefined;

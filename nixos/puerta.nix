@@ -45,6 +45,11 @@ let
       puerto = cfg.puerto;
       datos = cfg.datos;
       origen = cfg.origen;
+      # La API en otro dominio, la página de la puerta en otra ruta (v0.7); `null` es «como siempre».
+      origenApi = cfg.origenApi;
+      rutaPuerta = cfg.rutaPuerta;
+      rpId = cfg.rpId;
+      cookieNombre = cfg.cookieNombre;
       rpNombre = cfg.rpNombre;
       sesionDias = cfg.sesionDias;
       codigoArranqueMinutos = cfg.codigoArranqueMinutos;
@@ -109,9 +114,49 @@ in
       type = lib.types.str;
       example = "https://atenea.ejemplo.com";
       description = ''
-        El origen público de la instalación, sin barra final. Es el dominio que se registra en las passkeys,
-        así que tiene que ser exactamente el que se ve en el navegador.
+        El origen público de la instalación, sin barra final: el de la web, las passkeys y la cookie de sesión,
+        así que tiene que ser exactamente el que se ve en el navegador. Si no se da `origenApi`, también el de
+        la API.
       '';
+    };
+
+    origenApi = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://nube.ejemplo.com";
+      description = ''
+        El origen de la API (apps, agentes, emparejar y enlaces públicos), si va en otro dominio que la web
+        (contrato v0.7). Con dos orígenes la puerta mira el `Host` de cada petición: la cookie y las passkeys
+        solo valen en `origen`, las claves solo en este, y un `Host` que no es ninguno se rechaza. Sin él, todo
+        va por `origen`, como siempre.
+      '';
+    };
+
+    rutaPuerta = lib.mkOption {
+      type = lib.types.str;
+      default = "/";
+      example = "/atenea/";
+      description = ''
+        La ruta de la página propia de la puerta (sesión, dispositivos, emparejar) y de su `auth/`. `/` si la
+        puerta tiene el dominio de la web para ella; algo como `/atenea/` si comparte el dominio con otra web,
+        que se queda `/`. Con una ruta que no es `/`, la cookie de sesión va solo por las rutas de Atenea.
+      '';
+    };
+
+    rpId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "ejemplo.com";
+      description = ''
+        El RP ID de las passkeys: el dominio de la web (por defecto) o un sufijo suyo que se pueda registrar,
+        con las reglas de WebAuthn. Cambiarlo obliga a registrar otra vez las passkeys.
+      '';
+    };
+
+    cookieNombre = lib.mkOption {
+      type = lib.types.str;
+      default = "atenea_sesion";
+      description = "El nombre de la cookie de sesión, por si choca con alguna de la otra web del mismo dominio.";
     };
 
     rpNombre = lib.mkOption {
@@ -229,6 +274,17 @@ in
                           "HEAD"
                         ];
                         description = "Los métodos que se admiten en esa ruta. Por defecto, `GET` y `HEAD`.";
+                      };
+                      origen = lib.mkOption {
+                        type = lib.types.enum [
+                          "web"
+                          "api"
+                        ];
+                        default = "api";
+                        description = ''
+                          Por qué origen entra si la web y la API van separadas (v0.7): `api` (por defecto, sin
+                          cookie) o `web` (la vuelta del OAuth de Correo, que abre el navegador del dueño).
+                        '';
                       };
                     };
                   }

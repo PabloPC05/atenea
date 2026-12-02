@@ -216,14 +216,17 @@ test('una ruta pública tiene que entrar por el prefijo de su app', () => {
           rutasPublicas: [
             '/api/v1/archivos/compartido/*',
             { ruta: '/archivos/compartido/*', metodos: ['get', 'post'] },
+            { ruta: '/archivos/vuelta', origen: 'web' },
           ],
         },
       ],
     });
     const config = cargarConfig({ ATENEA_CONFIG: buena });
+    // Sin decir el origen, el de la API (v0.7): lo que abre cualquiera con un enlace no va donde está la sesión.
     assert.deepEqual(config.apps[0]?.rutasPublicas, [
-      { ruta: '/api/v1/archivos/compartido/*', metodos: ['GET', 'HEAD'] },
-      { ruta: '/archivos/compartido/*', metodos: ['GET', 'POST'] },
+      { ruta: '/api/v1/archivos/compartido/*', metodos: ['GET', 'HEAD'], origen: 'api' },
+      { ruta: '/archivos/compartido/*', metodos: ['GET', 'POST'], origen: 'api' },
+      { ruta: '/archivos/vuelta', metodos: ['GET', 'HEAD'], origen: 'web' },
     ]);
   });
 });

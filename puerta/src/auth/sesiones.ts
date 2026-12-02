@@ -63,27 +63,36 @@ export function revocarSesion(base: BaseDeDatos, id: string, ahoraMs: number): v
   base.ejecutar('UPDATE sesiones SET revocada_en = ? WHERE id = ? AND revocada_en IS NULL', ahoraMs, id);
 }
 
-/** La cabecera `Set-Cookie` de una sesión abierta. */
-export function cookieDeSesion(valor: string, caducaEn: number, ahoraMs: number, seguro = true): string {
+/** Cómo se llama la cookie y por qué rutas va (una cabecera `Set-Cookie` por ruta). */
+export type FormaCookie = { nombre: string; rutas: string[] };
+
+/** La de siempre: `atenea_sesion` con `Path=/`, para cuando la puerta tiene el dominio para ella. */
+export const FORMA_POR_DEFECTO: FormaCookie = { nombre: COOKIE_SESION, rutas: ['/'] };
+
+/** Las cabeceras `Set-Cookie` de una sesión abierta: una por cada ruta de la forma. */
+export function cookieDeSesion(
+  valor: string,
+  caducaEn: number,
+  ahoraMs: number,
+  seguro = true,
+  forma: FormaCookie = FORMA_POR_DEFECTO,
+): string[] {
   const segundos = Math.max(0, Math.floor((caducaEn - ahoraMs) / 1000));
-  return [
-    `${COOKIE_SESION}=${encodeURIComponent(valor)}`,
-    'Path=/',
-    'HttpOnly',
-    ...(seguro ? ['Secure'] : []),
-    'SameSite=Strict',
-    `Max-Age=${segundos}`,
-  ].join('; ');
+  return forma.rutas.map((ruta) =>
+    [
+      `${forma.nombre}=${encodeURIComponent(valor)}`,
+      `Path=${ruta}`,
+      'HttpOnly',
+      ...(seguro ? ['Secure'] : []),
+      'SameSite=Strict',
+      `Max-Age=${segundos}`,
+    ].join('; '),
+  );
 }
 
-/** La cabecera `Set-Cookie` que borra la cookie. */
-export function cookieDeBorrado(seguro = true): string {
-  return [
-    `${COOKIE_SESION}=`,
-    'Path=/',
-    'HttpOnly',
-    ...(seguro ? ['Secure'] : []),
-    'SameSite=Strict',
-    'Max-Age=0',
-  ].join('; ');
+/** Las cabeceras `Set-Cookie` que la borran, en todas sus rutas. */
+export function cookieDeBorrado(seguro = true, forma: FormaCookie = FORMA_POR_DEFECTO): string[] {
+  return forma.rutas.map((ruta) =>
+    [`${forma.nombre}=`, `Path=${ruta}`, 'HttpOnly', ...(seguro ? ['Secure'] : []), 'SameSite=Strict', 'Max-Age=0'].join('; '),
+  );
 }
