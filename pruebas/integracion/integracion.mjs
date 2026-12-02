@@ -673,8 +673,8 @@ async function conElComando({ clave, archivoClave }) {
       ['correo', idCorreo],
     ]) {
       const usos = await porLaPuerta(`/api/v1/memoria/usos/${encodeURIComponent(id)}`, { clave });
-      const encontrado = (usos.json?.usos ?? []).find((uso) => String(uso.nota ?? '').includes('citas-de-la-prueba'));
-      if (usos.estado === 200 && encontrado) bien(`la memoria dice qué nota cita ese ${que} (GET /api/v1/memoria/usos/${id.slice(0, 3)}…)`, `${encontrado.nota} · línea ${encontrado.linea} · ${encontrado.cita}`);
+      const encontrado = (usos.json?.usos ?? []).find((uso) => String(uso.id ?? uso.nota ?? '').includes('citas-de-la-prueba'));
+      if (usos.estado === 200 && encontrado) bien(`la memoria dice qué nota cita ese ${que} (GET /api/v1/memoria/usos/${id.slice(0, 3)}…)`, `${encontrado.id ?? encontrado.nota} · línea ${encontrado.linea} · ${encontrado.cita}`);
       else mal(`la memoria dice qué nota cita ese ${que}`, `HTTP ${usos.estado} · ${JSON.stringify(usos.json).slice(0, 300)}`);
     }
 
