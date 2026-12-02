@@ -17,16 +17,17 @@ const esperar = ms => new Promise(r => setTimeout(r, ms));
  * Levanta la API de juguete. `pedir(metodo, ruta, opciones)` firma la petición y devuelve `{ estado, json, texto }`:
  *
  *   `cuerpo` (objeto), `sujeto`, `permisos` (lista), `clave` (la de la firma), `hora`, `firma` (para pasar una mala a propósito),
- *   `cabeceras` (de más) y `idempotencia` (la `Idempotency-Key`).
+ *   `cabeceras` (de más) y `idempotencia` (la `Idempotency-Key`). `respuestaDeEnvio` es la del motor, para los reintentos que
+ *   devuelven el envío que ya existía.
  */
 export async function levantarApiDeJuguete({
     llamar, cuentas = null, eventos = null, salud = null, idempotencia = null, guardarIdempotencia = null,
-    reservarIdempotencia = null, liberarIdempotencia = null, web = null,
+    reservarIdempotencia = null, liberarIdempotencia = null, web = null, respuestaDeEnvio = null,
     maxEventos = 8, trabajoMs = 110_000
 } = {}) {
     const api = crearApi({
         host: "127.0.0.1", puerto: 0, llamar, cuentas, eventos, salud, idempotencia, guardarIdempotencia,
-        reservarIdempotencia, liberarIdempotencia, web,
+        reservarIdempotencia, liberarIdempotencia, web, respuestaDeEnvio,
         clave: () => CLAVE_PUERTA, log: () => {}, maxEventos, trabajoMs
     });
     api.arrancar();

@@ -21,7 +21,10 @@ en [Lo que cambia respecto al prototipo](#lo-que-cambia-respecto-al-prototipo).
   puerta puede venir entero, a medias o quitado: `/api/v1/correo/buscar`, `/api/v1/buscar` y `/buscar` son el mismo recurso,
   porque la puerta reparte por prefijo y no siempre quita los mismos trozos.
 - `Idempotency-Key` en cualquier escritura: la misma clave, del mismo sujeto, en 24 h devuelve **la misma respuesta** sin repetir el
-  efecto. Las respuestas repetidas llevan `idempotente: true`. Sin clave, cada petición es suya.
+  efecto. Las respuestas repetidas llevan `idempotente: true`. Sin clave, cada petición es suya. La clave es de la **acción**, no de
+  la ruta: `POST /enviar` y `POST /acciones/enviar` son la misma acción y comparten clave (con la ruta tal cual, la misma clave
+  mandaba el correo dos veces: comprobación del PR #2, 3.1). Si la base está ocupada por otro proceso un momento, la petición
+  contesta `503 ocupada` (no es culpa de quien llama: se reintenta con la misma clave).
 
 ```
 GET /api/v1/correo/correos?limite=20
@@ -151,10 +154,13 @@ el servidor decide con la misma función que comprueba el permiso, así que lo q
   (200, nunca un 5xx: el envío existe y el reintento con la misma `Idempotency-Key` devuelve este mismo, no crea otro).
 - La Cco: a Gmail se le manda **con** `Bcc:` (si no, se pierde), al SMTP sin ella (se manda a cada destinatario), y la copia de
   Enviados la conserva.
-- **Una `Idempotency-Key` no se suelta**: se ata al envío en cuanto existe. Si el proceso se muere después de mandarlo (el proveedor
-  lo tiene y la respuesta no se guardó), repetir la misma clave —aunque la reserva se dé por abandonada, a los cinco minutos— devuelve
-  **aquel** envío con su estado, no crea otro. Es la garantía del §5 para enviar correo: la misma clave, la misma respuesta; nunca dos
-  `Message-ID` para el mismo correo.
+- **Una `Idempotency-Key` no se suelta**: el envío se crea **con** su clave, en la misma transacción (o quedan las dos cosas o
+  ninguna), y la fila del envío se queda con ella. Si el proceso se muere después de mandarlo (el proveedor lo tiene y la respuesta no
+  se guardó), repetir la misma clave —aunque la reserva se dé por abandonada, a los cinco minutos— devuelve **aquel** envío con su
+  estado, no crea otro, también cuando la reserva no llegó a apuntarlo. Es la garantía del §5 para enviar correo: la misma clave, la
+  misma respuesta; nunca dos `Message-ID` para el mismo correo (comprobación del PR #2, 3.2 y 3.4). Y si la reserva de la clave no
+  está cuando toca crear el envío, la petición contesta `409 sin_reserva` y **no se crea el envío**: nunca queda un correo sin la
+  clave que lo creó.
 - Y **una sola pasada a la vez**: el reloj de los envíos no arranca otra pasada mientras la anterior sigue con el proveedor, y cada
   envío se reserva con una operación atómica en la base antes de hablar con él. Ni dos pasadas ni dos servicios sobre la misma base
   mandan el mismo correo dos veces.
@@ -287,9 +293,11 @@ data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":
 - Cuerpo de la petición: **20 MB** (`413 cuerpo_enorme`).
 - Trabajo por petición: **110 s** (`504`); los envíos retenidos y la sincronización van por su lado.
 - Conexiones: 64; flujos de eventos: aparte.
-- `Idempotency-Key` de más de 200 caracteres: `400 clave_larga`. La clave vale para **una ruta** (clave + sujeto + método y ruta):
-  la misma clave en dos acciones distintas no devuelve la respuesta de la otra. Si otra petición está usando esa clave en la misma
-  ruta, la segunda espera a la primera y contesta lo mismo.
+- `Idempotency-Key` de más de 200 caracteres: `400 clave_larga`. La clave vale para **una acción** (clave + sujeto + acción, y su
+  objeto si lo lleva: `deshacer_envio <envío>`): la misma clave en dos acciones distintas no devuelve la respuesta de la otra, y las
+  dos formas de pedir la misma (`POST /<acción>` y `POST /acciones/<acción>`) son la misma clave. Si otra petición está usando esa
+  clave en la misma acción, la segunda espera a la primera y contesta lo mismo.
+- Base ocupada: `503 ocupada` si otro proceso la tiene un momento (se reintenta con la misma clave, que no repite el efecto).
 
 ## Lo que cambia respecto al prototipo
 
@@ -302,7 +310,7 @@ esa lista), esto es lo que **no** es igual:
 | Respuesta de una acción | `{ ok, resultado }` | el resultado tal cual; los errores, `{ error: { codigo, mensaje } }` (§5) |
 | Errores | texto suelto | código corto, frase en español y el HTTP que toque |
 | Paginación | `limite` y poco más | `limite`/`despues` con cursor opaco y `siguiente` |
-| Idempotencia | no | `Idempotency-Key`, 24 h, por sujeto |
+| Idempotencia | no | `Idempotency-Key`, 24 h, por sujeto y por acción (las dos formas de la ruta comparten clave) |
 | Envíos | directos | retenidos (configurable) con `deshacer_envio`; un dudoso se comprueba por `Message-ID` y, si no aparece, espera a que su dueño decida (`reenviar_envio`/`descartar_envio`): nunca se reenvía solo |
 | Borradores | sin versión | con versiones: una edición vieja no pisa una nueva, y avisa si se envió o borró |
 | Cuentas | cableadas en la instalación | alta, prueba, autorización y baja por la API, con presets y secretos en archivos |
