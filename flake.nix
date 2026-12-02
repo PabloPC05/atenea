@@ -64,7 +64,21 @@
               archivos = {
                 url = "http://127.0.0.1:8792";
                 credencial = "/run/secrets/archivos.clave";
-                rutasPublicas = [ "/api/v1/archivos/compartido/*" ];
+                # Las dos formas de una ruta pública: la de siempre (vale GET y HEAD) y la que lleva sus
+                # métodos, que es la de los enlaces de subida con PUT.
+                rutasPublicas = [
+                  "/api/v1/archivos/compartido/*"
+                  {
+                    ruta = "/api/v1/archivos/subir/*";
+                    metodos = [
+                      "GET"
+                      "PUT"
+                    ];
+                  }
+                  {
+                    ruta = "/api/v1/archivos/ver/*";
+                  }
+                ];
                 plazoMs = 1500;
               };
             };
@@ -97,6 +111,14 @@
             # Las claves que no se dicen salen como null, y el binario tiene que leerlas como «no está»:
             # por eso está la prueba de config.ts con esta misma forma.
             grep -q '"plazoMs": null' ${configuracionDe conApps}
+            # Las rutas públicas, en las dos formas: la de siempre y la que lleva sus métodos; y la que no los
+            # dice sale con GET y HEAD.
+            grep -q '"/api/v1/archivos/compartido/\*"' ${configuracionDe conApps}
+            grep -q '"ruta": "/api/v1/archivos/subir/\*"' ${configuracionDe conApps}
+            grep -q '"metodos": \[' ${configuracionDe conApps}
+            grep -q '"PUT"' ${configuracionDe conApps}
+            grep -q '"ruta": "/api/v1/archivos/ver/\*"' ${configuracionDe conApps}
+            grep -q '"HEAD"' ${configuracionDe conApps}
             echo 'la configuración generada es la que toca' > $out
           '';
         }

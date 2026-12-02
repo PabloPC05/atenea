@@ -209,12 +209,47 @@ in
             };
 
             rutasPublicas = lib.mkOption {
-              type = lib.types.listOf lib.types.str;
+              # Una ruta, o una ruta con sus métodos (lo que ya lee `puerta/src/config.ts`): los enlaces de
+              # subida de Archivos necesitan `PUT`, y con solo `str` no se podía declarar desde NixOS.
+              type = lib.types.listOf (
+                lib.types.either lib.types.str (
+                  lib.types.submodule {
+                    options = {
+                      ruta = lib.mkOption {
+                        type = lib.types.str;
+                        description = ''
+                          La ruta pública completa: `/api/v1/<app>/…` o `/<app>/…`. Un `*` al final vale por
+                          cualquier cosa detrás.
+                        '';
+                      };
+                      metodos = lib.mkOption {
+                        type = lib.types.listOf lib.types.str;
+                        default = [
+                          "GET"
+                          "HEAD"
+                        ];
+                        description = "Los métodos que se admiten en esa ruta. Por defecto, `GET` y `HEAD`.";
+                      };
+                    };
+                  }
+                )
+              );
               default = [ ];
-              example = [ "/api/v1/archivos/compartido/*" ];
+              example = [
+                "/api/v1/archivos/compartido/*"
+                {
+                  ruta = "/api/v1/archivos/compartido/*";
+                  metodos = [
+                    "GET"
+                    "PUT"
+                  ];
+                }
+              ];
               description = ''
                 Rutas públicas de la app, por su ruta pública completa: `/api/v1/<app>/…` o `/<app>/…`. Un `*` al
-                final vale por cualquier cosa detrás. Sin sesión, con sujeto `anonimo` y sin permisos.
+                final vale por cualquier cosa detrás. Una ruta se puede escribir tal cual (vale `GET` y `HEAD`) o
+                como un objeto con sus `metodos`, para los enlaces de subida que admiten `PUT`. Sin sesión, con
+                sujeto `anonimo` y sin permisos.
               '';
             };
           };

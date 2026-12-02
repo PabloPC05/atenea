@@ -111,6 +111,10 @@ Hay un ejemplo completo en [`puerta.ejemplo.json`](puerta.ejemplo.json).
 Cada app: `nombre` (minúsculas, números y guiones; `api`, `auth` y `salud` están cogidos), `url`,
 `claveArchivo` (si no se dice, `datos/claves/<nombre>.clave`), `rutasPublicas`, `plazoMs` y `tamanoMaximo`.
 
+En `rutasPublicas`, cada entrada es una ruta —vale `GET` y `HEAD`— o un objeto
+`{ "ruta": "/api/v1/archivos/compartido/*", "metodos": ["GET", "HEAD", "PUT"] }` cuando la app necesita
+otros métodos, como los enlaces públicos de subida de Archivos.
+
 De los avisos: `claveArchivo` (la `.p8`), `equipo`, `keyId`, `tema`, `entorno` (`produccion` o `desarrollo`) y,
 para las pruebas, `urlBase` (`ATENEA_APNS_URL`).
 
