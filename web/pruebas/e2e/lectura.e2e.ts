@@ -35,7 +35,7 @@ test.describe("leer un correo", () => {
         await expect(quitar).toHaveAttribute("aria-pressed", "true");
 
         await quitar.click();
-        await expect(page.getByRole("status")).toContainText("Ya no está destacado");
+        await expect(page.getByRole("status")).toContainText("ya no está destacado");
         await expect(lectura.getByRole("button", { name: "Destacar", exact: true })).toHaveAttribute("aria-pressed", "false");
     });
 });

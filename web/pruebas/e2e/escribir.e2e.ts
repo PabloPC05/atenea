@@ -55,21 +55,21 @@ test.describe("escribir", () => {
     });
 
     test("responder: rellena con lo de `preparar`, con el asunto y lo citado", async ({ page }) => {
-        await page.goto(`${INICIO}correo/c_presupuesto`);
-        await expect(page.getByRole("heading", { name: "Presupuesto del trimestre" })).toBeVisible();
+        // Un correo de fuera (no de ninguna de las cuentas propias, que se contestaría a sus destinatarios, no a quien lo mandó).
+        await page.goto(`${INICIO}correo/c_con_etiqueta`);
+        await expect(page.getByRole("heading", { name: "Recibo del gimnasio" })).toBeVisible();
         await page.getByRole("link", { name: "Responder", exact: true }).click();
 
         await expect(page.getByRole("heading", { name: "Responder" })).toBeVisible();
         // Lo que se comprueba es que llegue una dirección de verdad, no un `[object Object]`: `preparar` manda `[{name, address}]` y
-        // la web lo vuelve a texto. (Hoy el servidor devuelve aquí la cuenta de uno mismo, `ana@…`, porque su filtro de las
-        // direcciones propias no reconoce esa forma; cuando se arregle allí, esto seguirá valiendo.)
-        await expect(page.getByLabel("Para")).toHaveValue(/^[^\s@]+@ejemplo\.com$/);
-        await expect(page.getByLabel("Asunto")).toHaveValue("RE: Presupuesto del trimestre");
+        // la web lo vuelve a texto: va a quien lo escribió.
+        await expect(page.getByLabel("Para")).toHaveValue(/avisos@ejemplo\.com/);
+        await expect(page.getByLabel("Asunto")).toHaveValue("RE: Recibo del gimnasio");
         await expect(page.getByLabel("Mensaje")).toHaveValue(/escribió:/);
     });
 
     test("responder a todos lleva también los Cc", async ({ page }) => {
-        await page.goto(`${INICIO}correo/c_conversacion_2`);
+        await page.goto(`${INICIO}correo/c_con_etiqueta`);
         await page.getByRole("link", { name: "A todos" }).click();
         await expect(page.getByRole("heading", { name: "Responder a todos" })).toBeVisible();
         await expect(page.getByLabel("Para")).not.toHaveValue("");
