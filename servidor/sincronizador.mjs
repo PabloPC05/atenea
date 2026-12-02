@@ -93,6 +93,24 @@ export function crearSincronizador({
         }
         return nuevos;
     };
+
+    /**
+     * Lo que la puerta manda al iPhone (contrato §8). Su centinela (`puerta/src/avisos/centinela.ts`) solo interrumpe cuando los
+     * `datos` de un evento traen `aviso: { titulo, cuerpo? }`, así que lo que se decide aquí es el texto: un correo nuevo, quién lo
+     * manda y de qué; varios, cuántos y el asunto del más reciente. (`avisar: true` se queda por compatibilidad.)
+     */
+    const avisoDeNuevos = ids => {
+        const reciente = almacen.masRecienteDe(ids);
+        if (!reciente) return null;
+        const limpio = texto => String(texto ?? "").replace(/\s+/g, " ").trim();
+        const asunto = limpio(reciente.asunto);
+        const cuerpo = asunto || limpio(reciente.extracto).slice(0, 120);
+        if (ids.length === 1) {
+            const remitente = limpio(reciente.de_nombre) || limpio(reciente.de_correo);
+            return { titulo: remitente || cuerpo || "Correo nuevo", ...(cuerpo ? { cuerpo } : {}) };
+        }
+        return { titulo: `${ids.length} correos nuevos`, ...(cuerpo ? { cuerpo } : {}) };
+    };
     let parado = true;
     const relojes = new Set();
     const idle = new Map();
@@ -623,16 +641,24 @@ export function crearSincronizador({
             return { nuevos: [] };
         }
         const { nuevos: internos } = cuenta.tipo === "gmail" ? await incrementalGmail(cuenta) : await pasadaImap(cuenta);
-        // Lo que sale de aquí habla ya en los ids del contrato (§6): el de dentro no sale del servidor.
-        const todos = internos.map(id => almacen.mensaje(id)?.id_c ?? id);
+        // Lo que sale de aquí habla ya en los ids del contrato (§6): el de dentro no sale del servidor. Un id que ya no está en la
+        // copia (lo adoptó la fila del mismo correo al volver de otra carpeta) no se puede traducir, así que se calla: antes se
+        // colaba tal cual y el aviso llevaba un id interno que ya no existía (comprobación del PR #2, 2.8). Y dos copias del mismo
+        // `c_` (dos correos que el contrato llama igual, o dos buzones) son un solo id para el aviso.
+        const todos = [];
+        for (const id of internos) {
+            const idC = almacen.mensaje(id)?.id_c ?? null;
+            if (idC && !todos.includes(idC)) todos.push(idC);
+        }
         // El aviso, una sola vez por correo aunque esté en dos cuentas.
         const nuevos = sinAvisar(todos);
         if (nuevos.length) {
             // Contrato §8: el correo nuevo emite un evento que **pide aviso** (la puerta manda el aviso al iPhone: ninguna app
-            // habla con Apple). Los ids son los `c_` del contrato §6.
+            // habla con Apple). Los ids son los `c_` del contrato §6, y `aviso` es lo que su centinela convierte en el aviso.
+            const aviso = avisoDeNuevos(nuevos);
             almacen.anotarEvento({
                 tipo: "correo_nuevo", cuenta: cuenta.id,
-                datos: { ids: nuevos.slice(0, 200), cuantos: nuevos.length, avisar: true }
+                datos: { ids: nuevos.slice(0, 200), cuantos: nuevos.length, avisar: true, ...(aviso ? { aviso } : {}) }
             });
             try {
                 await motorDelServicio?.alLlegarCorreo?.(cuenta, nuevos);

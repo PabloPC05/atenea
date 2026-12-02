@@ -50,17 +50,19 @@ Todas llevan el prefijo `/api/v1/correo` (o `/api/v1` o nada: ver arriba).
 | `GET` | `/salud` | **ninguno sin firma** (señal de vida) / `salud` (con firma) | sin firma, `{ ok, servicio, vivo }` y nada más: la señal de vida que pide la batería de la puerta. Con firma, cómo va: cuentas, sincronización, pendientes de metadatos, espera por cuota, cola y envíos |
 | `GET` | `/buscar?q=&limite=&cuenta=&carpeta=` | `buscar` | búsqueda (§7): `{ total, resultados: [ { id, tipo, titulo, resumen, fecha, ruta_web } ] }` |
 | `GET` | `/correos?limite=&despues=&q=&carpeta=&cuenta=&desde=&hasta=&no_leidos=` | `correos` | la lista paginada: `{ correos, siguiente }` |
-| `GET` | `/correos/<id>?marcar_leido=` | `leer`; con `marcar_leido` (`1`/`true`, o cualquier cosa menos `0`/`false`), `gestionar` | un correo entero (baja el cuerpo si no está en la copia); con `marcar_leido` lo marca como leído en el proveedor |
-| `GET` | `/correos/<id>/hilo` | `hilo` | la conversación, del más viejo al más nuevo |
-| `GET` | `/correos/<id>/adjuntos/<n>` | `adjunto` | los bytes del adjunto `n` (0, 1, …), con su tipo y su nombre |
+| `GET` | `/correos/<id>?marcar_leido=&cuenta=&copia=` | `leer`; con `marcar_leido` (`1`/`true`, o cualquier cosa menos `0`/`false`), `gestionar` | un correo entero (baja el cuerpo si no está en la copia); con `marcar_leido` lo marca como leído en el proveedor. `cuenta` elige entre dos buzones con el mismo `c_`, y `copia` entre dos correos que el §6 llama igual (ver [Un `c_`, dos correos](#un-c_-dos-correos)) |
+| `GET` | `/correos/<id>/hilo?cuenta=&copia=` | `hilo` | la conversación, del más viejo al más nuevo |
+| `GET` | `/correos/<id>/adjuntos/<n>?cuenta=&copia=` | `adjunto` | los bytes del adjunto `n` (0, 1, …), con su tipo y su nombre |
 | `GET` | `/carpetas` | `carpetas` | las carpetas de cada cuenta y sus no leídos |
 | `GET` | `/borradores` | `borradores` | los borradores que hay |
 | `GET` | `/reglas` | `reglas` | las reglas y lo que hacen |
 | `GET` | `/sin_confirmar` | `sin_confirmar` | envíos que pudieron salir y no se reintentan solos |
 | `GET` | `/envios?estado=&cuenta=&limite=` | `envios` | los envíos con su estado (retenido, enviado, dudoso, deshecho, fallido) |
 | `POST` | `/envios/<id>/deshacer` | `enviar` | deshace un envío **retenido** (si ya salió: `409 no_se_puede_deshacer`) |
-| `GET` | `/resolver/<id>` | `resolver` | la ficha del correo para citarlo (§6): título, fecha, `cita`, `ruta_web` |
-| `GET` | `/usos/<id>` | `usos` | qué notas de la memoria lo citan |
+| `POST` | `/envios/<id>/reenviar` | `enviar` | la decisión del dueño sobre un **dudoso**: lo manda otra vez (si no está dudoso: `409 no_esta_dudoso`) |
+| `POST` | `/envios/<id>/descartar` | `enviar` | la otra decisión sobre un **dudoso**: no lo manda y tira el mensaje guardado |
+| `GET` | `/resolver/<id>?cuenta=&copia=` | `resolver` | la ficha del correo para citarlo (§6): título, fecha, `cita`, `ruta_web` |
+| `GET` | `/usos/<id>?cuenta=&copia=` | `usos` | qué notas de la memoria lo citan |
 | `GET` | `/eventos` | `eventos` | el flujo SSE (§8), con `Last-Event-ID` |
 | `GET` | `/cuentas` | `cuentas` | las cuentas dadas de alta (sin secretos) |
 | `POST` | `/cuentas` | `crear_cuenta` | **alta** de una cuenta: `{ correo, tipo, preset, servidores, usuario, contrasena, oauth, nombre }` |
@@ -92,7 +94,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `cuentas` | `leer` | — | la lista de cuentas |
 | `buscar` | `leer` | — | `[correo]` o `{ total, mostrando, correos }` con `con_total` |
 | `correos` | `leer` | — | `{ correos, siguiente }` |
-| `leer` | `leer`¹ | `id` (o `ids`) | el correo, o una lista con el error de cada uno (hasta 20) |
+| `leer` | `leer`¹ | `id` (o `ids`) | el correo entero, o una lista con el error de cada uno (hasta 20); lleva `destacado`, como la lista (para que la vista de lectura sepa si ofrecer «Destacar» o «Quitar de destacados») |
 | `hilo` | `leer` | `id` | `[ { id, id_c, fecha, de, para, asunto, texto } ]` |
 | `adjunto` | `leer` | `id`, `indice` | `{ nombre, tipo, tamano, contenido (base64) }` |
 | `guardar_adjunto` | `gestionar` | `id`, `indice` | `{ guardado, ruta, tamano }` |
@@ -122,6 +124,8 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `usos` | `leer` | `id` | `{ id, cita, usos }` |
 | `envios` | `leer` | — | la lista de envíos |
 | `deshacer_envio` | `enviar` | `id` | `{ deshecho, envio, id, estado }` |
+| `reenviar_envio` | `enviar` | `id` | `{ envio, id, estado }`: manda otra vez un envío **dudoso** (lo decide el dueño) |
+| `descartar_envio` | `enviar` | `id` | `{ descartado, envio, id, estado: "descartado" }` |
 | `borradores` | `leer` | — | la lista de borradores |
 | `al_dia` | `gestionar` | — | `{ [cuenta]: { nuevos, error?, esperaMs? } }` |
 | `salud` | `leer` | — | como `GET /salud` |
@@ -137,12 +141,25 @@ el servidor decide con la misma función que comprueba el permiso, así que lo q
 - `estado: "retenido"`: todavía no ha salido. Trae `retiene_hasta` y `deshacer` (`/envios/<id>/deshacer`).
 - `estado: "enviado"`: ya salió. Si el proveedor rechazó a algún destinatario y a otros no, trae `rechazados` (la copia en Enviados
   se guarda igual).
-- `estado: "dudoso"`: el proveedor no confirmó. **No se reenvía a ciegas**: se busca en Enviados por su `Message-ID` (Gmail
-  `rfc822msgid:`, IMAP `UID SEARCH HEADER Message-ID`) y se resuelve. Mientras, se ve en `sin_confirmar`.
+- `estado: "dudoso"`: el proveedor no confirmó si lo recibió. **No se reenvía nunca solo**: se busca en Enviados por su
+  `Message-ID` (Gmail `rfc822msgid:`, IMAP `UID SEARCH HEADER Message-ID`), varias veces y con espera, porque la copia tarda en
+  aparecer. Si aparece, se da por enviado. Si no aparece —o si el proveedor no deja mirarlo—, la fila **se queda dudosa** con
+  `datos.espera_al_dueno: true` y ya solo la mueve su dueño, con `POST /envios/<id>/reenviar` o `POST /envios/<id>/descartar`
+  (`reenviar_envio` y `descartar_envio` como acciones). Es la garantía que el contrato llama imprescindible para enviar correo: un
+  correo que pudo llegar al proveedor no sale dos veces por un reloj. Los dudosos se cuentan en `/salud` (`envios.dudosos`).
 - Si el servidor de salida no responde, el envío se queda guardado y el reloj lo reintenta: `estado: "en_espera"` con su `envio`
   (200, nunca un 5xx: el envío existe y el reintento con la misma `Idempotency-Key` devuelve este mismo, no crea otro).
 - La Cco: a Gmail se le manda **con** `Bcc:` (si no, se pierde), al SMTP sin ella (se manda a cada destinatario), y la copia de
   Enviados la conserva.
+
+### Un `c_`, dos correos
+
+El `c_` del contrato (§6) se deriva del `Message-ID`; si un correo no lo trae, de cuenta + fecha + remitente + asunto. Dos correos
+distintos del mismo segundo, del mismo remitente y con el mismo asunto caen, por tanto, en el **mismo `c_`**, y eso no se puede
+cambiar desde aquí sin salirse del contrato. Lo que hace el servidor es no perder ninguno: se quedan las dos copias, cada una con su
+`id` de dentro. Las entradas de `/correos` y de `/buscar` llevan entonces `copia` (ese id de dentro), y `leer`, `hilo`, `adjunto`,
+`marcar`, `mover` y `resolver` lo aceptan para decir de cuál de los dos se habla. Sin `copia` manda la primera en el tiempo, como
+siempre. Con datos normales (todo correo trae su `Message-ID`) esto no aparece nunca.
 
 ### El mismo correo en dos cuentas
 
@@ -228,12 +245,15 @@ JSON `{ fecha, id }`) y no se interpreta: se manda tal cual vino en `siguiente`.
 
 ```
 id: 12
-data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":{"ids":["c_3hq8z0v2k1ma"],"cuantos":1,"avisar":true}}
+data: {"tipo":"correo_nuevo","id":12,"fecha":"2026-11-30T09:15:00.000Z","datos":{"ids":["c_3hq8z0v2k1ma"],"cuantos":1,"avisar":true,"aviso":{"titulo":"Luis","cuerpo":"Factura de la luz"}}}
 ```
 
 - `Last-Event-ID` (o `?desde=`) pide los que ya pasaron: no se pierde nada al reconectar, y no se repite lo que ya llegó (cada
   evento va una sola vez).
-- `correo_nuevo` lleva `datos.avisar: true`: es el que la puerta convierte en aviso al iPhone.
+- `correo_nuevo` lleva `datos.avisar: true` (se queda por compatibilidad) y `datos.aviso: { titulo, cuerpo }`, que es lo que la
+  puerta necesita para interrumpir: su centinela solo manda el aviso al iPhone cuando los `datos` de un evento traen `aviso` con un
+  `titulo`. Un correo nuevo: el título es el remitente y el cuerpo, el asunto (o el extracto si no tiene asunto). Varios: el título
+  es «N correos nuevos» y el cuerpo, el asunto del más reciente.
 - Hay un cupo de flujos abiertos aparte del de peticiones: si se llena, `503 demasiados_flujos`.
 - Un latido cada 25 s para que no se caiga la conexión. El latido **no** revalida la firma: el flujo vive hasta que la puerta
   cierra la conexión (es la única que sabe si un dispositivo o una sesión siguen valiendo).
@@ -259,13 +279,13 @@ esa lista), esto es lo que **no** es igual:
 | Errores | texto suelto | código corto, frase en español y el HTTP que toque |
 | Paginación | `limite` y poco más | `limite`/`despues` con cursor opaco y `siguiente` |
 | Idempotencia | no | `Idempotency-Key`, 24 h, por sujeto |
-| Envíos | directos | retenidos (configurable) con `deshacer_envio`, y los dudosos se comprueban por `Message-ID`; nunca se reenvían a ciegas |
+| Envíos | directos | retenidos (configurable) con `deshacer_envio`; un dudoso se comprueba por `Message-ID` y, si no aparece, espera a que su dueño decida (`reenviar_envio`/`descartar_envio`): nunca se reenvía solo |
 | Borradores | sin versión | con versiones: una edición vieja no pisa una nueva, y avisa si se envió o borró |
 | Cuentas | cableadas en la instalación | alta, prueba, autorización y baja por la API, con presets y secretos en archivos |
 | `cuentas` | acción que lista | el listado sigue (`GET /cuentas`, `POST /acciones/cuentas`); `POST /cuentas` es el alta |
 | Prefijo | `/api/v1/correo/…` | el mismo, y también `/api/v1/…` y `/…` (la puerta quita lo que quiera) |
 | Socket de la caja y claves TCP | sí | fuera: la puerta es la única que habla con las apps |
-| Evento de correo nuevo | `nuevo` | `correo_nuevo`, con ids `c_` y `datos.avisar: true` |
+| Evento de correo nuevo | `nuevo` | `correo_nuevo`, con ids `c_`, `datos.avisar: true` y `datos.aviso: { titulo, cuerpo }` |
 | `buscar` | solo la copia | la copia, y `buscar --servidor` fuerza una pasada (salvo en solo lectura) |
 | Modo solo lectura | sí | sí, y cubre también las carpetas y `buscar --servidor`; la cola no corre |
 | Cuota de Gmail | cupo y espera | igual, y un 403 en los metadatos **para la cuenta** (no se apunta el `historyId`); la lista de pendientes se ve en `/salud` |

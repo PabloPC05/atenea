@@ -161,6 +161,8 @@ export function crearApi({
             if (/^\/cuentas\/[^/]+\/autorizar$/.test(resto)) return "crear_cuenta";
             if (/^\/cuentas\/[^/]+$/.test(resto)) return "borrar_cuenta";
             if (/^\/envios\/[^/]+\/deshacer$/.test(resto)) return "deshacer_envio";
+            if (/^\/envios\/[^/]+\/reenviar$/.test(resto)) return "reenviar_envio";
+            if (/^\/envios\/[^/]+\/descartar$/.test(resto)) return "descartar_envio";
             if (resto.startsWith("/acciones/")) return null; // se decide con la acción
             // La forma del prototipo: `POST /api/v1/correo/<accion>`.
             const accion = resto.replace(/^\//, "");
@@ -363,17 +365,21 @@ export function crearApi({
                 }, contexto);
                 return json(res, 200, { correos: r.correos, siguiente: cursorDe(r.siguiente) });
             }
+            // `?cuenta=` y `?copia=`: el mismo `c_` puede estar en dos buzones (la misma copia) o repetirse dentro de una cuenta
+            // (dos correos que el §6 llama igual). La cuenta elige el buzón; la copia, cuál de los dos correos.
+            const conCuenta = { ...(url.searchParams.get("cuenta") ? { cuenta: url.searchParams.get("cuenta") } : {}), ...(url.searchParams.get("copia") ? { copia: url.searchParams.get("copia") } : {}) };
             let m = /^\/correos\/([^/]+)\/hilo$/.exec(resto);
-            if (metodo === "GET" && m) return json(res, 200, await llamar("hilo", { id: decodeURIComponent(m[1]) }, contexto));
+            if (metodo === "GET" && m) return json(res, 200, await llamar("hilo", { id: decodeURIComponent(m[1]), ...conCuenta }, contexto));
             m = /^\/correos\/([^/]+)\/adjuntos\/(\d+)$/.exec(resto);
             if (metodo === "GET" && m) {
-                return json(res, 200, await llamar("adjunto", { id: decodeURIComponent(m[1]), indice: Number(m[2]) }, contexto));
+                return json(res, 200, await llamar("adjunto", { id: decodeURIComponent(m[1]), indice: Number(m[2]), ...conCuenta }, contexto));
             }
             m = /^\/correos\/([^/]+)$/.exec(resto);
             if (metodo === "GET" && m) {
                 const marcarLeido = marcarLeidoDe(url);
                 const uno = await llamar("leer", {
                     id: decodeURIComponent(m[1]),
+                    ...conCuenta,
                     ...(marcarLeido === undefined ? {} : { marcar_leido: marcarLeido })
                 }, contexto);
                 // La acción `leer` de una lista devuelve el error de cada correo dentro (así una lista sigue teniendo sentido); para
@@ -386,9 +392,9 @@ export function crearApi({
 
             // --- resolver y usos (§6) ----------------------------------------------------------------------------
             m = /^\/resolver\/([^/]+)$/.exec(resto);
-            if (metodo === "GET" && m) return json(res, 200, await llamar("resolver", { id: decodeURIComponent(m[1]) }, contexto));
+            if (metodo === "GET" && m) return json(res, 200, await llamar("resolver", { id: decodeURIComponent(m[1]), ...conCuenta }, contexto));
             m = /^\/usos\/([^/]+)$/.exec(resto);
-            if (metodo === "GET" && m) return json(res, 200, await llamar("usos", { id: decodeURIComponent(m[1]) }, contexto));
+            if (metodo === "GET" && m) return json(res, 200, await llamar("usos", { id: decodeURIComponent(m[1]), ...conCuenta }, contexto));
 
             // --- envíos (retención y deshacer) -------------------------------------------------------------------
             if (metodo === "GET" && resto === "/envios") {
@@ -398,6 +404,16 @@ export function crearApi({
             if (metodo === "POST" && m) {
                 const r = await idempotente(async () => ({
                     codigo: 200, cuerpo: await llamar("deshacer_envio", { id: decodeURIComponent(m[1]) }, contexto)
+                }));
+                return json(res, r.codigo, r.cuerpo);
+            }
+            // Las dos decisiones del dueño sobre un envío **dudoso**: reenviarlo (asumiendo que puede llegar dos veces) o descartarlo.
+            // Son las únicas formas de que un envío dudoso se vuelva a mandar (comprobación del PR #2, punto 3).
+            m = /^\/envios\/([^/]+)\/(reenviar|descartar)$/.exec(resto);
+            if (metodo === "POST" && m) {
+                const accion = m[2] === "reenviar" ? "reenviar_envio" : "descartar_envio";
+                const r = await idempotente(async () => ({
+                    codigo: 200, cuerpo: await llamar(accion, { id: decodeURIComponent(m[1]) }, contexto)
                 }));
                 return json(res, r.codigo, r.cuerpo);
             }

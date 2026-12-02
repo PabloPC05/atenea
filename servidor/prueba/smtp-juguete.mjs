@@ -65,6 +65,8 @@ function entreAngulos(texto) {
  * @param {boolean} [opciones.rechazar=false] contestar 5xx al DATA desde el principio
  * @param {boolean} [opciones.rechazarContenido=false] contestar 5xx después del punto desde el principio
  * @param {string[]|object|Function} [opciones.rechazarDestinatarios] regla de rechazo de RCPT desde el principio
+ * @param {number} [opciones.esperaRcptMs=0]  lo que tarda en contestar a cada `RCPT TO` (un destinatario lento)
+ * @param {number} [opciones.esperaFinalMs=0] lo que tarda en contestar al punto final, con el mensaje ya recibido
  * @param {string} [opciones.nombre]          el nombre del saludo
  * @param {(linea: string) => void} [opciones.log]
  */
@@ -81,6 +83,8 @@ export async function levantarSmtpJuguete({
     rechazar: rechazarYa = false,
     rechazarContenido: rechazarContenidoYa = false,
     rechazarDestinatarios: paraRechazar = null,
+    esperaRcptMs = 0,
+    esperaFinalMs = 0,
     nombre = "smtp.juguete.local",
     log = () => {}
 } = {}) {
@@ -96,8 +100,12 @@ export async function levantarSmtpJuguete({
         caido: false,
         rechazar: Boolean(rechazarYa),
         rechazarContenido: Boolean(rechazarContenidoYa),
-        paraRechazar
+        paraRechazar,
+        esperaRcptMs: Number(esperaRcptMs) || 0,
+        esperaFinalMs: Number(esperaFinalMs) || 0
     };
+    /** Un `setTimeout` que se puede esperar sin tener que soltar el bucle de eventos del juguete. */
+    const esperar = ms => new Promise(resolver => setTimeout(resolver, ms));
 
     const servidor = createServer(socket => {
         estado.conexiones += 1;
@@ -226,6 +234,14 @@ export async function levantarSmtpJuguete({
                 return contestar(rechazo, `${clase} <${direccion}>: buzón rechazado por el servidor de juguete`);
             }
             sesion.para.push(direccion);
+            // Un servidor lento: lo que hace que un envío con varios destinatarios tarde minutos y el latido del motor tenga que
+            // sujetarlo (comprobación del PR #2, 2.2). El cliente espera la respuesta; aquí se contesta cuando toca.
+            if (estado.esperaRcptMs > 0) {
+                esperar(estado.esperaRcptMs).then(() => {
+                    if (!socket.destroyed) contestar(250, "2.1.5 Vale");
+                });
+                return;
+            }
             contestar(250, "2.1.5 Vale");
         };
 
@@ -239,7 +255,14 @@ export async function levantarSmtpJuguete({
             if (estado.rechazarContenido) return contestar(554, "5.7.1 Contenido rechazado por el servidor de juguete");
             recibidos.push({ de, para, fuente, autenticado: sesion.autenticado });
             log(`juguete SMTP: recibido de ${de} para ${para.join(", ")} (${fuente.length} bytes)`);
-            contestar(250, `2.0.0 Vale, encolado como juguete-${recibidos.length}`);
+            const acuse = `2.0.0 Vale, encolado como juguete-${recibidos.length}`;
+            if (estado.esperaFinalMs > 0) {
+                // El mensaje **ya está recibido** y el 250 tarda: es el caso del proveedor que tarda en contestar.
+                return void esperar(estado.esperaFinalMs).then(() => {
+                    if (!socket.destroyed) contestar(250, acuse);
+                });
+            }
+            contestar(250, acuse);
         };
 
         const recibirDeDatos = linea => {
@@ -366,6 +389,11 @@ export async function levantarSmtpJuguete({
     };
 
     const rechazar = valor => (estado.rechazar = Boolean(valor));
+    /** Cambiar lo que tarda en contestar: `{ rcpt, final }` en milisegundos. */
+    const esperarMas = ({ rcpt, final } = {}) => {
+        if (rcpt !== undefined) estado.esperaRcptMs = Number(rcpt) || 0;
+        if (final !== undefined) estado.esperaFinalMs = Number(final) || 0;
+    };
     const rechazarContenido = valor => (estado.rechazarContenido = Boolean(valor));
     const rechazarDestinatarios = regla => (estado.paraRechazar = regla);
 
@@ -387,6 +415,7 @@ export async function levantarSmtpJuguete({
         rechazar,
         rechazarContenido,
         rechazarDestinatarios,
+        esperarMas,
         cerrar
     };
 }

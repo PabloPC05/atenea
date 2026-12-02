@@ -2,8 +2,8 @@
 //
 //   · un envío se **retiene unos segundos** (configurable) y hasta entonces se puede **deshacer**;
 //   · pasado el plazo, sale solo (el reloj de los envíos), una sola vez;
-//   · un envío **dudoso** (el proveedor pudo aceptarlo y la respuesta se perdió) **no se queda «sin confirmar»**: se busca en
-//     Enviados por su `Message-ID` y solo se reenvía si de verdad no salió;
+//   · un envío **dudoso** (el proveedor pudo aceptarlo y la respuesta se perdió) **no se reenvía nunca solo**: se busca en
+//     Enviados por su `Message-ID` y, si no aparece, espera a que su dueño decida (comprobación del PR #2, punto 3);
 //   · y todo lo que sale lleva la Cco como toca: a Gmail con `Bcc:` (es él quien reparte) y al SMTP sin ella (pero la copia en
 //     Enviados la conserva).
 //
@@ -209,7 +209,7 @@ test("un rechazo parcial de destinatarios no pierde la copia en Enviados ni mien
     }
 });
 
-test("un envío dudoso se comprueba en Enviados: si está, se da por enviado; si no, se manda", async () => {
+test("un envío dudoso se comprueba en Enviados: si está, se da por enviado; si no, espera a su dueño", async () => {
     const carpeta = mkdtempSync(join(tmpdir(), "correo-envios-dudoso-"));
     const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });
     try {
@@ -217,8 +217,10 @@ test("un envío dudoso se comprueba en Enviados: si está, se da por enviado; si
         almacen.guardarCarpeta(CUENTA.id, { ruta: "Enviados", nombre: "Enviados", uso: "enviados" });
         // Los dos casos, con un IMAP de juguete que contesta a la búsqueda por `Message-ID`.
         const casos = [
-            { nombre: "está en Enviados", esta: true, esperado: "enviado", entregas: 0 },
-            { nombre: "no está", esta: false, esperado: "enviado", entregas: 1 }
+            { nombre: "está en Enviados", esta: true, esperado: "enviado", entregas: 1 },
+            // No está: no salió, pero **no se manda solo**. La fila se queda dudosa esperando a su dueño (`reenviar_envio` o
+            // `descartar_envio`). Las entregas son el intento que falló, no un reenvío.
+            { nombre: "no está", esta: false, esperado: "dudoso", entregas: 1 }
         ];
         for (const caso of casos) {
             let entregas = 0;
@@ -241,15 +243,18 @@ test("un envío dudoso se comprueba en Enviados: si está, se da por enviado; si
                 async cerrar() {}
             };
             const conectores = { imap: async () => imap, gmail: () => { throw new Error("no"); }, smtp: async () => smtp, olvidar: () => {} };
-            const motor = crearMotor({ almacen, conectores, log: () => {}, retencionMs: 0 });
+            const motor = crearMotor({ almacen, conectores, log: () => {}, retencionMs: 0, esperaMiradasMs: 0, miradas: 1 });
             const r = await motor.llamar("enviar", { cuenta: CUENTA.id, para: ["luis@ejemplo.com"], asunto: `Dudoso: ${caso.nombre}`, texto: "Cuerpo." });
             if (caso.esta) {
                 assert.equal(r.estado, "enviado", `${caso.nombre}: ${JSON.stringify(r)}`);
                 assert.equal(r.comprobado, true, "tiene que decir que se comprobó con el proveedor");
             } else {
-                // No estaba: no salió, así que el mismo intento lo vuelve a mandar (y el segundo intento… vuelve a ser dudoso
-                // porque el juguete siempre corta; lo que se comprueba es que se intentó de nuevo).
+                // No estaba: no salió, pero **no se reenvía**. Se queda dudoso y esperando a que su dueño decida, sin volver a
+                // intentarlo (comprobación del PR #2, punto 3: un envío que pudo llegar al proveedor no se reenvía solo).
                 assert.equal(r.estado, "dudoso", `${caso.nombre}: ${JSON.stringify(r)}`);
+                assert.equal(almacen.envio(r.envio).datos?.espera_al_dueno, true, `${caso.nombre}: no espera a su dueño`);
+                await motor.procesarEnvios();
+                assert.equal(entregas, 1, `${caso.nombre}: el reloj lo volvió a mandar`);
             }
             assert.equal(entregas, 1, `${caso.nombre}: los intentos de entrega no cuadran`);
             // En los dos casos, la copia de la tabla de envíos queda con su Message-ID (para poder volver a comprobarlo).

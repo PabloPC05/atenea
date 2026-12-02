@@ -628,7 +628,7 @@ test("la base nace con `auto_vacuum` incremental y el esquema versionado", () =>
     try {
         // En una base nueva, `auto_vacuum = INCREMENTAL` (2) queda escrito en la cabecera desde el primer arranque.
         assert.equal(almacen.db.prepare("PRAGMA auto_vacuum").get().auto_vacuum, 2, "la base tiene que nacer con auto_vacuum incremental");
-        assert.equal(VERSION_ESQUEMA, 5, "esta compilación escribe la versión 5 del esquema (los ids c_, la idempotencia por ruta, los testigos OAuth y el c_ por cuenta)");
+        assert.equal(VERSION_ESQUEMA, 7, "esta compilación escribe la versión 7 del esquema (los ids c_, la idempotencia por ruta, los testigos OAuth, el c_ por cuenta, lo que el proveedor aceptó en los envíos y el alfabeto de los c_)");
         assert.equal(almacen.db.prepare("PRAGMA user_version").get().user_version, VERSION_ESQUEMA, "el esquema se versiona");
     } finally {
         almacen.cerrar();

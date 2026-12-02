@@ -157,11 +157,16 @@ in
         Restart = "always";
         RestartSec = 5;
         # La carpeta de datos y sus permisos (0700: dentro están los secretos). `StateDirectory` de systemd solo sabe crear carpetas
-        # bajo `/var/lib`, y `datos` es configurable: se pide solo cuando la carpeta es de ahí, y si no, la crea el `ExecStartPre`
-        # (antes de bajar privilegios). Antes estaba fijo en `atenea-correo` aunque `datos` fuera otro, así que systemd creaba una
-        # carpeta que no se usaba y `WorkingDirectory` podía apuntar a una que no existía (auditoría del PR #2, punto 3.6).
+        # bajo `/var/lib`, y `datos` es configurable: se pide solo cuando la carpeta es de ahí (y systemd ya la crea con su dueño y
+        # su modo), y si no, la crea el `ExecStartPre` **a nombre del usuario del servicio** (antes de bajar privilegios, porque solo
+        # root puede cambiar el dueño de una carpeta). Antes estaba fijo en `atenea-correo` aunque `datos` fuera otro, así que
+        # systemd creaba una carpeta que no se usaba y `WorkingDirectory` podía apuntar a una que no existía (auditoría del PR #2,
+        # punto 3.6); y luego el `mkdir`/`chmod` corría como root y dejaba la carpeta `root:root 0700`, con lo que el servicio, que
+        # no es root, no podía escribir nada en ella: ni la base ni `secretos/`. Con `install -d -o … -g …` queda de su dueño
+        # (comprobación del PR #2, 2.3).
         WorkingDirectory = cfg.datos;
-        ExecStartPre = "+${pkgs.coreutils}/bin/mkdir -p ${cfg.datos} && ${pkgs.coreutils}/bin/chmod 0700 ${cfg.datos}";
+        ExecStartPre = lib.mkIf (!(lib.hasPrefix "/var/lib/" cfg.datos))
+          "+${pkgs.coreutils}/bin/install -d -o ${cfg.usuario} -g ${cfg.grupo} -m 0700 ${cfg.datos}";
         # Nada de privilegios que no hagan falta.
         NoNewPrivileges = true;
         PrivateTmp = true;
