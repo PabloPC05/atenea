@@ -138,6 +138,10 @@ export function crearOperaciones({ indice }) {
    * El temporal se abre por la carpeta que lo tiene y el destino se nombra por la carpeta abierta: ni un enlace en el
    * camino ni uno plantado en el nombre pueden llevar el archivo fuera de la raíz. Se enlaza (`link`) en vez de renombrar
    * porque `link` **no pisa**: si el nombre se ocupó entre elegirlo y usarlo, se prueba el siguiente.
+   *
+   * **Un temporal que es un enlace no se enlaza**: `link` no lo sigue, así que dejaba en la raíz un nombre que apunta
+   * fuera con el nombre del documento (basura del servidor; no se servía, pero no la tenía que crear). Se dice 400 y no
+   * se enlaza; y lo que se enlaza se mira después, para no dejarlo ni en la carrera de comprobar y enlazar.
    */
   function guardar(carpetaRel, nombreCrudo, temporal) {
     const carpeta = carpetaExistente(carpetaRel);
@@ -146,9 +150,16 @@ export function crearOperaciones({ indice }) {
       const nombre = sanearNombre(nombreCrudo);
       if (!nombre) throw malPeticion("Hace falta un nombre para el archivo.");
       const enTemporal = basename(temporal);
-      if (origen.info(enTemporal) === null) throw noEsta("La subida a medias ya no está donde estaba.");
+      const enMedio = origen.info(enTemporal);
+      if (enMedio === null) throw noEsta("La subida a medias ya no está donde estaba.");
+      const falloEnlace = () => malPeticion("La subida a medias es un enlace simbólico: no es un archivo del servidor.");
+      if (enMedio.esEnlace) throw falloEnlace();
       const { nombre: libre } = conNombreLibre(carpeta, nombre, (candidato) => {
         linkSync(origen.en(enTemporal), carpeta.en(candidato));
+        if (carpeta.info(candidato)?.esEnlace) {
+          unlinkSync(carpeta.en(candidato)); // se coló entre la comprobación y el `link`: se deshace
+          throw falloEnlace();
+        }
       });
       unlinkSync(origen.en(enTemporal));
       const relativa = unirRuta(carpeta.relativa, libre);

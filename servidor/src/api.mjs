@@ -7,14 +7,14 @@
 // Las rutas de aquí están ya sin el prefijo (la puerta lo quita, §3): `/buscar`, `/leer`, `/descargar`… El servidor
 // acepta las dos formas, con prefijo y sin él, para que valga detrás de la puerta y sola en las pruebas.
 
-import { closeSync, createReadStream, openSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, createReadStream, openSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { conflicto, demasiadasConexiones, malPeticion, noEsta, noSePuede } from "./errores.mjs";
 import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
 import { exigirPermiso } from "./puerta.mjs";
-import { METADATOS, abrirDentro, limpiarRuta, lstatDentro, nombreDe, rutaEnDisco } from "./rutas.mjs";
+import { METADATOS, O_NOFOLLOW, abrirDentro, limpiarRuta, lstatDentro, nombreDe, rutaEnDisco } from "./rutas.mjs";
 import { SinTexto, extraerTexto, podeLeerTexto, trozoAlrededor } from "./texto.mjs";
 import { ahoraIso, msAIso, plano } from "./tiempo.mjs";
 
@@ -222,7 +222,7 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
           }
           let texto;
           try {
-            texto = extraerTexto(abierto.absoluta, { fd: abierto.fd, carpetaCopias: lectura.en() });
+            texto = extraerTexto(abierto.absoluta, { fd: abierto.fd, carpetaCopias: lectura.en(), relativa: fila.ruta });
           } catch {
             continue; // un escaneo, un PDF roto o falta el programa: no es un fallo de la búsqueda
           } finally {
@@ -257,7 +257,7 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       const lectura = operaciones.abrirLectura();
       try {
         try {
-          texto = extraerTexto(abierto.absoluta, { paginas, fd: abierto.fd, carpetaCopias: lectura.en() });
+          texto = extraerTexto(abierto.absoluta, { paginas, fd: abierto.fd, carpetaCopias: lectura.en(), relativa: fila.ruta });
         } catch (e) {
           if (e instanceof SinTexto) throw noSePuede(e.message);
           throw e;
@@ -475,9 +475,16 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     let fd = null;
     try {
       try {
-        fd = openSync(subidas.en(nombreParte(subida.id)), "r+");
+        // **Sin seguir un enlace en el último tramo** (`O_NOFOLLOW`), y por el descriptor de la carpeta: la parte a
+        // medias la nombra el servidor dentro de `.atenea/subidas`, y con `"r+"` un enlace plantado ahí
+        // (`ln -s …/fuera .atenea/subidas/<id>.parte`) hacía que el trozo se escribiera *fuera* de la raíz, con la
+        // identidad del servicio. Ahora eso es un `ELOOP`, que se cuenta como 400.
+        fd = openSync(subidas.en(nombreParte(subida.id)), constants.O_RDWR | O_NOFOLLOW);
       } catch (error) {
         if (error.code === "ENOENT") throw noEsta("La parte a medias de esa subida ya no está: empieza otra.");
+        if (error.code === "ELOOP") {
+          throw malPeticion("La parte a medias de esa subida es un enlace simbólico: no es un archivo del servidor.");
+        }
         throw error;
       }
       // Lo que se solapa con lo ya recibido tiene que ser igual: si no, se está colando otro contenido a mitad.

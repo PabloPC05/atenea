@@ -16,7 +16,7 @@
 // hacía antes de esto: ahí no se puede nombrar lo que hay dentro de un descriptor. Se prueba al empezar, y la prueba lo
 // sabe.
 
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Fallo, conflicto, malPeticion, noEsta, sinPermiso } from "./errores.mjs";
@@ -24,8 +24,16 @@ import { Fallo, conflicto, malPeticion, noEsta, sinPermiso } from "./errores.mjs
 /** Cómo se llama la carpeta de los metadatos (la papelera, las subidas a medias). Nunca forma parte de una ruta. */
 export const METADATOS = ".atenea";
 
+/**
+ * Los permisos de la carpeta de los metadatos y de las suyas (papelera, subidas, lecturas): **0700**, del servicio y
+ * de nadie más. Se creaban con el modo por defecto (0777 menos el `umask`: 0755, o 0770 con el `UMask=0007` del módulo),
+ * o sea que un miembro del grupo compartido podía escribir en `.atenea/subidas` y plantar ahí un enlace para que el
+ * servidor escribiera por él con su propia identidad.
+ */
+export const MODO_METADATOS = 0o700;
+
 /** `O_NOFOLLOW`: abrir el último tramo solo si no es un enlace simbólico. `O_DIRECTORY`: solo una carpeta. */
-const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+export const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const O_DIRECTORY = constants.O_DIRECTORY ?? 0;
 
 /**
@@ -274,12 +282,17 @@ function carpetaAbierta({ fd, relativa, absoluta, raizReal }) {
     },
     /** Una carpeta de dentro, abierta por el descriptor de esta (404 si no está, 400 si es un enlace). */
     subcarpeta: (nombre) => abrirDesde(abierta, nombre),
-    /** Una carpeta nueva dentro de esta: `mkdir` y abrirla (409 si ya hay algo con ese nombre). */
-    crearSubcarpeta(nombre) {
+    /**
+     * Una carpeta nueva dentro de esta: `mkdir` y abrirla (409 si ya hay algo con ese nombre). `modo` es para las de
+     * los metadatos, que son 0700 (`MODO_METADATOS`); una carpeta de la raíz se queda con el del `mkdir` y luego se le
+     * pone el del servicio (`MODO_CARPETA`).
+     */
+    crearSubcarpeta(nombre, { modo = null } = {}) {
       const fallo = conflicto(`Ya hay algo que se llama «${nombre}» en esa carpeta.`);
       fallo.code = "EEXIST"; // así quien elige un nombre libre sabe que puede probar el siguiente
       try {
-        mkdirSync(abierta.en(nombre));
+        if (modo === null) mkdirSync(abierta.en(nombre));
+        else mkdirSync(abierta.en(nombre), modo);
       } catch (error) {
         if (error.code === "EEXIST") throw fallo;
         throw error;
@@ -394,9 +407,26 @@ export function caminoRealDe(absoluta) {
 }
 
 /**
+ * Deja la carpeta del descriptor en `MODO_METADATOS` (0700) si no lo está: las que se crearon con el modo por defecto
+ * en una instalación que ya estaba se aprietan al volver a usarlas. Si no es nuestra (no se puede cambiar el modo), se
+ * sigue: lo que el servidor cree a partir de ahí ya nace 0700.
+ */
+function apretarMetadatos(fd) {
+  try {
+    if ((Number(fstatSync(fd, { bigint: true }).mode) & 0o777) === MODO_METADATOS) return;
+    fchmodSync(fd, MODO_METADATOS);
+  } catch (error) {
+    if (error.code !== "EPERM" && error.code !== "EACCES") throw error;
+  }
+}
+
+/**
  * Una carpeta de los metadatos (`.atenea/<nombre>`), abierta y creada si hace falta. Se crea **por el descriptor de su
  * carpeta**: un `mkdirSync(…, { recursive: true })` por la ruta seguía un `.atenea` que fuera un enlace y creaba la
  * carpeta fuera de la raíz. Si `.atenea` es un enlace, esto falla (400) en vez de escribir por él.
+ *
+ * Y se crea **0700** (`MODO_METADATOS`): es del servicio, no del grupo compartido. En 0755 (o 0770 con el `umask` del
+ * módulo) un miembro del grupo podía escribir dentro y plantar un enlace con el que el servidor escribiera fuera.
  *
  * Quien la recibe cierra `fd`.
  */
@@ -412,12 +442,13 @@ export function abrirCarpetaDeMetadatos(raiz, nombre = "") {
       } catch (error) {
         if (!(error instanceof Fallo) || error.estado !== 404) throw error;
         try {
-          siguiente = abierta.crearSubcarpeta(tramo);
+          siguiente = abierta.crearSubcarpeta(tramo, { modo: MODO_METADATOS });
         } catch (creando) {
           if (creando.code !== "EEXIST") throw creando;
           siguiente = abierta.subcarpeta(tramo); // otro lo creó en el mismo momento
         }
       }
+      apretarMetadatos(siguiente.fd);
       closeSync(abierta.fd);
       abierta = siguiente;
     }

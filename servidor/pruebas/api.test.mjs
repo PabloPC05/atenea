@@ -645,16 +645,21 @@ test("un nombre en NFD (macOS, rsync, Syncthing) se puede leer, descargar y comp
   });
 });
 
-test("el listado de un zip dice la ruta del documento, no la de la copia temporal", async () => {
+test("el listado de un zip dice la ruta del documento, no la del servidor", async () => {
   // Para pasárselo a `unzip`, un zip se leía de una copia en `.atenea/lectura/lectura-…` hecha del descriptor. Su listado
-  // enseñaba esa ruta, que además desaparece: lo que se enseña es el documento (el residuo 2.5).
-  await conServidor(async ({ pedir }) => {
+  // enseñaba esa ruta, que además desaparece: lo que se enseña es el documento (el residuo 2.5). Pero se cambió por
+  // `abierto.absoluta`, o sea por el camino del servidor (`GET /leer?ruta=paquete.zip` → `Archive: /var/lib/…/paquete.zip`):
+  // lo que un cliente puede usar es la ruta del documento, que en la misma respuesta va como `ruta` (§2.2 de la
+  // comprobación 3).
+  await conServidor(async ({ pedir, config }) => {
     const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=paquete.zip", cuerpo: zipConEntradas({ "uno.txt": "uno" }) });
     assert.equal(subida.estado, 200);
-    const leido = await pedir({ ruta: `/leer?id=${subida.datos.id}` });
+    const leido = await pedir({ ruta: `/leer?ruta=paquete.zip` });
     assert.equal(leido.estado, 200);
-    assert.match(leido.datos.texto, /paquete\.zip/, "el listado dice cómo se llama el documento");
-    assert.ok(!leido.datos.texto.includes(".atenea"), "y no la carpeta de los metadatos");
+    assert.equal(leido.datos.ruta, "paquete.zip");
+    assert.match(leido.datos.texto, /^Archive:\s+paquete\.zip$/m, "el listado dice la ruta del documento");
+    assert.ok(!leido.datos.texto.includes(config.raiz), "y ninguna ruta de la instalación del servidor");
+    assert.ok(!leido.datos.texto.includes(".atenea"), "ni la carpeta de los metadatos");
     assert.ok(!leido.datos.texto.includes("lectura-"), "ni la copia temporal");
   });
 });

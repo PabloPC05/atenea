@@ -243,8 +243,11 @@ function copiaDelDescriptor(fd, extension, carpetaBase = null) {
  * `paginas` solo vale para PDF (`3` o `2-5`). Con `fd` se lee **por ese descriptor** (ya abierto y comprobado, ver
  * `abrirDentro`): el texto se saca de él tal cual, y los formatos que necesitan un programa de fuera se leen de una
  * copia suya (`carpetaCopias`), para no volver a resolver la ruta.
+ *
+ * `relativa` es la ruta del documento dentro de la carpeta (lo que un cliente puede usar). Es la que sale en el listado
+ * de un zip, en vez de la del archivo del servidor: `absoluta` es un camino de la instalación y no se enseña.
  */
-export function extraerTexto(absoluta, { paginas = null, fd = null, carpetaCopias = null } = {}) {
+export function extraerTexto(absoluta, { paginas = null, fd = null, carpetaCopias = null, relativa = absoluta } = {}) {
   const ext = extname(absoluta).toLowerCase();
   const dePrograma = PDF.includes(ext) || DOCX.includes(ext) || PPTX.includes(ext) || XLSX.includes(ext) || ABIERTOS.includes(ext) || ZIP.includes(ext);
   if (fd !== null && dePrograma) {
@@ -252,8 +255,9 @@ export function extraerTexto(absoluta, { paginas = null, fd = null, carpetaCopia
     try {
       const texto = extraerTexto(copia.ruta, { paginas });
       // El listado de un zip (`unzip -l`) lleva la ruta del archivo que se le da, que aquí es la de la copia temporal:
-      // se cambia por la del documento, que es lo que quien llama quiere enseñar.
-      return ZIP.includes(ext) ? texto.split(copia.ruta).join(absoluta) : texto;
+      // se cambia por la del documento, que es lo que quien llama quiere enseñar. Se pasó por `absoluta` una vez y eso
+      // enseñaba el camino de la instalación (`Archive: /var/lib/atenea-archivos/archivos/paquete.zip`).
+      return ZIP.includes(ext) ? texto.split(copia.ruta).join(relativa) : texto;
     } finally {
       rmSync(copia.carpeta, { recursive: true, force: true });
     }

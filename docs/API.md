@@ -235,7 +235,9 @@ por la ruta ya comprobada, que es lo que había antes de esto; en Linux —lo qu
 **`/leer`** devuelve `{ id, ruta, texto, total, desde, siguiente }`; si `siguiente` no es `null`, se sigue con
 `?desde=<ese número>`. Formatos: PDF (con `pdftotext`), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
 OpenDocument (`.odt`, `.ods`, `.odp`), `.zip` (su listado) y cualquier archivo de texto. `?paginas=3` o `2-5` solo vale
-para PDF. Si no hay texto que sacar (un escaneo, un binario, falta `pdftotext`): **422** con el motivo.
+para PDF. Si no hay texto que sacar (un escaneo, un binario, falta `pdftotext`): **422** con el motivo. El listado de un
+`.zip` es el de `unzip -l`, con **la ruta del documento** (`Archive: Universidad/paquete.zip`): ni la copia de la que
+sale ni el camino de la instalación del servidor, que no se enseña.
 
 **`/resolver/<id>`** (la forma de una cita, §6):
 
@@ -291,7 +293,9 @@ se puede romper porque alguien tire el archivo.
   Un trozo tiene que empezar donde va la subida (`desde=<recibidos>`), salvo que se reenvíe uno que **ya estaba**: si
   los bytes coinciden, no pasa nada (un reintento después de un corte de red no rompe nada) y si no coinciden, 409. Si
   el trozo empieza más allá de lo recibido, 409 y el mensaje dice por dónde va. Una subida a la que le faltan bytes no
-  se puede cerrar (409).
+  se puede cerrar (409). La parte a medias la lleva el servidor en `.atenea/subidas` (0700, de nadie más): si ese nombre
+  es un enlace simbólico, el trozo y el cerrar contestan **400** en vez de seguir el enlace —ni se escribe fuera de la
+  raíz ni se pone el enlace en la carpeta con el nombre del documento.
 - **No se pisa nada**: subir o copiar con un nombre que ya está en la carpeta pone `nombre (1).ext`, no sobrescribe.
   Mover sí es estricto: si el destino existe, 409.
 - Si la carpeta de destino no existe: 404. No se crean carpetas por sorpresa.
@@ -468,6 +472,11 @@ Lo que hay que saber:
 - Los archivos que crea el servidor (subidos, copiados, carpetas) **heredan el grupo de su carpeta** y se quedan con
   `0660` (o `2770` con setgid, si es carpeta). En el sistema anterior un `copyFileSync` se dejaba el grupo del proceso y
   dejaba archivos a los que no llegaba todo el mundo: aquí no pasa, y hay una prueba que lo comprueba de verdad.
+- **La carpeta de los metadatos es 0700**: `.atenea` y las suyas (`.atenea/papelera`, `.atenea/subidas`,
+  `.atenea/lectura`) son del usuario del servicio y de nadie más. Antes nacían con el modo por defecto (0755, o 0770 con
+  el `UMask` del módulo), así que un miembro del grupo compartido podía escribir dentro — y una carpeta en la que otros
+  escriben da dónde dejar un enlace con el que el servidor acabe escribiendo fuera con su propia identidad. Las que ya
+  estén creadas se aprietan a 0700 la primera vez que se usan.
 - No se indexan: la carpeta de metadatos del servidor (`.atenea`), los archivos ocultos, `node_modules`, `.git`,
   `__pycache__`, `target`, `.venv`… ni los conflictos de los sincronizadores (`*.sync-conflict-*`), que se cuentan
   aparte porque no son documentos. Se puede ampliar con `ATENEA_ARCHIVOS_EXCLUSIONES`.
@@ -554,7 +563,7 @@ llegue, no se habrá perdido nada.
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (138 pruebas)
+npm run pruebas            # node --test (141 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -570,8 +579,8 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
 | `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle, el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
 | `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
-| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID y una búsqueda que no para el servidor. |
-| `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, una búsqueda que no para el servidor y que el listado de un `.zip` dice la ruta del documento y ninguna del servidor. |
+| `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites, un enlace plantado en `.atenea/subidas` (400 y nada de fuera) y que las carpetas privadas del servicio son 0700. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
 | `pruebas/carrera-operaciones.test.mjs` | La misma carrera, en las operaciones que escriben: copiar (un archivo y una carpeta), mover, la papelera, recuperar, subir, crear una carpeta, adoptar y escanear, y `/id`. Cada una, una vez sin atacante (tiene que funcionar) y luego muchas con el atacante girando: ni lo de fuera entra en la raíz, ni se escribe o se borra nada fuera, ni el índice se queda con sus datos. |
