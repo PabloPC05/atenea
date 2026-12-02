@@ -46,7 +46,18 @@ npm ci
 npm run pruebas                       # unitarias (vitest, jsdom)
 npm run build                         # dist/ (lo que sirve el servidor)
 npm run pruebas:e2e                   # de punta a punta (Playwright, contra el juguete del puerto 8799)
+npm run pruebas:origenes               # dos dominios, con la puerta de verdad, Caddy y Archivos (ver abajo)
 ```
+
+`pruebas:origenes` monta de verdad el contrato v0.7: Chromium con una passkey virtual, Caddy con `panel.localhost` (la web, con otra web
+de juguete en `/` y la puerta en `/atenea/`) y `nube.localhost` (la API), la puerta de verdad, este servidor y el de Archivos. Hace
+falta la puerta (`atenea`, con `npm ci && npm run build`) y `atenea-archivos` (con su web construida) clonados, y Caddy:
+
+```sh
+ATENEA_PUERTA_DIR=/ruta/a/atenea ATENEA_ARCHIVOS_DIR=/ruta/a/atenea-archivos ATENEA_CADDY=/ruta/a/caddy npm run pruebas:origenes
+```
+
+Sin esas variables, la prueba se salta diciendo qué falta. Todo va por `127.0.0.1` con puertos que pide al sistema.
 
 Los juguetes (Gmail, IMAP, SMTP y la puerta) están en `servidor/prueba/` y `web/pruebas/e2e/juguete/`. No se habla con ningún
 proveedor de verdad, ni en desarrollo ni en las pruebas (contrato §11).

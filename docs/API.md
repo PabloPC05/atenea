@@ -278,6 +278,14 @@ sesión de la puerta (que es `SameSite=Strict` y no viaja en una navegación des
   igual.
 
 Esta ruta **viene sin `Idempotency-Key`**: la protege el `state`, no la clave.
+
+**Qué contesta** (contrato v0.7: con dos orígenes, la vuelta vive en el de la web):
+
+- A un **navegador** (`Accept: text/html`, que es como vuelve el dueño desde Google o Microsoft): una redirección `303` a la web de
+  Correo, en una ruta relativa de este mismo origen y sin ningún dato de la cuenta, del proveedor ni del `state`:
+  `/correo/cuentas?oauth=ok` si fue bien, o `/correo/cuentas?oauth=error&motivo=<codigo>` si no (el `<codigo>` es el código corto
+  del error de arriba, nunca su texto). La web lo cuenta («Cuenta autorizada», o por qué no) y quita la consulta de la barra.
+- A **cualquier otro cliente** (un script, una prueba): el JSON de siempre (`200` con `{ cuenta, correo, autorizada, proveedor }`, o el error).
 - Errores: `400 falta_correo`, `400 cuenta_mal`, `409 cuenta_repetida`, `400 falta_servidor`, `400 falta_permiso`,
   `400 falta_cliente_oauth`, `400 falta_oauth`.
 
@@ -288,6 +296,12 @@ Guías: [`AUTORIZACION-GOOGLE.md`](AUTORIZACION-GOOGLE.md) y [`AUTORIZACION-MICR
 La web va en el mismo servidor, pero **no** es API: no lleva `/api/v1` ni se firma. La ruta pública del contrato §3 es `/correo/…`, y
 la puerta pasa a este servidor la ruta tal y como la pidió el navegador en `X-Atenea-Ruta-Original` (que puede no ser la que llega,
 porque la puerta quita su prefijo).
+
+Si la página de la puerta no está en `/` (la web de Atenea vive dentro de otra web del mismo dominio, contrato v0.7), la puerta manda
+`X-Atenea-Portada` con su ruta (por ejemplo `/atenea/`). El servidor la **valida** (solo vale una ruta de este origen: una sola `/` al
+principio, sin `//`, esquema, `..`, consulta ni caracteres raros; si no, `/`) y la deja en el `index.html` como
+`<meta name="atenea-portada" content="/atenea/">`; con la portada en `/` el `index.html` queda como siempre. La web la vuelve a validar
+y es a donde lleva «Entrar por la puerta» cuando no hay sesión.
 
 - `GET`/`HEAD` de `/correo/` y de cualquier ruta de la app (`/correo/c/enviados`, `/correo/correo/<id>`, `/correo/cuenta/<dirección>`,
   …) devuelve `index.html` (la app es de una sola página) con `<base href="/correo/">`. Se mira la ruta **sin su consulta**: una

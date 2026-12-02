@@ -6,6 +6,7 @@ import { Avisos } from "./componentes/Avisos";
 import { Lateral } from "./componentes/Lateral";
 import { abrirEventos } from "./estado/eventos";
 import { cargarCarpetas, cargarCuentas, useAlmacen } from "./estado/almacen";
+import { portadaDeLaPuerta } from "./modelo/portada";
 import { escribiendo } from "./modelo/teclado";
 import { analizar, navegar, rutaActual, type Ruta } from "./modelo/rutas";
 import { Ajustes } from "./vistas/Ajustes";
@@ -102,7 +103,7 @@ export function App() {
                             passkey.
                         </p>
                         <p>
-                            <a href="/" class="boton--principal">
+                            <a href={portadaDeLaPuerta()} class="boton--principal">
                                 Entrar por la puerta
                             </a>
                         </p>

@@ -61,6 +61,27 @@ export function resumenDePrueba(r: Record<string, unknown>): string {
     return typeof texto === "string" ? `bien: ${texto}` : "bien";
 }
 
+/** Lo que se dice cuando la vuelta del consentimiento fue mal, según el código corto que trae `?motivo=` (el del servidor). */
+const MOTIVOS_DE_OAUTH: Record<string, string> = {
+    consentimiento_rechazado: "el consentimiento no se dio",
+    estado_mal: "el enlace del consentimiento ya se usó o no es de esta instalación",
+    estado_caducado: "el consentimiento tardó demasiado",
+    proveedor_mal: "el consentimiento es de otro proveedor",
+    sin_refresco: "el proveedor no devolvió una autorización nueva"
+};
+
+/**
+ * Cómo acabó el consentimiento, si la dirección lo trae: el servidor manda aquí al navegador al volver de Google o de Microsoft
+ * con `?oauth=ok` o `?oauth=error&motivo=<código>` (nunca datos de la cuenta). `null` si no viene de una vuelta.
+ */
+export function resultadoDeOauth(params: URLSearchParams): { bien: boolean; texto: string } | null {
+    const oauth = params.get("oauth");
+    if (oauth === "ok") return { bien: true, texto: "Cuenta autorizada" };
+    if (oauth !== "error") return null;
+    const motivo = MOTIVOS_DE_OAUTH[params.get("motivo") ?? ""];
+    return { bien: false, texto: `No se pudo autorizar la cuenta${motivo ? `: ${motivo}` : ""}. Vuelve a empezar la autorización` };
+}
+
 export function Cuentas() {
     const cuentas = useAlmacen((e) => e.cuentas);
     const direccionesCuentas = direcciones(cuentas);
@@ -72,6 +93,12 @@ export function Cuentas() {
 
     useEffect(() => {
         void cargarCuentas();
+        // La vuelta del consentimiento llega con su resultado en la dirección: se dice y se quita de la barra (que no se quede ahí).
+        const resultado = resultadoDeOauth(new URLSearchParams(window.location.search));
+        if (resultado) {
+            avisar(resultado.texto, { error: !resultado.bien });
+            window.history.replaceState(window.history.state, "", window.location.pathname);
+        }
     }, []);
 
     const cambiar = (parcial: Partial<Alta>) => setAlta({ ...alta, ...parcial });
