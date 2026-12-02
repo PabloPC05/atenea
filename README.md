@@ -86,7 +86,8 @@ copias de seguridad) está en [`docs/INSTALACION.md`](docs/INSTALACION.md).
 
 - **Docker**: `docker build -t atenea-correo .` (el `Dockerfile` de la raíz).
 - **NixOS**: `nixosModules.default` (`servidor` como paquete `default`), con los datos en `/var/lib/atenea-correo` y los secretos en
-  archivos. La web construida se le pasa con `services.atenea-correo.web`.
+  archivos. El paquete lleva la web construida (`nixos/paquete.nix`, con `buildNpmPackage`) y el servicio la sirve en `/correo/` sin
+  configurar nada; `services.atenea-correo.web = null` deja la instalación sin web.
 
 En los dos casos el puerto se queda en `127.0.0.1`: la que habla con las apps es la puerta, no este servidor.
 
@@ -112,6 +113,10 @@ web/
 ├── pruebas/            unitarias (vitest) y de punta a punta (Playwright)
 ├── capturas/           las capturas del PR (escritorio y móvil, claro y oscuro)
 └── dist/               lo construido (`npm run build`); no se guarda en el repo
+
+nixos/
+├── default.nix         el módulo de NixOS: el servicio, su usuario y los secretos por archivo
+└── paquete.nix         el paquete: el servidor y la web construida con `buildNpmPackage`
 ```
 
 Arriba, la API. La web va al lado (`web.mjs` la sirve cuando hay `dist`), y los documentos se despliegan en la puerta.
