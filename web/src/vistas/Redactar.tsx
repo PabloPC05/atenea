@@ -226,6 +226,8 @@ export function Redactar({
                         setBorradorId(undefined);
                         setVersion(undefined);
                         loGuardado.current = "";
+                        // El borrador nuevo no tiene los adjuntos del viejo: el guardado que venga detrás los vuelve a mandar.
+                        adjuntosEnviados.current = "";
                         setGuardando("no");
                         avisar("El borrador de antes ya no está en el servidor: lo tuyo se guarda como uno nuevo");
                         return;
