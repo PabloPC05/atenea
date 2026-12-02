@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import { claveNueva, escucharEventos, FalloApi, pedir } from '../src/api';
+import { claveNueva, escucharEventos, FalloApi, pedir, usosDeDocumento } from '../src/api';
 
 /** La respuesta que daría `fetch`, montada a mano. */
 function respuesta(estado: number, cuerpo: unknown, cabeceras: Record<string, string> = {}): Response {
@@ -86,6 +86,43 @@ describe('pedir', () => {
   test('una respuesta sin cuerpo (204) no se intenta leer', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })));
     await expect(pedir('/compartir/e_1', { metodo: 'DELETE' })).resolves.toBeUndefined();
+  });
+});
+
+describe('los usos de un documento', () => {
+  test('se piden a la memoria, no a Archivos (§6, v0.6)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        llamadas.push({ url, opciones: {} });
+        return respuesta(200, {
+          id: 'f_7k2m9xqa',
+          total: 1,
+          usos: [{ nota: 'temas/universidad.md', titulo: 'Universidad', linea: 12, texto: 'Fuentes: …', cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]' }],
+        });
+      }),
+    );
+
+    const usos = await usosDeDocumento('f_7k2m9xqa');
+    expect(llamadas[0]?.url).toBe('/api/v1/memoria/usos/f_7k2m9xqa');
+    expect(usos.sinMemoria).toBe(false);
+    expect(usos.usos).toHaveLength(1);
+    expect(usos.usos[0]?.nota).toBe('temas/universidad.md');
+  });
+
+  test('sin memoria instalada (404) o sin que conteste (502), se dice y no se rompe', async () => {
+    for (const estado of [404, 502, 504]) {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => respuesta(estado, { error: { codigo: estado === 404 ? 'no_encontrado' : 'app_no_disponible', mensaje: 'No está.' } })),
+      );
+      await expect(usosDeDocumento('f_7k2m9xqa')).resolves.toEqual({ usos: [], sinMemoria: true });
+    }
+  });
+
+  test('un 401 sí sale: es que no hay sesión y la web se va a entrar', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => respuesta(401, { error: { codigo: 'sin_firma', mensaje: 'Falta la firma de la puerta.' } })));
+    await expect(usosDeDocumento('f_7k2m9xqa')).rejects.toMatchObject({ name: 'FalloApi', estado: 401 });
   });
 });
 

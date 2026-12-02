@@ -432,12 +432,16 @@ export function Detalles({ documento, usos, enlaces }: { documento: Documento; u
       <h2>Usos</h2>
       {usos === null ? (
         <p class="pista">No se han podido mirar los usos.</p>
+      ) : usos.sinMemoria ? (
+        <p class="pista">La memoria no está instalada o no ha contestado, así que no se sabe qué notas lo citan.</p>
       ) : usos.usos.length === 0 ? (
-        <p class="pista">{usos.nota}</p>
+        <p class="pista">Ninguna nota de la memoria lo cita todavía.</p>
       ) : (
-        <ul>
-          {usos.usos.map((uso, indice) => (
-            <li key={indice}>{String(uso)}</li>
+        <ul class="usos">
+          {usos.usos.map((uso) => (
+            <li key={`${uso.nota}:${uso.linea}`}>
+              <strong>{uso.titulo || uso.nota}</strong> ({uso.nota}, línea {uso.linea}): <code>{uso.cita}</code>
+            </li>
           ))}
         </ul>
       )}

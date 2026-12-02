@@ -1,6 +1,6 @@
 // Una puerta de juguete para las pruebas de punta a punta: hace lo mismo que la puerta de verdad con las peticiones
-// que van a una app (quitar el prefijo, firmarlas como el §4.4 y dejar pasar lo público sin firma), pero en un archivo
-// y sin passkeys: la sesión es la que diga la prueba con su cookie.
+// que van a una app (quitar el prefijo, firmarlas como el §4.4 y firmar también lo público, con sujeto `anonimo` y sin
+// permisos), pero en un archivo y sin passkeys: la sesión es la que diga la prueba con su cookie.
 //
 // La firma es la del contrato (§4.4), la misma que comprueba el servidor de Archivos:
 //
@@ -8,6 +8,10 @@
 //
 // Y avisa de por dónde entró con `X-Atenea-Ruta-Original`, que es lo que usa la web de la app para saber que la
 // petición es suya. Nada de esto sale de 127.0.0.1.
+//
+// Hay además una **memoria de juguete** en `/api/v1/memoria/usos/<id>`, que contesta que no la cita nadie: es donde la
+// web pregunta los usos de un documento (contrato §6) y así se prueba con ella puesta. Con la galleta
+// `atenea-pruebas-sin-memoria=1` no está, que es la otra mitad: que la web lo diga sin romperse.
 
 import { createHash, createHmac } from 'node:crypto';
 import { createServer, request } from 'node:http';
@@ -61,12 +65,15 @@ function galletas(req) {
 /**
  * Arranca la puerta de juguete delante de `destino` (el servidor de Archivos). Devuelve el puerto y cómo pararla.
  *
- * Las pruebas mandan lo que quieren con dos cookies: `atenea-pruebas-permisos` (por defecto, los tres) y
- * `atenea-pruebas-sin-firma=1` (para ver qué hace la web cuando la sesión ya no vale).
+ * Las pruebas mandan lo que quieren con tres cookies: `atenea-pruebas-permisos` (por defecto, los tres),
+ * `atenea-pruebas-sin-firma=1` (nada va firmado: se ve qué hace la web cuando la sesión ya no vale) o
+ * `atenea-pruebas-sin-firma=api` (solo la API va sin firma, para ver a la web llevarse a la puerta) y
+ * `atenea-pruebas-sin-memoria=1` (la memoria de juguete no está).
  */
 export async function crearPuertaJuguete({ host = '127.0.0.1', puertoDestino, clave, puerto = 0 }) {
   const prefijoApi = `/api/v1/${APP}`;
   const prefijoWeb = `/${APP}`;
+  const memoria = '/api/v1/memoria';
 
   const servidor = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
@@ -78,15 +85,31 @@ export async function crearPuertaJuguete({ host = '127.0.0.1', puertoDestino, cl
       return;
     }
 
-    // Lo que la puerta da por público (su ejemplo declara `/archivos/compartido/*`): el token es la credencial, así
-    // que esas peticiones le llegan a la app sin firmar, igual que en la puerta de verdad.
-    const esPublica = (rutaApp) =>
-      rutaApp.startsWith('/compartido/') || rutaApp.startsWith('/publico/') || rutaApp === '/salud';
+    // La memoria de juguete (§6): no hay notas que citen nada, así que contesta con la lista vacía. Se prueba con y sin
+    // ella, que la web tiene que decir lo uno y lo otro.
+    if (url.pathname === `${memoria}/usos` || url.pathname.startsWith(`${memoria}/usos/`)) {
+      if (galletas(req)['atenea-pruebas-sin-memoria'] === '1') {
+        res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { codigo: 'no_encontrado', mensaje: `No hay nada en ${url.pathname}.` } }));
+        return;
+      }
+      const id = decodeURIComponent(url.pathname.slice(`${memoria}/usos/`.length));
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ id, total: 0, usos: [] }));
+      return;
+    }
+
+    // Lo que la puerta da por público (su ejemplo declara `/archivos/compartido/*`): el token es la credencial, y sus
+    // peticiones las firma con sujeto `anonimo` y sin permisos, como la de verdad. Lo público no es una excepción a la
+    // firma: es la firma de un sujeto anónimo (§3).
+    const esPublica = (rutaApp) => rutaApp.startsWith('/compartido/') || rutaApp.startsWith('/publico/');
 
     let rutaApp = null;
+    let porLaApi = false;
     let publica = false;
     if (url.pathname === prefijoApi || url.pathname.startsWith(`${prefijoApi}/`)) {
       rutaApp = url.pathname.slice(prefijoApi.length) || '/';
+      porLaApi = true;
       publica = esPublica(rutaApp);
     } else if (url.pathname === prefijoWeb || url.pathname.startsWith(`${prefijoWeb}/`)) {
       rutaApp = url.pathname.slice(prefijoWeb.length) || '/';
@@ -118,10 +141,13 @@ export async function crearPuertaJuguete({ host = '127.0.0.1', puertoDestino, cl
     if (req.headers['idempotency-key']) cabeceras['idempotency-key'] = String(req.headers['idempotency-key']);
 
     const galletasDeLaPrueba = galletas(req);
-    if (!publica && galletasDeLaPrueba['atenea-pruebas-sin-firma'] !== '1') {
+    const sinFirma = galletasDeLaPrueba['atenea-pruebas-sin-firma'] ?? '';
+    const seQuedaSinFirma = sinFirma === '1' || (sinFirma === 'api' && porLaApi);
+    if (rutaApp !== '/salud' && !seQuedaSinFirma) {
       const hora = Date.now();
-      const sujeto = galletasDeLaPrueba['atenea-pruebas-sujeto'] ?? 'sesion:pruebas';
-      const permisos = galletasDeLaPrueba['atenea-pruebas-permisos'] ?? 'leer,enviar,gestionar';
+      // Lo público va con el sujeto anónimo y sin permisos, que es lo que manda la puerta de verdad (§3).
+      const sujeto = publica ? 'anonimo' : galletasDeLaPrueba['atenea-pruebas-sujeto'] ?? 'sesion:pruebas';
+      const permisos = publica ? '' : galletasDeLaPrueba['atenea-pruebas-permisos'] ?? 'leer,enviar,gestionar';
       cabeceras['x-atenea-sujeto'] = sujeto;
       cabeceras['x-atenea-permisos'] = permisos;
       cabeceras['x-atenea-hora'] = String(hora);

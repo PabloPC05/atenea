@@ -90,7 +90,29 @@ export type ElementoDePapelera = {
 
 export type Papelera = { total: number; elementos: ElementoDePapelera[]; siguiente: string | null };
 
-export type Usos = { id: string; documento: Documento; usos: unknown[]; nota: string };
+/** La ruta de la memoria (§3): la puerta la reparte como las demás apps, y sin ella no hay usos que mirar. */
+export const MEMORIA = '/api/v1/memoria';
+
+/** La cita de un documento en una nota de la memoria (contrato §6). */
+export type UsoDeMemoria = {
+  /** La nota que lo cita, por su ruta en la memoria (`temas/universidad.md`). */
+  nota: string;
+  titulo: string;
+  /** La línea (1-based) donde está la cita. */
+  linea: number;
+  texto: string;
+  cita: string;
+};
+
+/**
+ * Los usos de un documento: qué notas de la memoria lo citan (§6, contrato v0.6). Los da **la memoria**
+ * (`GET /api/v1/memoria/usos/<id>`), no Archivos: las notas no las ve Archivos. Sin memoria se dice, y la web sigue.
+ */
+export type Usos = {
+  usos: UsoDeMemoria[];
+  /** `true` si la memoria no está instalada o no ha contestado: entonces no se sabe, y se dice. */
+  sinMemoria: boolean;
+};
 
 export type Evento = { tipo: string; id: string | null; fecha: string; datos: Record<string, unknown> };
 
@@ -127,8 +149,16 @@ export type OpcionesDePeticion = {
   clave?: string;
 };
 
-/** Pide a la API y devuelve el JSON; si falla, lanza `FalloApi` con lo que diga el servidor. */
-export async function pedir<T>(ruta: string, opciones: OpcionesDePeticion = {}): Promise<T> {
+/** Pide a la API de Archivos y devuelve el JSON; si falla, lanza `FalloApi` con lo que diga el servidor. */
+export function pedir<T>(ruta: string, opciones: OpcionesDePeticion = {}): Promise<T> {
+  return pedirA<T>(API, ruta, opciones);
+}
+
+/**
+ * Lo mismo, contra el prefijo de otra app de la suite (`/api/v1/memoria/…`, contrato §3): la puerta las reparte igual,
+ * y la web no sabe su dominio.
+ */
+async function pedirA<T>(base: string, ruta: string, opciones: OpcionesDePeticion = {}): Promise<T> {
   const metodo = opciones.metodo ?? 'GET';
   const cabeceras: Record<string, string> = { accept: 'application/json' };
   let cuerpo: BodyInit | undefined;
@@ -145,7 +175,7 @@ export async function pedir<T>(ruta: string, opciones: OpcionesDePeticion = {}):
 
   let respuesta: Response;
   try {
-    respuesta = await fetch(`${API}${ruta}`, { method: metodo, headers: cabeceras, body: cuerpo, signal: opciones.senal });
+    respuesta = await fetch(`${base}${ruta}`, { method: metodo, headers: cabeceras, body: cuerpo, signal: opciones.senal });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
     throw new FalloApi(0, 'sin_conexion', 'No se ha podido hablar con el servidor. ¿Sigue en pie?');
@@ -203,9 +233,19 @@ export function textoDeDocumento(id: string, max = 100_000): Promise<TextoDeDocu
   return pedir<TextoDeDocumento>(`/leer?${new URLSearchParams({ id, max: String(max) }).toString()}`);
 }
 
-/** Qué notas de la memoria lo citan (hoy viene vacío: lo llenará la memoria). */
-export function usosDeDocumento(id: string): Promise<Usos> {
-  return pedir<Usos>(`/usos/${encodeURIComponent(id)}`);
+/**
+ * Qué notas de la memoria citan un documento (§6, v0.6). La memoria es opcional: si no está instalada (404) o no
+ * contesta (502, 504), se devuelve `sinMemoria` y la web lo dice sin romperse. Un 401 se deja salir: es que no hay
+ * sesión, y de eso se encarga `alPerderLaSesion`.
+ */
+export async function usosDeDocumento(id: string): Promise<Usos> {
+  try {
+    const datos = await pedirA<{ usos?: UsoDeMemoria[] }>(MEMORIA, `/usos/${encodeURIComponent(id)}`);
+    return { usos: Array.isArray(datos?.usos) ? datos.usos : [], sinMemoria: false };
+  } catch (error) {
+    if (error instanceof FalloApi && error.estado === 401) throw error;
+    return { usos: [], sinMemoria: true };
+  }
 }
 
 /** Los enlaces para compartir (los del sujeto que llama). */

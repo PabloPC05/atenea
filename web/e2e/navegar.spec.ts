@@ -31,6 +31,26 @@ test.describe('navegar', () => {
     expect(nombres.slice(0, 3)).toEqual(['Fotos', 'Notas', 'Universidad']);
   });
 
+  test('recargar una carpeta no deja ninguna petición fallida en la consola', async ({ page }) => {
+    // Una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo: la web preguntaba por `/id?ruta=` y,
+    // como era una carpeta, el servidor contestaba 422 y el navegador apuntaba «Failed to load resource» en cada
+    // recarga. Ahora el servidor pone en el index.html lo que ya sabe de la ruta (`<meta name="atenea-que-es">`).
+    const quejas: string[] = [];
+    page.on('response', (respuesta) => {
+      if (respuesta.status() >= 400) quejas.push(`${respuesta.status()} ${respuesta.url()}`);
+    });
+    page.on('console', (mensaje) => {
+      if (mensaje.type() === 'error') quejas.push(`consola: ${mensaje.text()}`);
+    });
+
+    await page.goto('/archivos/Universidad/Matricula/2024');
+    await expect(page.getByRole('heading', { name: '2024', level: 1 })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole('heading', { name: '2024', level: 1 })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'notas.txt' })).toBeVisible();
+    expect(quejas).toEqual([]);
+  });
+
   test('entrar en una carpeta cambia la dirección y se puede recargar', async ({ page }) => {
     await page.goto('/archivos/');
     await page.getByRole('link', { name: 'Universidad' }).click();
@@ -120,14 +140,24 @@ test.describe('navegar', () => {
     await expect(detalles.locator('code', { hasText: `[doc: ${id}` })).toBeVisible();
     await expect(detalles).toContainText('Universidad');
 
-    // Los usos vienen vacíos hoy, y se dice por qué.
-    await expect(detalles).toContainText('Las citas las lleva la memoria');
+    // Los usos se los pide a la memoria (§6, v0.6), que no lo cita en ningún sitio: se dice y no que «no hay usos».
+    await expect(detalles).toContainText('Ninguna nota de la memoria lo cita todavía.');
 
     // Y se descarga con su nombre.
     const descarga = page.waitForEvent('download');
     await page.getByRole('link', { name: 'Descargar' }).click();
     const fichero = await descarga;
     expect(fichero.suggestedFilename()).toBe('tasa.pdf');
+  });
+
+  test('sin memoria no se inventan los usos: se dice que no está', async ({ page, baseURL }) => {
+    // La memoria es una pieza aparte y opcional (§2, §6): si no está instalada, la web lo dice y sigue. Con esta
+    // galleta, la memoria de juguete contesta 404, como una instalación que no la tiene.
+    await page.context().addCookies([{ name: 'atenea-pruebas-sin-memoria', value: '1', url: baseURL as string }]);
+    await page.goto('/archivos/Universidad/tasa.pdf');
+    const detalles = page.getByRole('region', { name: 'Detalles del archivo' });
+    await expect(detalles).toContainText('La memoria no está instalada o no ha contestado');
+    expect(await page.getByRole('heading', { name: 'tasa.pdf', level: 1 }).isVisible()).toBe(true);
   });
 
   test('una imagen se ve en la vista previa', async ({ page }) => {
@@ -324,8 +354,20 @@ test.describe('los errores se enseñan', () => {
     await expect(page.getByRole('link', { name: 'No debería crearse' })).toHaveCount(0);
   });
 
-  test('si la sesión ya no vale, se va a la página de entrar de la puerta', async ({ page, baseURL }) => {
+  test('la web también va firmada: sin la firma de la puerta, 401', async ({ page, baseURL }) => {
+    // El §3 no deja excepciones fuera de `/salud`: la web se sirve firmada, y la puerta firma también lo anónimo. Si
+    // la puerta no firma, el navegador recibe el 401 del contrato, no el HTML de la app.
     await page.context().addCookies([{ name: 'atenea-pruebas-sin-firma', value: '1', url: baseURL as string }]);
+    const respuesta = await page.goto('/archivos/');
+    expect(respuesta?.status()).toBe(401);
+    const cuerpo = (await respuesta?.json()) as { error: { codigo: string } };
+    expect(cuerpo.error.codigo).toBe('sin_firma');
+  });
+
+  test('si la sesión ya no vale, se va a la página de entrar de la puerta', async ({ page, baseURL }) => {
+    // La puerta firma la web pero la API ya no contesta: es lo que se ve cuando la sesión caduca, y la web lleva a la
+    // página de entrar, que es la de la puerta.
+    await page.context().addCookies([{ name: 'atenea-pruebas-sin-firma', value: 'api', url: baseURL as string }]);
     await page.goto('/archivos/');
     await expect(page).toHaveURL(`${baseURL}/`);
     await expect(page.getByRole('heading', { name: 'Atenea' })).toBeVisible();

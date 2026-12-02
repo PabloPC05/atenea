@@ -182,6 +182,21 @@ function carpetaSabida(ruta: string, carpetas: Set<string>): string {
   return carpetas.has(ruta) ? ruta : carpetaDe(ruta);
 }
 
+/**
+ * Lo que el servidor ya sabe de la ruta con la que se cargó la página: lo pone en el `index.html` (`<meta
+ * name="atenea-que-es">`), porque una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo y
+ * preguntarlo por la API deja un 422 en la consola cada vez que se recarga una carpeta.
+ */
+function carpetasQueDiceElServidor(): string[] {
+  const tipo = document.querySelector('meta[name="atenea-que-es"]')?.getAttribute('content') ?? '';
+  if (tipo !== 'carpeta') return [];
+  const { vista } = parsear(window.location.pathname, window.location.search);
+  return vista.tipo === 'ruta' ? [vista.ruta] : [];
+}
+
+/** Lo mismo, una vez: el `<meta>` que pone el servidor no cambia en toda la visita. */
+const CARPETAS_QUE_DICE_EL_SERVIDOR = carpetasQueDiceElServidor();
+
 // --- la aplicación -------------------------------------------------------------------------------------------
 
 export function App() {
@@ -210,7 +225,7 @@ export function App() {
   const entradaArchivos = useRef<HTMLInputElement>(null);
   const entradaCarpeta = useRef<HTMLInputElement>(null);
   /** Las carpetas que ya se saben carpetas: una dirección (`/archivos/<ruta>`) no distingue una carpeta de un archivo. */
-  const carpetasSabidas = useRef(new Set<string>());
+  const carpetasSabidas = useRef(new Set<string>(CARPETAS_QUE_DICE_EL_SERVIDOR));
 
   // La dirección no distingue una carpeta de un archivo (las dos son `/archivos/<ruta>`): manda lo que se está
   // viendo. Mientras carga, se usa lo que se pueda sacar de la dirección.

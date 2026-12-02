@@ -221,7 +221,7 @@ describe('los detalles de un archivo', () => {
     ruta_web: '/archivos/Universidad/tasa.pdf',
     cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]',
   };
-  const usos: Usos = { id: documento.id, documento, usos: [], nota: 'Las citas las lleva la memoria; esta respuesta estará vacía hasta que esté.' };
+  const usos: Usos = { usos: [], sinMemoria: false };
 
   test('enseña el ID, la ruta, la cita y deja copiarla', async () => {
     const escrito = vi.fn(async () => {});
@@ -230,7 +230,7 @@ describe('los detalles de un archivo', () => {
 
     expect(screen.getByText('f_7k2m9xqa')).toBeTruthy();
     expect(screen.getByText('[doc: f_7k2m9xqa · Universidad/tasa.pdf]')).toBeTruthy();
-    expect(screen.getByText(/Las citas las lleva la memoria/)).toBeTruthy();
+    expect(screen.getByText('Ninguna nota de la memoria lo cita todavía.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Copiar la cita' }));
     await screen.findByText('Copiado');
@@ -258,6 +258,32 @@ describe('los detalles de un archivo', () => {
     render(<Detalles documento={documento} usos={null} enlaces={[enlace]} />);
     expect(screen.getByText('No se han podido mirar los usos.')).toBeTruthy();
     expect(screen.getByText(/0 de 1 usos/)).toBeTruthy();
+  });
+
+  test('enseña los usos que da la memoria, con su nota y su línea (§6)', () => {
+    const conUsos: Usos = {
+      sinMemoria: false,
+      usos: [
+        {
+          nota: 'temas/universidad.md',
+          titulo: 'Universidad',
+          linea: 12,
+          texto: 'Fuentes: [doc: f_7k2m9xqa · Universidad/tasa.pdf]',
+          cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]',
+        },
+      ],
+    };
+    render(<Detalles documento={documento} usos={conUsos} enlaces={[]} />);
+    const linea = screen.getByText((_, elemento) => elemento?.tagName === 'LI' && (elemento.textContent ?? '').includes('temas/universidad.md'));
+    expect(linea.textContent).toContain('Universidad');
+    expect(linea.textContent).toContain('línea 12');
+    expect(linea.textContent).toContain('[doc: f_7k2m9xqa · Universidad/tasa.pdf]');
+  });
+
+  test('sin memoria, lo dice en vez de decir que no lo cita nadie', () => {
+    render(<Detalles documento={documento} usos={{ usos: [], sinMemoria: true }} enlaces={[]} />);
+    expect(screen.getByText(/La memoria no está instalada o no ha contestado/)).toBeTruthy();
+    expect(screen.queryByText('Ninguna nota de la memoria lo cita todavía.')).toBeNull();
   });
 
   test('si el índice aún no calculó el SHA-256, lo dice en vez de enseñar un hueco', () => {
