@@ -9,9 +9,9 @@
 // Nada de aquí sale de `127.0.0.1` (contrato §11: ni Apple, ni Gmail, ni nada de verdad).
 
 import { createServer as crearServidorHttp, request as peticionHttp } from 'node:http';
-import { createServer as crearServidorHttps } from 'node:https';
+import { createServer as crearServidorHttps, request as peticionHttps } from 'node:https';
 import { createServer as crearServidorH2 } from 'node:http2';
-import { connect as conectarTcp } from 'node:net';
+import { connect as conectarTcp, createServer as crearServidorTcp } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -78,16 +78,72 @@ export function pedirCrudo(ruta, { puerto, host = '127.0.0.1', metodo = 'GET', c
   });
 }
 
-/** Un puerto libre de verdad, preguntándole al sistema. */
-export function puertoLibre() {
+/**
+ * `cuantos` puertos libres de verdad, preguntándole al sistema. Se piden todos a la vez y se sueltan juntos, para no
+ * recibir el mismo dos veces.
+ */
+export async function puertosLibres(cuantos = 1) {
+  const servidores = [];
+  try {
+    for (let i = 0; i < cuantos; i += 1) {
+      const servidor = crearServidorTcp();
+      await new Promise((resolver, rechazar) => {
+        servidor.once('error', rechazar);
+        servidor.listen(0, '127.0.0.1', resolver);
+      });
+      servidores.push(servidor);
+    }
+    return servidores.map((servidor) => servidor.address().port);
+  } finally {
+    await Promise.all(servidores.map((servidor) => new Promise((resolver) => servidor.close(resolver))));
+  }
+}
+
+/** Una petición HTTP con los bytes tal cual en la respuesta (para comparar un sha256 o ver una página). */
+export async function pedirBytes(url, { metodo = 'GET', cuerpo = null, cabeceras = {}, plazoMs = 30_000 } = {}) {
+  const opciones = { method: metodo, headers: { ...cabeceras }, signal: AbortSignal.timeout(plazoMs), redirect: 'manual' };
+  if (cuerpo !== null) opciones.body = cuerpo;
+  const respuesta = await fetch(url, opciones);
+  const bytes = Buffer.from(await respuesta.arrayBuffer());
+  const texto = bytes.length < 2_000_000 ? bytes.toString('utf8') : '';
+  let json = null;
+  try {
+    json = texto.length > 0 ? JSON.parse(texto) : null;
+  } catch {
+    json = null;
+  }
+  return { estado: respuesta.status, cabeceras: respuesta.headers, bytes, texto, json };
+}
+
+/**
+ * Una petición **por el proxy con HTTPS** (el certificado es de juguete, así que no se comprueba), con el nombre de la
+ * instalación en `Host` y en el SNI: lo que hace un navegador cuando abre un enlace compartido.
+ */
+export function pedirPorElProxy(ruta, { puerto, metodo = 'GET', cabeceras = {}, cuerpo = null, plazoMs = 15_000 } = {}) {
   return new Promise((resolver, rechazar) => {
-    const servidor = conectarTcp({ host: '127.0.0.1', port: 0 });
-    servidor.on('error', rechazar);
-    servidor.on('connect', () => {
-      const { port } = servidor.address();
-      servidor.end();
-      resolver(port);
-    });
+    const peticion = peticionHttps(
+      {
+        host: '127.0.0.1',
+        port: puerto,
+        servername: 'atenea.ejemplo.com',
+        rejectUnauthorized: false,
+        method: metodo,
+        path: ruta,
+        headers: { host: `atenea.ejemplo.com:${puerto}`, ...cabeceras },
+        timeout: plazoMs,
+      },
+      (respuesta) => {
+        const trozos = [];
+        respuesta.on('data', (trozo) => trozos.push(trozo));
+        respuesta.on('end', () => {
+          const bytes = Buffer.concat(trozos);
+          resolver({ estado: respuesta.statusCode ?? 0, cabeceras: respuesta.headers, bytes, texto: bytes.toString('utf8') });
+        });
+      },
+    );
+    peticion.on('timeout', () => peticion.destroy(new Error('plazo agotado')));
+    peticion.on('error', rechazar);
+    peticion.end(cuerpo);
   });
 }
 

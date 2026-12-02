@@ -31,12 +31,14 @@ import {
   pedirCrudo,
 } from './medio.mjs';
 import { CERTIFICADO, CLAVE } from './certificado-juguete.mjs';
+import { ampliacion } from './ampliacion.mjs';
 import {
   ORIGEN,
   PUERTOS,
   arrancarPiezas,
   codigoDeArranque,
   construirPiezas,
+  elegirPuertos,
   esperarArranque,
   parar,
   prepararInstalacion,
@@ -96,6 +98,8 @@ const PUNTOS = opciones.puntos ? new Set(String(opciones.puntos).split(',').map(
 const CONSERVAR = opciones.conservar === '1' || opciones.conservar === 'true';
 const SIN_CONSTRUIR = opciones['sin-construir'] === '1';
 const SALIDA_JSON = opciones.json ?? null;
+// Por defecto, puertos que da el sistema (en la máquina trabajan otros a la vez); `--puertos=contrato` pide los 879x.
+const PUERTOS_LIBRES = opciones.puertos !== 'contrato';
 
 /* ---------------------------------------------------------------------------------------------------------- */
 /* El informe de la prueba                                                                                     */
@@ -187,6 +191,8 @@ let instalacion = null;
 async function preparar() {
   seccion('preparación: las piezas y lo que se imita de fuera');
   log(`· árbol de trabajo: ${trabajo}`);
+  await elegirPuertos({ libres: PUERTOS_LIBRES });
+  log(`· puertos (${PUERTOS_LIBRES ? 'libres, los dio el sistema' : 'los del contrato'}): puerta ${PUERTOS.puerta}, correo ${PUERTOS.correo}, archivos ${PUERTOS.archivos}, memoria ${PUERTOS.memoria}, proxy HTTPS ${PUERTOS.proxy}`);
 
   for (const nombre of ['puerta', 'comando', 'correo', 'archivos', 'memoria']) {
     const pieza = await prepararPieza({ nombre, fuente: PIEZAS[nombre], trabajo, log });
@@ -256,7 +262,7 @@ async function levantar() {
   };
 
   const puerta = await salud('puerta', `http://127.0.0.1:${PUERTOS.puerta}/salud`, true);
-  bien('la puerta contesta /salud en el 8790 del contrato', pretty(puerta.respuesta));
+  bien(`la puerta contesta /salud en su puerto (${PUERTOS.puerta})`, pretty(puerta.respuesta));
 
   const apps = [
     ['correo', `http://127.0.0.1:${PUERTOS.correo}/salud`],
@@ -325,6 +331,7 @@ async function dueno(codigoArranque) {
       `--url=${ORIGEN}`,
       `--codigo-arranque=${codigoArranque}`,
       `--playwright=${playwright}`,
+      '--extras=5',
       ...(bibliotecas ? [`--bibliotecas=${bibliotecas}`] : []),
     ],
     { cwd: __dirname, plazoMs: 240_000 },
@@ -410,7 +417,19 @@ async function emparejar(datosDueno) {
     }
   }
 
-  return { clave, claveLector, archivoClave, sujeto };
+  // Los cinco agentes del punto 10: los códigos caducan a los 5 minutos, así que se canjean ya.
+  const agentes = [];
+  for (const [i, extra] of (datosDueno.codigosExtra ?? []).entries()) {
+    const r = await pedir(`${base}/api/v1/dispositivos/emparejar`, {
+      metodo: 'POST',
+      cuerpo: JSON.stringify({ codigo: extra.codigo, nombre: `agente ${i + 1} de la prueba` }),
+    });
+    if (r.estado === 201 && r.json?.clave) agentes.push({ clave: r.json.clave, sujeto: r.json.sujeto, nombre: r.json.nombre, permisos: r.json.permisos });
+    else mal(`emparejar el agente extra ${i + 1}`, `HTTP ${r.estado} ${pretty(r)}`);
+  }
+  if (agentes.length > 0) bien(`emparejar ${agentes.length} agentes más para el punto 10, cada uno con sus permisos`, agentes.map((a) => `${a.nombre}: ${[].concat(a.permisos).join(',')}`).join(' · '));
+
+  return { clave, claveLector, archivoClave, sujeto, agentes };
 }
 
 /* ------------------------------------------------ punto 4 ------------------------------------------------- */
@@ -973,7 +992,7 @@ function resumen() {
 }
 
 async function main() {
-  // `--puntos=1,2,3` para correr solo algunos; sin él, los seis.
+  // `--puntos=1,2,3` para correr solo algunos; sin él, los diez.
   const filtro = (numero) => !PUNTOS || PUNTOS.has(String(numero));
   // Un punto que se rompe no se lleva por delante los siguientes: se apunta y se sigue.
   const intentar = async (nombre, fn) => {
@@ -991,6 +1010,12 @@ async function main() {
     const agente = filtro('3') ? (await intentar('emparejar un agente', () => emparejar(datosDueno))) ?? {} : {};
     if (filtro('4')) await intentar('con el comando `atenea`', () => conElComando(agente));
     if (filtro('5')) await intentar('eventos y avisos', () => eventosYAvisos(agente));
+    // Los puntos 7 a 10 (la ampliación) van antes del 6: el 6 acaba parando Archivos para ver que la puerta sigue con las demás.
+    const mas = ampliacion(contextoAmpliado());
+    if (filtro('7')) await intentar('los enlaces compartidos', () => mas.enlaces(agente));
+    if (filtro('8')) await intentar('enviar correo', () => mas.envios(agente));
+    if (filtro('9')) await intentar('recuperar la passkey', () => mas.recuperacion({ ...agente, codigoArranque }));
+    if (filtro('10')) await intentar('varios a la vez', () => mas.varios(agente));
     if (filtro('6')) await intentar('lo que no debe pasar', () => loQueNoDebePasar(agente));
   } finally {
     const final = resumen();
@@ -1002,6 +1027,28 @@ async function main() {
       log(`\n· se conserva el árbol de trabajo en ${trabajo}`);
     }
   }
+}
+
+/** Lo que necesitan los puntos 7 a 10 (`ampliacion.mjs`) del guion: sus utilidades y lo que se levantó. */
+function contextoAmpliado() {
+  return {
+    opciones,
+    bien,
+    mal,
+    noSePudo,
+    apuntar,
+    seccion,
+    log,
+    unaLinea,
+    pretty,
+    porLaPuerta,
+    ejecutar,
+    ejecutarComando,
+    piezas: () => piezas,
+    juguetes: () => juguetes,
+    instalacion: () => instalacion,
+    procesos: () => procesos,
+  };
 }
 
 /** Levantar sin comprobar el punto 1 (cuando se pide `--puntos` sin él), pero con todo en pie. */

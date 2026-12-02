@@ -14,7 +14,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { esperar, esperarA, pedir } from './medio.mjs';
+import { esperar, esperarA, pedir, puertosLibres } from './medio.mjs';
 
 /* ---------------------------------------------------------------------------------------------------------- */
 /* Traer las piezas                                                                                            */
@@ -126,10 +126,35 @@ export async function construirPiezas(piezas, { log = () => {}, sinConstruir = f
 // Los del contrato (§3) y, además, el del proxy de juguete: hace falta un nombre y un puerto para que el
 // navegador pueda registrar passkeys (`https://atenea.ejemplo.com:<puerto>`), y el origen de la puerta lleva
 // el puerto tal cual para que el `origin` de WebAuthn cuadre con el que manda el navegador.
-export const PUERTOS = { puerta: 8790, correo: 8791, archivos: 8792, memoria: 8781, memoriaMcp: 8782, proxy: 8443 };
+export const PUERTOS_DEL_CONTRATO = { puerta: 8790, correo: 8791, archivos: 8792, memoria: 8781, memoriaMcp: 8782, proxy: 8443 };
+
+/**
+ * Los puertos de esta ejecución. Son un objeto que se queda como está: `elegirPuertos` cambia sus valores y los que
+ * lo importaron los ven.
+ */
+export const PUERTOS = { ...PUERTOS_DEL_CONTRATO };
 
 /** El origen público de esta instalación de juguete: el que va en la puerta, en Archivos y en Correo. */
-export const ORIGEN = `https://atenea.ejemplo.com:${PUERTOS.proxy}`;
+export let ORIGEN = `https://atenea.ejemplo.com:${PUERTOS.proxy}`;
+
+/**
+ * Elige los puertos: los del contrato (`libres: false`) o, por defecto, unos que el sistema da libres, porque en la
+ * máquina trabajan otros a la vez y los 879x fijos se pisarían. Hay que llamarla antes de escribir ninguna
+ * configuración.
+ */
+export async function elegirPuertos({ libres = true } = {}) {
+  if (libres) {
+    const nombres = Object.keys(PUERTOS_DEL_CONTRATO);
+    const dados = await puertosLibres(nombres.length);
+    nombres.forEach((nombre, i) => {
+      PUERTOS[nombre] = dados[i];
+    });
+  } else {
+    Object.assign(PUERTOS, PUERTOS_DEL_CONTRATO);
+  }
+  ORIGEN = `https://atenea.ejemplo.com:${PUERTOS.proxy}`;
+  return { ...PUERTOS };
+}
 
 /** Una clave compartida: 32 bytes al azar en hexadecimal, en un archivo 0600. */
 function claveEnArchivo(ruta) {
@@ -183,7 +208,9 @@ export async function prepararInstalacion({ trabajo, piezas, juguetes, log = () 
         remitentes: [{ name: 'Ana', address: 'ana@ejemplo.com' }],
         config: {
           imap: { host: '127.0.0.1', puerto: juguetes.imap.puerto, tls: false, usuario: 'ana@ejemplo.com', clave: { fichero: 'cuenta-ana.clave' } },
-          smtp: { host: '127.0.0.1', puerto: juguetes.smtp.puerto, tls: false },
+          // El SMTP de juguete es en claro: `exigirTls: false` es el interruptor que Correo tiene para pruebas (por defecto
+          // un envío exige TLS y falla si el servidor no lo ofrece).
+          smtp: { host: '127.0.0.1', puerto: juguetes.smtp.puerto, tls: false, exigirTls: false },
         },
       },
     ],
@@ -232,12 +259,19 @@ export async function prepararInstalacion({ trabajo, piezas, juguetes, log = () 
     datos: datosPuerta,
     origen: ORIGEN,
     apps: [
-      { nombre: 'correo', url: `http://127.0.0.1:${PUERTOS.correo}`, claveArchivo: rutaClave.correo },
+      // Lo público de cada app, como en `puerta.ejemplo.json`: la vuelta del consentimiento de Correo y los enlaces
+      // compartidos de Archivos (con `PUT`, para los de subida).
+      {
+        nombre: 'correo',
+        url: `http://127.0.0.1:${PUERTOS.correo}`,
+        claveArchivo: rutaClave.correo,
+        rutasPublicas: ['/api/v1/correo/oauth/volver'],
+      },
       {
         nombre: 'archivos',
         url: `http://127.0.0.1:${PUERTOS.archivos}`,
         claveArchivo: rutaClave.archivos,
-        rutasPublicas: ['/api/v1/archivos/compartido/*', '/archivos/compartido/*'],
+        rutasPublicas: [{ ruta: '/api/v1/archivos/compartido/*', metodos: ['GET', 'HEAD', 'PUT'] }, '/archivos/compartido/*'],
       },
       { nombre: 'memoria', url: `http://127.0.0.1:${PUERTOS.memoria}`, claveArchivo: rutaClave.memoria },
     ],
@@ -379,6 +413,8 @@ export async function arrancarPiezas({ piezas, instalacion, registro, log = () =
       // Cada cuánto mira el buzón: con el IDLE del proveedor de juguete no hace falta más, y así la prueba
       // no espera cinco minutos a ver un correo nuevo.
       ATENEA_CORREO_CADA_IMAP: '3000',
+      // El reloj de los envíos retenidos (los de «deshacer»): cada segundo, para no esperar de más.
+      ATENEA_CORREO_ENVIOS: '1000',
       ATENEA_CORREO_RETENCION: '0',
       ATENEA_CORREO_WEB: join(piezas.correo.dir, 'web', 'dist'),
     },
