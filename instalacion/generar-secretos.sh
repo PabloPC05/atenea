@@ -10,6 +10,11 @@
 #   clave-archivos    la clave entre la puerta y `atenea-archivos`    (Docker: /run/secrets/clave_archivos)
 #   clave-memoria     la clave entre la puerta y `atenea-memoria`     (Docker: /run/secrets/clave_memoria)
 #
+# Permisos: la carpeta en 0700 (solo tú entras) y cada archivo en 0644. Los contenedores corren con su propio usuario (el 10001
+# de la puerta y la memoria, el 1000 de `node` en el correo y los archivos), que no es el tuyo: un archivo en 0600 suyo no lo
+# podrían leer (EACCES y la puerta en bucle de reinicio). Docker monta cada archivo tal cual, sin cambiarle dueño ni modo, y
+# llega a él aunque tú no dejes pasar a nadie por la carpeta: quien no es tú no llega a leerlos desde la máquina.
+#
 # Lo que NO crea (son tuyas, cada instalación las suyas):
 #   apns-clave.p8     la clave de APNs, si quieres avisos al iPhone (contrato §8)
 
@@ -38,7 +43,7 @@ crear_clave() {
 		fi
 		echo "hecho: $archivo (32 bytes al azar, en hexadecimal)"
 	fi
-	chmod 600 "$archivo"
+	chmod 644 "$archivo"
 }
 
 crear_clave clave-correo
@@ -46,8 +51,8 @@ crear_clave clave-archivos
 crear_clave clave-memoria
 
 if [ -f "$carpeta/apns-clave.p8" ]; then
-	chmod 600 "$carpeta/apns-clave.p8"
-	echo "apns-clave.p8 estaba: permisos 600"
+	chmod 644 "$carpeta/apns-clave.p8"
+	echo "apns-clave.p8 estaba: permisos 644 (la carpeta, 700: solo tú llegas a ella)"
 else
 	echo "sin avisos al iPhone: si los quieres, deja la clave .p8 de APNs en $carpeta/apns-clave.p8"
 fi
