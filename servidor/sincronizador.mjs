@@ -196,6 +196,8 @@ export function crearSincronizador({
             de_correo: partirDe(cab("from")).correo,
             para: m.payload?.headers?.find(h => h.name.toLowerCase() === "to")?.value ?? null,
             cc: m.payload?.headers?.find(h => h.name.toLowerCase() === "cc")?.value ?? null,
+            // El `Reply-To`: a quién va «responder». Sin la cabecera es `""` (= «no lo trae»); `null` queda para «no se sabe».
+            responder_a: cab("reply-to") ?? "",
             fecha: Number(m.internalDate ?? ahora()),
             extracto: String(m.snippet ?? "").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"),
             leido: !etiquetas.includes("UNREAD"),
@@ -478,6 +480,8 @@ export function crearSincronizador({
             asunto: cab("subject") ?? "",
             de_nombre: nombre, de_correo: correo,
             para: cab("to"), cc: cab("cc"),
+            // El `Reply-To`: a quién va «responder». Sin la cabecera es `""` (= «no lo trae»); `null` queda para «no se sabe».
+            responder_a: cab("reply-to") ?? "",
             // La fecha: la que da el servidor (INTERNALDATE) o, si no, la de la cabecera `Date`; nunca «ahora» si se sabe.
             fecha: msg.fecha ?? fechaDeCabecera(cab("date")) ?? ahora(),
             extracto: "",
@@ -515,7 +519,7 @@ export function crearSincronizador({
     async function pasadaCarpeta(cuenta, cli, ficha, { nuevos, cambios }) {
         const guardada = almacen.carpetas(cuenta.id).find(c => c.ruta === ficha.ruta) ?? {};
         const sel = await cli.abrir(ficha.ruta, { escritura: false });
-        const cabeceras = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "References", "In-Reply-To"];
+        const cabeceras = ["From", "To", "Cc", "Reply-To", "Subject", "Date", "Message-ID", "References", "In-Reply-To"];
         const primeraVez = !guardada.uid_validez;
         const cambioDeNumeracion = !primeraVez && guardada.uid_validez !== sel.uidValidez;
         if (primeraVez || cambioDeNumeracion) {

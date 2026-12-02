@@ -22,7 +22,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { interpretarConsulta, lista, USOS_MOVER, corto, idGmail, randomHex } from "./almacen.mjs";
+import { interpretarConsulta, lista, USOS_MOVER, corto, idGmail, randomHex, direccionesDeTexto } from "./almacen.mjs";
 import { partirDe } from "./sincronizador.mjs";
 import { citaDe, idDeCorreo, normalizarMessageId } from "./ids.mjs";
 // Quién decide si una petición pide marcar como leído: la misma función para el permiso y para marcar de verdad.
@@ -139,6 +139,55 @@ export function direccionesDe(valor) {
         } else lista = t ? t.split(/,\s*(?![^<]*>)/) : [];
     }
     return (Array.isArray(lista) ? lista : lista ? [lista] : []).map(uno).filter(Boolean);
+}
+
+/**
+ * Direcciones de cualquier forma → siempre `[{ name, address }]`: cadenas («a@x», «Ana <a@x>», «a@x, b@y», un grupo), objetos
+ * `{ name, address }` o `{ nombre, correo }`, listas que mezclen todo eso, o el JSON de una lista. Es la forma única de `para`, `cc`
+ * y `cco` al salir (`preparar`) y la que aceptan al entrar (`enviar`, `responder`, `reenviar`). Con `invalidos` (una lista) se
+ * apunta lo que no era una dirección, para que quien envía lo sepa en vez de mandar el correo sin esa persona.
+ */
+export function comoDirecciones(valor, invalidos = null) {
+    const salida = [];
+    const poner = v => {
+        if (v === null || v === undefined || v === "") return;
+        if (Array.isArray(v)) {
+            for (const x of v) poner(x);
+            return;
+        }
+        if (typeof v === "string") {
+            const texto = v.trim();
+            if (texto.startsWith("[")) {
+                try {
+                    const json = JSON.parse(texto);
+                    if (Array.isArray(json)) return poner(json);
+                } catch {
+                    /* no era JSON: una cabecera cruda que empieza por «[» */
+                }
+            }
+            salida.push(...direccionesDeTexto(texto, invalidos));
+            return;
+        }
+        if (typeof v === "object") {
+            const address = String(v.address ?? v.correo ?? "").trim();
+            if (address.includes("@") && !/\s/.test(address)) salida.push({ name: String(v.name ?? v.nombre ?? "").trim(), address });
+            else invalidos?.push(JSON.stringify(v));
+        }
+    };
+    poner(valor);
+    return salida;
+}
+
+/** Sin repetir (sin mirar mayúsculas), la primera vez que sale; si una repetida trae nombre y la primera no, se le queda el nombre. */
+function sinRepetir(direcciones) {
+    const vistas = new Map();
+    for (const d of direcciones) {
+        const clave = d.address.toLowerCase();
+        const antes = vistas.get(clave);
+        if (!antes) vistas.set(clave, { name: d.name ?? "", address: d.address });
+        else if (!antes.name && d.name) antes.name = d.name;
+    }
+    return [...vistas.values()];
 }
 
 /** Lo obligatorio de cada acción, para contestar «falta X» en vez de un error de dentro. */
@@ -563,6 +612,18 @@ export function crearMotor({
         };
     }
 
+    /** El mensaje entero (RFC 822) de un correo, pedido a su proveedor. */
+    async function fuenteDeMensaje(cuenta, f) {
+        const abierto = await abrir(cuenta);
+        try {
+            if (abierto.gmail) return await abierto.gmail.fuente(f.gid);
+            if (f.ruta) await abierto.imap.abrir(f.ruta, { escritura: false });
+            return await abierto.imap.fuente(f.uid);
+        } finally {
+            await abierto.cerrar();
+        }
+    }
+
     /** Se asegura de que el cuerpo de un mensaje está en la copia; si no, lo baja del proveedor y lo guarda. */
     async function asegurarCuerpo(f) {
         if (f.cuerpo_ok) return f;
@@ -570,17 +631,7 @@ export function crearMotor({
         if (!cuenta) return f;
         const { analizar } = await mime();
         try {
-            const abierto = await abrir(cuenta);
-            let fuente;
-            try {
-                if (abierto.gmail) fuente = await abierto.gmail.fuente(f.gid);
-                else {
-                    if (f.ruta) await abierto.imap.abrir(f.ruta, { escritura: false });
-                    fuente = await abierto.imap.fuente(f.uid);
-                }
-            } finally {
-                await abierto.cerrar();
-            }
+            const fuente = await fuenteDeMensaje(cuenta, f);
             if (!fuente?.length) return f;
             const analizado = analizar(fuente);
             const adjuntos = (analizado.adjuntos ?? []).map(x => ({
@@ -591,7 +642,9 @@ export function crearMotor({
             almacen.actualizarMensaje(f.id, {
                 cuerpo_texto: texto, cuerpo_html: analizado.html ?? null, adjuntos: JSON.stringify(adjuntos),
                 extracto: texto.replace(/\s+/g, " ").trim().slice(0, 220), cuerpo_ok: 1,
-                con_adjuntos: adjuntos.some(x => !x.enLinea) ? 1 : 0
+                con_adjuntos: adjuntos.some(x => !x.enLinea) ? 1 : 0,
+                // Con el mensaje entero a mano, el `Reply-To` se aprovecha (una copia de antes no lo tenía).
+                ...(f.responder_a === null || f.responder_a === undefined ? { responder_a: analizado.cabeceras["reply-to"] ?? "" } : {})
             });
             return almacen.mensaje(f.id) ?? f;
         } catch (e) {
@@ -1008,17 +1061,48 @@ export function crearMotor({
         contenido: Buffer.from(a.base64 ?? a.bytes ?? "", "base64")
     }));
 
+    /**
+     * Los adjuntos de una petición, con sus bytes. Cada uno es `{ nombre, tipo, base64 }` (lo de siempre) o una **referencia**
+     * `{ de, indice }` al adjunto de un correo que ya está en la copia (`nombre` y `tipo` son opcionales y mandan sobre los del
+     * original): así reenviar no obliga a bajar los bytes y volver a subirlos, y el servidor es quien lee el adjunto, no quien llama.
+     * Una referencia a algo que no hay es un error claro **antes** de mandar nada.
+     */
+    async function resolverAdjuntos(adjuntos) {
+        if (adjuntos === undefined || adjuntos === null) return [];
+        if (!Array.isArray(adjuntos)) throw new FalloApi("`adjuntos` es una lista de { nombre, tipo, base64 } o de { de, indice }", 2);
+        const salida = [];
+        for (const a of adjuntos) {
+            if (a === null || typeof a !== "object") throw new FalloApi("cada adjunto es un objeto: { nombre, tipo, base64 } o { de, indice }", 2);
+            if (a.de === undefined || a.de === null || a.de === "") {
+                salida.push(a);
+                continue;
+            }
+            const indice = Number(a.indice);
+            if (!Number.isInteger(indice) || indice < 0) throw new FalloApi(`el adjunto de «${a.de}» necesita su «indice» (0, 1, 2…)`, 2);
+            const original = exigirMensaje(a.de);
+            const { ficha, contenido } = await contenidoAdjunto(original, indice);
+            salida.push({ nombre: a.nombre ?? ficha.nombre, tipo: a.tipo ?? ficha.tipo, base64: contenido.toString("base64") });
+        }
+        return salida;
+    }
+
+    /** Las direcciones de una petición al `{ nombre, correo }` del compositor de MIME; lo que no es una dirección es un error. */
+    function paraMime(valor, campo) {
+        const malas = [];
+        const direcciones = comoDirecciones(valor, malas);
+        if (malas.length) throw new FalloApi(`«${malas[0]}» no es una dirección de correo (en «${campo}»)`, 2);
+        return direcciones.map(d => ({ nombre: d.name, correo: d.address }));
+    }
+
     /** Compone el mensaje (MIME) con el permiso de la cuenta. */
     async function componer(cuenta, { de, para, cc, cco, asunto, texto, html, adjuntos, enRespuestaA, referencias, messageId }) {
         const { construir } = await mime();
         const remitente = typeof de === "object" ? de : remitenteDe(cuenta, de);
         return construir({
             de: { nombre: remitente.nombre, correo: remitente.correo },
-            para: (para ?? []).map(x => (typeof x === "string" ? partirDe(x) : x)),
-            cc: (cc ?? []).map(x => (typeof x === "string" ? partirDe(x) : x)),
-            cco: (cco ?? []).map(x => (typeof x === "string" ? partirDe(x) : x)),
+            para: paraMime(para, "para"), cc: paraMime(cc, "cc"), cco: paraMime(cco, "cco"),
             asunto: asunto ?? "", texto: texto ?? "", html,
-            adjuntos: adjuntosDe(adjuntos),
+            adjuntos: adjuntosDe(await resolverAdjuntos(adjuntos)),
             enRespuestaA, referencias, messageId
         });
     }
@@ -1084,7 +1168,7 @@ export function crearMotor({
     };
 
     /** Los destinatarios de un envío, como `{ nombre, correo }` (lo que espera el compositor y lo que se guarda). */
-    const destinatariosDe = a => [...lista(a.para), ...lista(a.cc), ...lista(a.cco)].map(partirDe).filter(d => d.correo);
+    const destinatariosDe = a => [...paraMime(a.para, "para"), ...paraMime(a.cc, "cc"), ...paraMime(a.cco, "cco")];
 
     /** `mime.mjs` ya cargado para lo que tiene que ser síncrono (indexar un enviado no puede esperar a un `import`). */
     let mimeListo = null;
@@ -1376,6 +1460,8 @@ export function crearMotor({
         const { construir } = await mime();
         const remitente = remitenteDe(cuenta, a.de);
         const messageId = messageIdDe(remitente.correo, a.message_id);
+        // Los adjuntos por referencia se leen **antes** de crear nada: una referencia mala no deja un envío a medias.
+        const adjuntosEnviar = await resolverAdjuntos(a.adjuntos);
         /**
          * La `Idempotency-Key` de esta petición: el envío se crea **con** ella, en la misma transacción, así que o quedan las dos
          * cosas o ninguna (`guardarEnvioConClave`). Si el proceso se muere, el reintento con la misma clave devuelve este envío y
@@ -1394,8 +1480,8 @@ export function crearMotor({
         };
         const fuente = construir({
             de: { nombre: remitente.nombre, correo: remitente.correo },
-            para: lista(a.para).map(partirDe), cc: lista(a.cc).map(partirDe), cco: lista(a.cco).map(partirDe),
-            asunto: a.asunto ?? "", texto: a.texto ?? "", html: a.html, adjuntos: adjuntosDe(a.adjuntos),
+            para: paraMime(a.para, "para"), cc: paraMime(a.cc, "cc"), cco: paraMime(a.cco, "cco"),
+            asunto: a.asunto ?? "", texto: a.texto ?? "", html: a.html, adjuntos: adjuntosDe(adjuntosEnviar),
             enRespuestaA: a.en_respuesta_a, referencias: a.referencias, messageId
         });
         const idC = idDeCorreo({ messageId });
@@ -1850,45 +1936,152 @@ export function crearMotor({
         return { hechos: [idC], errores: [] };
     }
 
+    /** Todas las direcciones propias, en minúsculas: las de **todas** las cuentas y las de sus remitentes (alias). */
+    function direccionesPropias() {
+        const propias = new Set();
+        for (const c of almacen.cuentas()) {
+            for (const x of [c.correo, ...(c.remitentes ?? []).map(r => r?.address ?? r?.correo ?? r)]) {
+                if (typeof x === "string" && x.trim()) propias.add(x.trim().toLowerCase());
+            }
+        }
+        return propias;
+    }
+
+    /**
+     * La copia de antes no guardaba el `Reply-To` (`responder_a` a `NULL`: «no se sabe»): la primera vez que hace falta se lo pregunta
+     * al proveedor y se queda apuntado. Si no se puede (sin conexión), se contesta como si no lo trajera: se responde a quien lo
+     * escribió, que es lo que pasaba antes y nunca es a un tercero.
+     */
+    async function asegurarResponderA(f) {
+        if (f.responder_a !== null && f.responder_a !== undefined) return f;
+        const cuenta = cuentaDeMensaje(f);
+        if (!cuenta) return f;
+        try {
+            const fuente = await fuenteDeMensaje(cuenta, f);
+            if (!fuente?.length) return f;
+            const { analizar } = await mime();
+            almacen.actualizarMensaje(f.id, { responder_a: analizar(fuente).cabeceras["reply-to"] ?? "" });
+            return almacen.mensaje(f.id) ?? f;
+        } catch (e) {
+            log("no pude saber el Reply-To de un correo", { id: f.id, error: e.message });
+            return f;
+        }
+    }
+
     /**
      * `preparar`: lo que hace falta para contestar o reenviar (a quién, con qué asunto, el original citado y el hilo), sacado de la
      * copia. La ventana compone el texto; aquí no se envía nada.
+     *
+     * A quién va, con `para` y `cc` **siempre** como `[{ name, address }]` (también vacíos) y `cco` siempre vacío:
+     *  - **Responder**: a `Reply-To` si lo hay (y no es una dirección tuya) y, si no, a `From`; a nadie más. Si el correo lo mandaste
+     *    tú (su `From` es una de tus direcciones, de cualquier cuenta), a quien se lo mandaste (su `Para`).
+     *  - **Responder a todos** (`a_todos`): además, los demás de `Para` y `Cc`. Nunca una dirección tuya (de **ninguna** cuenta ni
+     *    alias), sin repetir (sin mirar mayúsculas) y quien ya está en `Para` no sale otra vez en `Cc`.
+     *  - **Reenviar**: sin nadie; lo pone el dueño.
+     * `deSugerido` es **tu** dirección con la que contestar (la que recibió el correo, o desde la que lo mandaste), no la del remitente.
      */
     async function preparar(a = {}) {
-        const f = await asegurarCuerpo(exigirMensaje(a.id));
+        const f = await asegurarResponderA(await asegurarCuerpo(exigirMensaje(a.id)));
         const cuenta = cuentaDeMensaje(f);
         const modo = a.modo === "reenviar" ? "reenviar" : "responder";
-        const propias = new Set([cuenta?.correo, ...(cuenta?.remitentes ?? []).map(r => r.address ?? r)].filter(Boolean).map(x => String(x).toLowerCase()));
-        // Las direcciones de la copia son `{ name, address }` (lo que dan Gmail e IMAP y lo que se guarda) o cadenas: hay que sacar
-        // el correo de las dos formas, que es lo que hacía que el filtro no quitara nada (comprobación de la web de Correo, 5).
-        const correoDeLaEntrada = x => (typeof x === "string" ? partirDe(x).correo : (x?.address ?? x?.correo ?? null));
-        const noEsPropia = x => {
-            const correo = correoDeLaEntrada(x);
-            return !correo || !propias.has(String(correo).toLowerCase());
-        };
-        const para = lista(f.para).filter(noEsPropia);
-        const cc = lista(f.cc).filter(noEsPropia);
-        const de = partirDe(f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo);
-        // A quién se responde: el que lo mandó, si no es una dirección propia. Caer siempre en `de` ponía **tu** dirección en «Para»
-        // al responder a un correo que salió de tu buzón (o cuyo único destinatario eras tú): la web lo enseñaba y se podía mandar así
-        // (comprobación de la web de Correo, hallazgo 5). Si no queda nadie a quien responder, `para` va vacío y lo pone el dueño.
-        // Sin remitente (`From` ausente o ilegible) no hay a quién contestar: la lista va vacía, no con un `null` dentro (que en
-        // `enviar` acababa en «falta a quién enviarlo» y en la web, en «null» —comprobación del PR #2, 3.4—).
-        const destinatario = para.length ? para : (de.correo && noEsPropia(de.correo) ? [de.correo] : []);
+        const propias = direccionesPropias();
+        const esPropia = d => propias.has(String(d.address).toLowerCase());
+        const ajenas = valor => comoDirecciones(valor).filter(d => !esPropia(d));
+        // `de_correo` es la dirección sola; si alguna copia guardó «Nombre <a@x>» entero, también se entiende.
+        const de = f.de_correo
+            ? (/[<\s]/.test(String(f.de_correo)) ? comoDirecciones(f.de_correo)[0] : comoDirecciones({ name: f.de_nombre ?? "", address: f.de_correo })[0]) ?? null
+            : null;
+        const loMandeYo = Boolean(de && esPropia(de));
+        const paraOriginal = comoDirecciones(f.para);
+        const ccOriginal = comoDirecciones(f.cc);
+        // Sin remitente (`From` ausente o ilegible) y sin `Reply-To` no hay a quién contestar: la lista va vacía (que lo ponga el
+        // dueño), no con un `null` dentro (en `enviar` acababa en «falta a quién enviarlo» y en la web, en «null»).
+        const aQuien = loMandeYo ? ajenas(paraOriginal) : (() => {
+            const respuesta = ajenas(f.responder_a);
+            return respuesta.length ? respuesta : (de ? [de] : []);
+        })();
+        const todos = modo === "responder" && Boolean(a.a_todos);
+        const para = modo === "reenviar" ? [] : sinRepetir([...aQuien, ...(todos ? ajenas(paraOriginal) : [])]);
+        const enPara = new Set(para.map(d => d.address.toLowerCase()));
+        const cc = modo === "reenviar" || !todos ? [] : sinRepetir(ajenas(ccOriginal)).filter(d => !enPara.has(d.address.toLowerCase()));
+        // Tu dirección para contestar: si lo mandaste tú, la tuya; si no, la primera tuya a la que iba dirigido, y si te llegó por
+        // copia oculta o por una lista, la de la cuenta.
+        const deSugerido = loMandeYo
+            ? de.address
+            : ([...paraOriginal, ...ccOriginal].find(esPropia)?.address ?? cuenta?.correo ?? null);
         const fecha = new Date(f.fecha).toUTCString();
-        const citado = `${modo === "reenviar" ? "" : `El ${fecha}, ${de.nombre ?? de.correo} escribió:`}\n${String(f.cuerpo_texto ?? "").split("\n").map(l => `> ${l}`).join("\n")}`;
+        const quien = de ? (de.name || de.address) : "alguien";
+        const cuerpoCitado = String(f.cuerpo_texto ?? "").split("\n").map(l => `> ${l}`).join("\n");
+        const nombreCompleto = d => (d.name ? `${d.name} <${d.address}>` : d.address);
+        const citado = modo === "reenviar"
+            ? [
+                "---------- Mensaje reenviado ----------",
+                `De: ${de ? nombreCompleto(de) : "(sin remitente)"}`,
+                `Fecha: ${fecha}`,
+                `Asunto: ${f.asunto ?? ""}`,
+                ...(paraOriginal.length ? [`Para: ${paraOriginal.map(nombreCompleto).join(", ")}`] : []),
+                ...(ccOriginal.length ? [`Cc: ${ccOriginal.map(nombreCompleto).join(", ")}`] : []),
+                "",
+                cuerpoCitado
+            ].join("\n")
+            : `El ${fecha}, ${quien} escribió:\n${cuerpoCitado}`;
         return {
             modo,
-            para: modo === "reenviar" ? [] : destinatario,
-            cc: modo === "reenviar" ? [] : (a.a_todos ? cc : []),
+            para,
+            cc,
+            cco: [],
             asunto: modo === "reenviar" ? (String(f.asunto).toLowerCase().startsWith("rv:") ? f.asunto : `RV: ${f.asunto}`) : (String(f.asunto).toLowerCase().startsWith("re:") ? f.asunto : `RE: ${f.asunto}`),
             citado,
             enRespuestaA: f.message_id ?? null,
             referencias: [...(f.referencias ?? []), f.message_id].filter(Boolean),
             hilo: f.hilo,
-            deSugerido: de.correo,
+            deSugerido,
+            cuenta: cuenta?.correo ?? null,
             adjuntos: (f.adjuntos ?? []).filter(x => !x.enLinea).map(x => ({ indice: x.indice, nombre: x.nombre, tipo: x.tipo, tamano: x.tamano }))
         };
+    }
+
+    /** ¿Trae la petición este campo? (una lista vacía **cuenta**: quien la manda sabe lo que hace). */
+    const trae = valor => valor !== undefined && valor !== null && !(typeof valor === "string" && valor.trim() === "");
+
+    /**
+     * `responder`: `enviar` con lo que saca `preparar`. Con solo `id` y `texto` se arma solo (a quién, `RE:`, `In-Reply-To`,
+     * `References` y el hilo, desde la cuenta que recibió el correo); `a_todos` contesta a todos. Lo que la petición trae
+     * (`para`, `cc`, `asunto`…, que es lo que hace la web al enviar lo que compuso) manda sobre lo calculado.
+     */
+    async function responder(a = {}, contexto = null) {
+        const p = await preparar({ id: a.id, modo: "responder", a_todos: a.a_todos });
+        return enviar({
+            ...a,
+            cuenta: a.cuenta ?? p.cuenta,
+            de: a.de ?? p.deSugerido ?? undefined,
+            para: trae(a.para) ? a.para : p.para,
+            cc: a.cc !== undefined ? a.cc : p.cc,
+            asunto: trae(a.asunto) ? a.asunto : p.asunto,
+            en_respuesta_a: a.en_respuesta_a ?? p.enRespuestaA,
+            referencias: a.referencias ?? p.referencias,
+            hilo: a.hilo ?? p.hilo
+        }, contexto);
+    }
+
+    /**
+     * `reenviar`: `enviar` con el correo original **dentro** y con **sus adjuntos**. El texto es lo que escribe quien reenvía; el
+     * original va detrás (con quién lo escribió, cuándo y de qué iba), salvo que el texto ya lo traiga (la web lo compone en su
+     * ventana y lo manda entero: no se mete dos veces). Los adjuntos son los del original, salvo que se pida `sin_adjuntos` o la
+     * petición traiga su propia lista (`adjuntos`, aunque sea vacía), que es la que vale.
+     */
+    async function reenviar(a = {}, contexto = null) {
+        const p = await preparar({ id: a.id, modo: "reenviar" });
+        const escrito = String(a.texto ?? "");
+        const texto = escrito.includes(p.citado.trim()) ? escrito : `${escrito}${escrito.trim() ? "\n\n" : ""}${p.citado}`;
+        const adjuntos = a.sin_adjuntos ? [] : a.adjuntos !== undefined ? a.adjuntos : p.adjuntos.map(x => ({ de: a.id, indice: x.indice }));
+        return enviar({
+            ...a,
+            cuenta: a.cuenta ?? p.cuenta,
+            de: a.de ?? p.deSugerido ?? undefined,
+            asunto: trae(a.asunto) ? a.asunto : p.asunto,
+            texto, adjuntos
+        }, contexto);
     }
 
     // --- reglas ------------------------------------------------------------------------------------------------------
@@ -2189,9 +2382,9 @@ export function crearMotor({
             for (const c of cuentas) salida.push(...almacen.listar({ cuenta: c.id, carpeta: "borradores", n: Math.min(Number(a.limite ?? 20), 100) }));
             return salida.map(f => ({ ...filaParaAgente(f), borrador: true }));
         },
-        /** `responder` y `reenviar` son `enviar` con lo que saca `preparar`: la ventana compone y llama a `enviar`. */
-        responder: (a = {}, contexto = null) => enviar(a, contexto),
-        reenviar: (a = {}, contexto = null) => enviar(a, contexto),
+        /** `responder` y `reenviar` son `enviar` con lo que saca `preparar` (a quién, el original dentro, sus adjuntos). */
+        responder,
+        reenviar,
         /** `al_dia`: sincronizar ahora (la web lo pide al volver, y la CLI al empezar). */
         al_dia: async (a = {}) => {
             // La cuenta se comprueba antes que nada: una que no existe es un 404, no «sincronizar todas» (lo que salió al probar

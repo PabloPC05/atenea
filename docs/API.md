@@ -154,7 +154,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `leer_borrador` | `leer` | `id` | el borrador entero, con `cco` y `version` |
 | `enviar_borrador` | `enviar` | `id` | `{ id, id_c, estado: "enviado" }` (Gmail; por IMAP todavía no) |
 | `borrar_borrador` | `enviar` | `id` | `{ hechos: [id_c], errores: [] }` |
-| `preparar` | `leer` | `id` | la respuesta o el reenvío montados: `{ modo, para, cc, asunto, citado, enRespuestaA, referencias, hilo, deSugerido, adjuntos }` |
+| `preparar` | `leer` | `id` (y `modo`: `responder` —por defecto— o `reenviar`; `a_todos`: `true` para responder a todos) | la respuesta o el reenvío montados: `{ modo, para, cc, cco, asunto, citado, enRespuestaA, referencias, hilo, deSugerido, cuenta, adjuntos }`. `para`, `cc` y `cco` son **siempre** listas de `{ name, address }` (también vacías; `cco` siempre vacía). A quién va, en [Responder y reenviar](#responder-y-reenviar). `deSugerido` es **tu** dirección con la que contestar y `cuenta`, la de la cuenta del correo |
 | `sin_confirmar` | `leer` | — | `{ cuantos, envios }` |
 | `descartar_sin_confirmar` | `gestionar` | — | `{ descartados }` |
 | `reglas` | `leer` | — | la lista de reglas |
@@ -162,8 +162,8 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `editar_regla` | `gestionar` | `id` | la regla editada |
 | `borrar_regla` | `gestionar` | `id` | `{ borrada }` |
 | `aplicar_regla` | `gestionar` | `id` (y `limite`: cuántos correos de Recibidos mira por cuenta, 300 por defecto y 2000 como mucho) | `{ revisados, aplicada_a, mirados, aplicados, errores? }`: `revisados` = `mirados` (los que ha mirado) y `aplicada_a` = `aplicados` (a cuántos se la aplicó de verdad; los dos nombres valen lo mismo). Lo que no se pudo (modo solo lectura, un rechazo del proveedor, una escritura que quedó en la cola) va en `errores: [ { id, error } ]`, que solo está si hay alguno |
-| `responder` | `enviar` | `id` | como `enviar` (no rellena nada: los datos se sacan antes con `preparar`) |
-| `reenviar` | `enviar` | `id`, `para` | como `enviar` |
+| `responder` | `enviar` | `id` (y `a_todos`) | como `enviar`, pero lo que falta lo pone `preparar`: con solo `id` y `texto` contesta a quien toca, desde la cuenta que recibió el correo, con `RE:`, `In-Reply-To`, `References` y el hilo. Lo que la petición trae (`para`, `cc`, `asunto`…) manda sobre lo calculado |
+| `reenviar` | `enviar` | `id`, `para` | como `enviar`, con el correo original **dentro** del texto (quién lo escribió, cuándo, de qué iba y su cuerpo) y **con sus adjuntos**. No lo mete dos veces si el `texto` ya lo trae (es lo que `preparar` da en `citado`). `sin_adjuntos: true` los deja fuera; con `adjuntos` propios (aunque sea `[]`) valen esos |
 | `resolver` | `leer` | `id` | la ficha para citar |
 | `usos` | `leer` | `id` | `{ id, cita, usos }`, y un `aviso` si esta instalación no tiene la memoria conectada |
 | `envios` | `leer` | — | la lista de envíos (`[ { envio, id, estado, cuenta, creado, retiene_hasta?, de, para, asunto, intentos } ]`; por `GET /envios`, la misma lista dentro de `{ envios }`) |
@@ -177,6 +177,25 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 
 ¹ `leer` con `marcar_leido` **escribe** en el buzón: pide `gestionar`, no `leer`. Es la única acción de lectura que cambia algo, y
 el servidor decide con la misma función que comprueba el permiso, así que lo que se comprueba y lo que se hace no pueden discrepar.
+
+### Responder y reenviar
+
+`preparar` decide a quién va cada cosa, siempre con `para`, `cc` y `cco` como `[ { name, address } ]` (también vacíos):
+
+| | `para` | `cc` |
+|---|---|---|
+| **Responder** | `Reply-To` si lo hay (y no es una dirección tuya); si no, `From`. Nadie más | `[]` |
+| **Responder a todos** (`a_todos: true`) | lo anterior, y los demás de `Para` del original | los de `Cc` del original |
+| Un correo **que mandaste tú** (su `From` es una dirección tuya) | a quien se lo mandaste (su `Para`); no a ti | con `a_todos`, los de `Cc` |
+| **Reenviar** | `[]`: lo pone quien reenvía | `[]` |
+
+«Tuya» es **cualquier dirección de cualquier cuenta** (y sus remitentes: alias); se comparan sin mirar mayúsculas, pero cada dirección sale como vino. Nadie sale dos veces, y quien ya está en `para` no vuelve a salir en `cc`. Un `Reply-To` que eres tú se ignora (se responde a quien lo escribió). Los grupos de direcciones (`Amigos: a@x, b@y;`) se reparten en sus direcciones y los nombres con coma (`"Pérez, Luis" <luis@x>`) se respetan. Si no queda nadie a quien contestar (te lo mandaste a ti, o no tiene remitente), `para` va vacío y lo pone el dueño.
+
+`enviar`, `responder` y `reenviar` aceptan en `para`, `cc` y `cco` cadenas (`a@x`, `Ana <a@x>`, `a@x, b@y`) y `{ name, address }` (también `{ nombre, correo }`), mezcladas: lo que sale de `preparar` se puede devolver tal cual. Una entrada que no es una dirección es un `400` (`peticion_mal`) con la entrada: el correo no sale a medias sin esa persona.
+
+El `Reply-To` se guarda al sincronizar. Una copia de antes de guardarlo se lo pregunta al proveedor la primera vez que se responde (y se queda apuntado); si no hay conexión, se responde a quien lo escribió.
+
+**Adjuntos por referencia.** En `adjuntos`, además de `{ nombre, tipo, base64 }`, vale `{ de, indice }` (y `nombre` o `tipo` si se quieren cambiar): el adjunto `indice` del correo `de`, leído por el servidor. Es lo que usa la web para reenviar sin bajar los bytes y volver a subirlos; en `enviar` y en `guardar_borrador` (que guarda los bytes). Una referencia a algo que no hay (un correo que no está, un adjunto que no existe, un `indice` que falta) es un error 4xx con el motivo, **antes** de mandar nada.
 
 ### Envíos
 

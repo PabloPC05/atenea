@@ -68,15 +68,63 @@ export const corto = ruta => createHash("sha1").update(String(ruta)).digest("hex
 export const idImap = (cuenta, ruta, uid) => `${cuenta}.${corto(ruta)}.${uid}`;
 /** El id de un mensaje de Gmail: `<cuenta>.g.<id de Gmail>`. */
 export const idGmail = (cuenta, gid) => `${cuenta}.g.${gid}`;
-/** Una cabecera de direcciones («Ana <ana@x>, Luis <luis@y>») como lista de `{ name, address }`. */
-export function direccionesDeTexto(texto) {
-    return String(texto ?? "")
-        .split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)
+/**
+ * Una cabecera de direcciones («Ana <ana@x>, Luis <luis@y>») como lista de `{ name, address }`. Aguanta nombres con comillas y con
+ * coma (`"Pérez, Luis" <luis@x>`), direcciones sueltas, comentarios (`luis@x (Luis)`) y grupos (`Amigos: a@x, b@y;`): del grupo
+ * quedan sus direcciones, sin la etiqueta, y uno vacío (`undisclosed-recipients:;`) no es nadie. Lo que no tiene `@` no es una
+ * dirección y se descarta: antes salía como una «dirección» y acababa en la lista a la que se contesta.
+ *
+ * Con `invalidos` (una lista), lo que no era una dirección se apunta ahí en vez de perderse sin más: quien manda un correo quiere
+ * saber que «pepe» no era una dirección, no que salió sin él.
+ */
+export function direccionesDeTexto(texto, invalidos = null) {
+    const entrada = String(texto ?? "");
+    const trozos = [];
+    let actual = "";
+    let comillas = false;
+    let angulos = false;
+    for (let i = 0; i < entrada.length; i += 1) {
+        const c = entrada[i];
+        if (c === "\\" && comillas && i + 1 < entrada.length) {
+            actual += c + entrada[i + 1];
+            i += 1;
+            continue;
+        }
+        if (c === "\"") comillas = !comillas;
+        else if (!comillas && c === "<") angulos = true;
+        else if (!comillas && c === ">") angulos = false;
+        if (!comillas && !angulos) {
+            if (c === "," || c === ";") {
+                trozos.push(actual);
+                actual = "";
+                continue;
+            }
+            // `Etiqueta:` (sin arroba antes): el principio de un grupo; la etiqueta no es una dirección ni un nombre.
+            if (c === ":" && !actual.includes("@") && !actual.includes("<")) {
+                actual = "";
+                continue;
+            }
+        }
+        actual += c;
+    }
+    trozos.push(actual);
+    const sinComillas = nombre => nombre.trim().replace(/^"(.*)"$/s, "$1").replace(/\\(.)/g, "$1").trim();
+    return trozos
         .map(trozo => {
             const v = trozo.trim();
             if (!v) return null;
-            const m = /^"?([^"<]*)"?\s*<([^>]+)>$/.exec(v);
-            return m ? { name: m[1].trim(), address: m[2].trim() } : { name: "", address: v };
+            const conAngulos = /^(.*?)<([^<>]*)>\s*$/s.exec(v);
+            let resultado = null;
+            if (conAngulos) {
+                const address = conAngulos[2].trim();
+                resultado = address.includes("@") ? { name: sinComillas(conAngulos[1]), address } : null;
+            } else {
+                const conComentario = /^(\S+@\S+?)\s*\((.*)\)$/s.exec(v);
+                const address = (conComentario ? conComentario[1] : v).trim();
+                resultado = address.includes("@") && !/\s/.test(address) ? { name: conComentario ? conComentario[2].trim() : "", address } : null;
+            }
+            if (!resultado) invalidos?.push(v);
+            return resultado;
         })
         .filter(Boolean);
 }
@@ -130,7 +178,7 @@ const CAMPOS = [
     "id", "cuenta", "hilo", "message_id", "referencias", "en_respuesta", "asunto", "de_nombre", "de_correo", "para", "cc", "cco",
     "fecha", "extracto", "leido", "destacado", "con_adjuntos", "tamano", "cuerpo_texto", "cuerpo_html", "adjuntos", "carpetas",
     "ruta", "uid", "gid", "en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam", "cuerpo_ok", "actualizado",
-    "id_c", "version"
+    "id_c", "version", "responder_a"
 ];
 
 /** Los de la lista y la ficha corta (lo que se enseña en una búsqueda): nada de cuerpos. */
@@ -158,7 +206,7 @@ const ESQUEMA = `
         en_bandeja INTEGER NOT NULL DEFAULT 0, en_enviados INTEGER NOT NULL DEFAULT 0, en_borradores INTEGER NOT NULL DEFAULT 0,
         en_papelera INTEGER NOT NULL DEFAULT 0, en_spam INTEGER NOT NULL DEFAULT 0,
         cuerpo_ok INTEGER NOT NULL DEFAULT 0, actualizado INTEGER NOT NULL,
-        id_c TEXT, version INTEGER NOT NULL DEFAULT 0
+        id_c TEXT, version INTEGER NOT NULL DEFAULT 0, responder_a TEXT
     );
     CREATE INDEX IF NOT EXISTS mensajes_fecha ON mensajes(cuenta, fecha DESC);
     CREATE INDEX IF NOT EXISTS mensajes_hilo ON mensajes(hilo, fecha);
@@ -358,6 +406,13 @@ const MIGRACIONES = [
         const columnas = new Set(db.prepare("PRAGMA table_info(envios)").all().map(c => c.name));
         if (!columnas.has("idem")) db.exec("ALTER TABLE envios ADD COLUMN idem TEXT");
         db.exec("CREATE INDEX IF NOT EXISTS envios_idem ON envios(idem)");
+    },
+    // 9 → 10: el `Reply-To` de cada correo (`responder_a`, una lista de direcciones en JSON), que hasta ahora no se guardaba y sin el
+    // cual «responder» no sabe a quién va. `NULL` es «no se sabe» (las copias de antes: `preparar` lo pregunta al proveedor la
+    // primera vez y lo deja apuntado) y `[]`, «el correo no lo trae».
+    db => {
+        const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        if (!columnas.has("responder_a")) db.exec("ALTER TABLE mensajes ADD COLUMN responder_a TEXT");
     }
 ];
 /** La versión del esquema que escribe esta compilación. */
@@ -558,6 +613,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             para: jsonDeLista(m.para, direccionesDeTexto),
             cc: jsonDeLista(m.cc, direccionesDeTexto),
             cco: jsonDeLista(m.cco, direccionesDeTexto),
+            responder_a: jsonDeLista(m.responder_a, direccionesDeTexto),
             adjuntos: json(adjuntos, "[]"),
             carpetas: json(carpetas, "[]"),
             en_bandeja: enBandeja ? 1 : 0,
@@ -1418,6 +1474,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         para: leerJson(f.para, null),
         cc: leerJson(f.cc, null),
         cco: leerJson(f.cco, null),
+        responder_a: leerJson(f.responder_a, null),
         adjuntos: leerJson(f.adjuntos, []),
         carpetas: leerJson(f.carpetas, []),
         destacado: !!f.destacado,
@@ -1481,7 +1538,7 @@ const DEFAULTS = {
     para: null, cc: null, cco: null, fecha: Date.now(), extracto: "", leido: 1, destacado: 0, con_adjuntos: 0, tamano: null,
     cuerpo_texto: null, cuerpo_html: null, adjuntos: "[]", carpetas: "[]", ruta: null, uid: null, gid: null,
     en_bandeja: 0, en_enviados: 0, en_borradores: 0, en_papelera: 0, en_spam: 0, cuerpo_ok: 0, actualizado: Date.now(),
-    id_c: null, version: 0
+    id_c: null, version: 0, responder_a: null
 };
 
 /** El objeto de valores de un mensaje, ya ordenado por CAMPOS (lo que la sentencia de INSERT espera). */
