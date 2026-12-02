@@ -4,13 +4,17 @@
 // y cómo se cuenta lo que vuelve. De aquí salen el comando (`atenea`) y las herramientas del servidor MCP: se añade una
 // orden en un sitio y aparece en los dos, con los mismos permisos y las mismas comprobaciones.
 //
-// Rutas: el contrato (§3) dice que la puerta reparte por prefijo `/api/v1/<app>/…` y que cada app sabe resolver sus IDs
-// (§6) y buscar (§7). Lo que el contrato no fija (listados, escrituras, `agentes/yo`) está inventado aquí y se explica en
-// el README para que las apps lo implementen igual.
+// Rutas: las **de verdad**, las que publican los cuatro servidores (no una propuesta): la puerta reparte por prefijo
+// `/api/v1/<app>/…` (contrato §3), y cada app tiene su API documentada en su repo:
+//   correo     docs/API.md         (GET /correos, POST /enviar, /marcar, /mover…)
+//   archivos   docs/API.md         (GET /archivos, /leer, /id, /ruta; POST /subir, /mover, /papelera, /compartir…)
+//   memoria    docs/API-ATENEA.md  (GET|POST /notas, PUT /notas/<ruta>, POST /notas/mover…)
+// La puerta, además de repartir, junta la búsqueda (`/api/v1/buscar`) y dice quién es la clave
+// (`/api/v1/dispositivos/yo`). Lo que cada una espera está en el README, con las rutas y la forma de la respuesta.
 
 import { readFileSync, readSync, statSync } from "node:fs";
-import { basename } from "node:path";
-import type { Cliente, Peticion } from "./cliente.ts";
+import { basename, dirname } from "node:path";
+import { permisosDe, type Cliente, type Peticion } from "./cliente.ts";
 import { CODIGOS, Fallo } from "./errores.ts";
 import { entero, lista, si, texto, type Entrada, type Parametro } from "./opciones.ts";
 import { contenidoDe, enUnaLinea, fechaCorta, ficha, lineaElemento, parteDeId, textoSimple, tipoDeId, type Elemento } from "./formato.ts";
@@ -39,6 +43,11 @@ export type Contexto = {
 	simular?: boolean;
 	/** `--clave-idempotencia`: la clave que hace que repetir no repita el efecto (contrato §5). */
 	claveIdempotencia?: string;
+	/**
+	 * Pide algo a la puerta **antes** de construir la petición final, cuando la orden lo necesita para escribir: el `hash`
+	 * de una nota, o lo que la app saca con `preparar` para contestar a un correo. Sin esto (en `--simular`) no se lee nada.
+	 */
+	pedir?: (peticion: PeticionDeAccion) => Promise<unknown>;
 };
 
 export type PeticionDeAccion = {
@@ -69,7 +78,7 @@ export type Accion = {
 	/** Una línea de confirmación: el participio («enviado», «borrado»). */
 	participio?: string;
 	/** Las peticiones a la puerta. Una, o varias si la orden toca varias partes. Puede lanzar Fallo de uso. */
-	peticiones: (entrada: Entrada) => PeticionDeAccion[];
+	peticiones: (entrada: Entrada, contexto: Contexto) => PeticionDeAccion[] | Promise<PeticionDeAccion[]>;
 	/** Traduce lo que volvió a datos y líneas. */
 	formatear: (respuestas: Respuesta[], entrada: Entrada) => Resultado;
 };
@@ -113,10 +122,13 @@ function comoObjeto(datos: unknown): Record<string, unknown> {
 	return datos !== null && typeof datos === "object" && !Array.isArray(datos) ? (datos as Record<string, unknown>) : {};
 }
 
-/** La lista de elementos de una respuesta (`resultados`, `mensajes`, `notas` o un array suelto). */
+/**
+ * La lista de elementos de una respuesta: `resultados` (contrato §7), `correos` (correo), `elementos` (archivos),
+ * `notas` y `usos` (memoria), o un array suelto.
+ */
 function elementos(datos: unknown): Elemento[] {
 	const objeto = comoObjeto(datos);
-	for (const clave of ["resultados", "mensajes", "notas", "usos"] as const) {
+	for (const clave of ["resultados", "correos", "elementos", "notas", "usos"] as const) {
 		const valor = objeto[clave];
 		if (Array.isArray(valor)) return valor as Elemento[];
 	}
@@ -156,7 +168,7 @@ function leerEntradaEstandar(): string {
 	}
 }
 
-/** Tope de lo que se sube en una petición: el cuerpo va en base64 y se monta entero en memoria antes de mandarlo. */
+/** Tope de lo que se sube en una petición: el cuerpo va entero en memoria antes de mandarlo. */
 export const MAXIMO_SUBIDA = 32 * 1024 * 1024;
 
 /** El trozo con el que se lee la entrada estándar: así una de 2 GiB se corta sin meterla en memoria. */
@@ -165,7 +177,7 @@ const TROZO_DE_LECTURA = 64 * 1024;
 /** El fallo de una subida que pasa del tope, el mismo para el archivo y para la entrada estándar. */
 function demasiadoGrande(nombre: string): Fallo {
 	return new Fallo(
-		`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando sube el archivo en una sola petición y no lo mando (la app puede tener un tope menor)`,
+		`${nombre} pasa de ${MAXIMO_SUBIDA / (1024 * 1024)} MiB: el comando sube el archivo en una sola petición y no lo mando (la puerta corta en 25 MB por defecto y la app puede tener un tope menor)`,
 		CODIGOS.uso
 	);
 }
@@ -226,12 +238,54 @@ const LIMITE: Parametro = {
 	descripcion: "cuántos como mucho (por defecto 50, máximo 200)"
 };
 const DESPUES: Parametro = { nombre: "despues", tipo: "texto", descripcion: "cursor opaco para seguir por donde iba" };
+const MOTIVO: Parametro = { nombre: "motivo", tipo: "texto", descripcion: "el mensaje del commit (si falta, «Cambio desde Atenea»)" };
+const HASH: Parametro = { nombre: "hash", tipo: "texto", descripcion: "el hash de la versión que leíste (si falta, se lee la nota antes)" };
 
 // --- la tabla ---------------------------------------------------------------------------------
 
 export const ACCIONES: Record<string, Accion> = {};
 function registrar(accion: Accion): void {
 	ACCIONES[accion.clave] = accion;
+}
+
+// --- las dos notas que se leen antes de escribir ----------------------------------------------
+
+/** Una nota tal y como está: su `hash` (lo que hay que devolver para escribirla) y su texto. */
+async function notaActual(nota: string, contexto: Contexto): Promise<{ hash?: string; texto?: string }> {
+	if (!contexto.pedir) return {};
+	const datos = comoObjeto(await contexto.pedir({ metodo: "GET", ruta: ruta(`${MEMORIA}/notas`, nota) }));
+	return {
+		...(typeof datos.hash === "string" ? { hash: datos.hash } : {}),
+		...(typeof datos.texto === "string" ? { texto: datos.texto } : {})
+	};
+}
+
+/** El `hash` de una escritura: `--hash` o el de la nota leída ahora mismo (la app contesta 409 si cambió). */
+async function hashDeNota(nota: string, entrada: Entrada, contexto: Contexto): Promise<string | undefined> {
+	const dado = texto(entrada.op, "hash");
+	if (dado) return dado;
+	return (await notaActual(nota, contexto)).hash;
+}
+
+/** En `--simular` no se ha leído la nota: se enseña de dónde saldría el `hash` en vez de mandarlo vacío. */
+const HASH_SIMULADO = "<el de la nota, que se lee antes de escribir>";
+
+// --- lo que hay que saber de un correo para contestarlo ---------------------------------------
+
+/**
+ * Lo que la app saca con `preparar` (POST, permiso `leer`): a quién, con qué asunto y con qué referencias se contesta o se
+ * reenvía. Es lo que hace la web antes de llamar a `enviar`, y aquí igual. En `--simular` no se pregunta nada.
+ */
+async function preparado(correo: string, modo: "responder" | "reenviar", contexto: Contexto): Promise<Record<string, unknown>> {
+	if (!contexto.pedir) return {};
+	const datos = comoObjeto(await contexto.pedir({ metodo: "POST", ruta: `${CORREO}/preparar`, cuerpo: () => ({ id: correo, modo }) }));
+	const salida: Record<string, unknown> = {};
+	if (Array.isArray(datos.para) || typeof datos.para === "string") salida.para = datos.para;
+	if (typeof datos.asunto === "string") salida.asunto = datos.asunto;
+	if (Array.isArray(datos.cc) && datos.cc.length) salida.cc = datos.cc;
+	if (typeof datos.enRespuestaA === "string") salida.en_respuesta_a = datos.enRespuestaA;
+	if (Array.isArray(datos.referencias) && datos.referencias.length) salida.referencias = datos.referencias;
+	return salida;
 }
 
 // Búsqueda y lectura: lo que comparten todas las apps.
@@ -266,9 +320,12 @@ registrar({
 		const pedidas = lista(entrada.op, "en");
 		const partesPedidas = pedidas ? [...new Set(pedidas)] : undefined;
 		if (!partesPedidas) {
+			// La puerta junta las tres: cada resultado lleva su `app` y las que no contestaron a tiempo, en `caidas` (§7).
 			const datos = datosDe(respuestas);
-			const encontrados = elementos(datos);
-			return { datos, lineas: encontrados.map(lineaElemento) };
+			const caidas = comoObjeto(datos).caidas;
+			const sinContestar = Array.isArray(caidas) ? caidas.map((app) => String(app)) : [];
+			const avisos = sinContestar.length ? [`no contestaron a tiempo: ${sinContestar.join(", ")}`] : [];
+			return { datos, lineas: elementos(datos).map(lineaElemento), ...(avisos.length ? { avisos } : {}) };
 		}
 		const totales: { parte: string; ok: boolean; total: number; error?: string }[] = [];
 		const acumulados: Elemento[] = [];
@@ -309,22 +366,39 @@ registrar({
 	peticiones: (entrada) => {
 		const id = entrada.pos;
 		const tipo = tipoDeId(id);
-		if (tipo === "documento") return [{ metodo: "GET", ruta: ruta(`/api/v1/archivos/resolver`, id) }];
-		if (tipo === "correo") return [{ metodo: "GET", ruta: ruta(`/api/v1/correo/resolver`, id) }];
-		return [{ metodo: "GET", ruta: ruta(`/api/v1/memoria/notas`, id) }];
+		// Un documento son dos cosas: su ficha (`resolver`) y su texto (`leer`); el texto lo saca la app de PDF, Word,
+		// etc. y puede no haberlo (un escaneo: 422), que no es lo mismo que no existir.
+		if (tipo === "documento") {
+			return [
+				{ metodo: "GET", ruta: ruta(`${ARCHIVOS}/resolver`, id) },
+				{ metodo: "GET", ruta: `${ARCHIVOS}/leer`, consulta: { id } }
+			];
+		}
+		// El correo entero (con su cuerpo) es `GET /correos/<id>`; `resolver` solo da la ficha para citar.
+		if (tipo === "correo") return [{ metodo: "GET", ruta: ruta(`${CORREO}/correos`, id) }];
+		return [{ metodo: "GET", ruta: ruta(`${MEMORIA}/notas`, id) }];
 	},
 	formatear: (respuestas, entrada) => {
 		const datos = datosDe(respuestas);
 		const elemento = comoObjeto(datos);
-		const cuerpo = contenidoDe(elemento);
-		const lineas: string[] = [];
-		if (!si(entrada.op, "solo_texto")) {
-			lineas.push(ficha(elemento as Elemento));
-			if (cuerpo) lineas.push("");
+		const segunda = respuestas[1];
+		let cuerpo = contenidoDe(elemento);
+		let aviso: string | undefined;
+		if (segunda) {
+			if (segunda.ok) cuerpo = contenidoDe(comoObjeto(segunda.datos)) || cuerpo;
+			else aviso = segunda.error.message;
 		}
-		if (cuerpo) lineas.push(...cuerpo.replace(/\n+$/, "").split("\n"));
-		else if (!si(entrada.op, "solo_texto")) lineas.push("(este elemento no trae texto: míralo con --json)");
-		return { datos, lineas };
+		const soloTexto = si(entrada.op, "solo_texto");
+		const lineas: string[] = [];
+		if (!soloTexto) lineas.push(ficha(elemento as Elemento));
+		if (cuerpo) {
+			if (!soloTexto) lineas.push("");
+			lineas.push(...cuerpo.replace(/\n+$/, "").split("\n"));
+		} else if (!soloTexto) {
+			lineas.push(aviso ? `(sin texto: ${aviso})` : "(este elemento no trae texto: míralo con --json)");
+		}
+		const conTexto = segunda && cuerpo ? { ...elemento, texto: cuerpo } : datos;
+		return { datos: conTexto, lineas, ...(aviso ? { avisos: [aviso] } : {}) };
 	}
 });
 
@@ -335,6 +409,7 @@ registrar({
 	permiso: "leer",
 	posicional: { nombre: "elemento", descripcion: "un f_… o un c_…", requerido: true },
 	parametros: [],
+	// Las citas las lleva la memoria (contrato §6): es ella la que sabe qué nota cita un `f_…` o un `c_…`.
 	peticiones: (entrada) => {
 		const id = entrada.pos;
 		if (tipoDeId(id) === "nota") {
@@ -343,15 +418,19 @@ registrar({
 				CODIGOS.uso
 			);
 		}
-		return [{ metodo: "GET", ruta: ruta(`/api/v1/${parteDeId(id)}/usos`, id) }];
+		return [{ metodo: "GET", ruta: ruta(`${MEMORIA}/usos`, id) }];
 	},
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
-		const notas = elementos(datos).map((uso) => {
-			const nota = String((uso as { nota?: unknown }).nota ?? uso.ruta ?? uso.id ?? "");
-			return { id: nota, titulo: uso.titulo };
+		const lineas = elementos(datos).map((uso) => {
+			const nota = String((uso as { nota?: unknown }).nota ?? uso.id ?? "");
+			const linea = Number((uso as { linea?: unknown }).linea);
+			const donde = Number.isFinite(linea) && linea > 0 ? `${nota} · línea ${linea}` : nota;
+			const titulo = enUnaLinea(uso.titulo, 80);
+			const cita = enUnaLinea((uso as { texto?: unknown }).texto, 100);
+			return [donde, titulo, cita].filter((campo) => campo !== "").join(" — ");
 		});
-		return { datos, lineas: notas.map(lineaElemento) };
+		return { datos, lineas };
 	}
 });
 
@@ -365,27 +444,30 @@ registrar({
 	peticiones: (entrada) => {
 		const id = entrada.pos;
 		const tipo = tipoDeId(id);
-		if (tipo === "documento") return [{ metodo: "GET", ruta: ruta(`/api/v1/archivos/resolver`, id) }];
-		if (tipo === "correo") return [{ metodo: "GET", ruta: ruta(`/api/v1/correo/resolver`, id) }];
+		if (tipo === "documento") return [{ metodo: "GET", ruta: ruta(`${ARCHIVOS}/resolver`, id) }];
+		if (tipo === "correo") return [{ metodo: "GET", ruta: ruta(`${CORREO}/resolver`, id) }];
 		// Una nota se cita por su nombre, pero solo si existe: si no, el 404 de la puerta (código 6).
-		return [{ metodo: "GET", ruta: ruta(`/api/v1/memoria/notas`, id) }];
+		return [{ metodo: "GET", ruta: ruta(`${MEMORIA}/resolver`, id) }];
 	},
 	formatear: (respuestas, entrada) => {
 		const datos = datosDe(respuestas);
 		const elemento = comoObjeto(datos);
 		const tipo = tipoDeId(entrada.pos);
-		let cita: string;
-		if (tipo === "documento") {
-			const donde = textoSimple(elemento.ruta) || textoSimple(elemento.titulo) || entrada.pos;
-			cita = `[doc: ${entrada.pos} · ${enUnaLinea(donde, 200)}]`;
-		} else if (tipo === "correo") {
-			const asunto = enUnaLinea(elemento.asunto ?? elemento.titulo, 120);
-			const fecha = fechaCorta(elemento.fecha);
-			cita = `[correo: ${entrada.pos} · ${fecha} · «${asunto}»]`;
-		} else {
-			const rutaNota = textoSimple(elemento.ruta) || entrada.pos;
-			const nombre = rutaNota.replace(/\/+$/, "").split("/").pop()?.replace(/\.md$/i, "") ?? rutaNota;
-			cita = `[[${nombre}]]`;
+		// Las tres apps devuelven la cita hecha (`cita`); si falta, se compone como dice el contrato §6.
+		let cita = textoSimple(elemento.cita);
+		if (!cita) {
+			if (tipo === "documento") {
+				const donde = textoSimple(elemento.ruta) || textoSimple(elemento.titulo) || entrada.pos;
+				cita = `[doc: ${entrada.pos} · ${enUnaLinea(donde, 200)}]`;
+			} else if (tipo === "correo") {
+				const asunto = enUnaLinea(elemento.asunto ?? elemento.titulo, 120);
+				const fecha = fechaCorta(elemento.fecha);
+				cita = `[correo: ${entrada.pos} · ${fecha} · «${asunto}»]`;
+			} else {
+				const rutaNota = textoSimple(elemento.ruta) || entrada.pos;
+				const nombre = rutaNota.replace(/\/+$/, "").split("/").pop()?.replace(/\.md$/i, "") ?? rutaNota;
+				cita = `[[${nombre}]]`;
+			}
 		}
 		return { datos: { cita, elemento: datos }, lineas: [cita] };
 	}
@@ -397,17 +479,17 @@ registrar({
 	resumen: "Quién es esta clave de agente y qué permisos tiene (contesta a cualquier clave válida).",
 	permiso: "ninguno",
 	parametros: [],
-	peticiones: () => [{ metodo: "GET", ruta: "/api/v1/agentes/yo" }],
+	// La puerta dice quién llama en `/api/v1/dispositivos/yo` (contrato §4.2 y §4.3).
+	peticiones: () => [{ metodo: "GET", ruta: "/api/v1/dispositivos/yo" }],
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
 		const objeto = comoObjeto(datos);
-		const quien = [objeto.id ? `agente:${objeto.id}` : "", textoSimple(objeto.nombre)].filter(Boolean).join(" · ");
-		const permisos = Array.isArray(objeto.permisos)
-			? objeto.permisos.length
-				? objeto.permisos.join(",")
-				: "(ninguno)"
-			: "(la puerta no los dice)";
-		return { datos, lineas: [`${quien || "agente"} · permisos: ${permisos}`] };
+		const permisos = permisosDe(objeto.permisos);
+		const id = textoSimple(objeto.id);
+		const tipo = textoSimple(objeto.tipo);
+		const quien = [(id ? `${tipo || "dispositivo"}:${id}` : ""), textoSimple(objeto.nombre)].filter(Boolean).join(" · ");
+		const lista = permisos === undefined ? "(la puerta no los dice)" : permisos.length ? permisos.join(",") : "(ninguno)";
+		return { datos, lineas: [`${quien || "la clave"} · permisos: ${lista}`] };
 	}
 });
 
@@ -429,6 +511,8 @@ registrar({
 });
 
 // --- correo ------------------------------------------------------------------------------------
+// La API del correo (docs/API.md de `atenea-correo`): la lista es `GET /correos`, el correo entero
+// `GET /correos/<id>`, y las acciones son `POST /<accion>` con los mismos nombres del prototipo.
 
 const CORREO = "/api/v1/correo";
 
@@ -436,7 +520,7 @@ registrar({
 	clave: "correo listar",
 	grupo: "correo",
 	herramienta: "atenea_correo_listar",
-	resumen: "Los mensajes de una carpeta, del más nuevo al más viejo.",
+	resumen: "Los correos de una carpeta, del más nuevo al más viejo.",
 	permiso: "leer",
 	parametros: [
 		{ nombre: "carpeta", tipo: "texto", descripcion: "qué carpeta (por defecto, la bandeja de entrada)" },
@@ -446,7 +530,7 @@ registrar({
 	peticiones: (entrada) => [
 		{
 			metodo: "GET",
-			ruta: `${CORREO}/mensajes`,
+			ruta: `${CORREO}/correos`,
 			consulta: { carpeta: texto(entrada.op, "carpeta"), limite: entero(entrada.op, "limite"), despues: texto(entrada.op, "despues") }
 		}
 	],
@@ -462,9 +546,9 @@ registrar({
 	herramienta: "atenea_correo_leer",
 	resumen: "Un correo entero por su c_…",
 	permiso: "leer",
-	posicional: { nombre: "correo", descripcion: "el c_… del mensaje", requerido: true },
+	posicional: { nombre: "correo", descripcion: "el c_… del correo", requerido: true },
 	parametros: [{ nombre: "solo_texto", tipo: "bool", descripcion: "solo el cuerpo", soloCli: true }],
-	peticiones: (entrada) => [{ metodo: "GET", ruta: ruta(`${CORREO}/resolver`, entrada.pos) }],
+	peticiones: (entrada) => [{ metodo: "GET", ruta: ruta(`${CORREO}/correos`, entrada.pos) }],
 	formatear: (respuestas, entrada) => {
 		const datos = datosDe(respuestas);
 		const elemento = comoObjeto(datos);
@@ -489,19 +573,19 @@ registrar({
 		{ nombre: "para", tipo: "lista", descripcion: "a quién (se puede repetir o separar por comas)", requerido: true },
 		{ nombre: "asunto", tipo: "texto", descripcion: "el asunto" },
 		{ ...TEXTO, requerido: true },
-		{ nombre: "copia", tipo: "lista", descripcion: "copia (cc)" },
-		{ nombre: "copia_oculta", tipo: "lista", descripcion: "copia oculta (bcc)" }
+		{ nombre: "cc", tipo: "lista", descripcion: "copia (cc)" },
+		{ nombre: "cco", tipo: "lista", descripcion: "copia oculta (cco)" }
 	],
 	peticiones: (entrada) => [
 		{
 			metodo: "POST",
-			ruta: `${CORREO}/mensajes`,
+			ruta: `${CORREO}/enviar`,
 			cuerpo: (entrada: Entrada, contexto: Contexto) => ({
 				para: lista(entrada.op, "para"),
 				asunto: texto(entrada.op, "asunto") ?? "",
 				texto: textoDeEntrada(entrada, contexto),
-				...(lista(entrada.op, "copia") ? { copia: lista(entrada.op, "copia") } : {}),
-				...(lista(entrada.op, "copia_oculta") ? { copia_oculta: lista(entrada.op, "copia_oculta") } : {})
+				...(lista(entrada.op, "cc") ? { cc: lista(entrada.op, "cc") } : {}),
+				...(lista(entrada.op, "cco") ? { cco: lista(entrada.op, "cco") } : {})
 			})
 		}
 	],
@@ -519,13 +603,22 @@ registrar({
 	confirma: "manda la respuesta de verdad",
 	posicional: { nombre: "correo", descripcion: "el c_… al que responder", requerido: true },
 	parametros: [{ ...TEXTO, requerido: true }],
-	peticiones: (entrada) => [
-		{
-			metodo: "POST",
-			ruta: ruta(`${CORREO}/mensajes`, entrada.pos, "responder"),
-			cuerpo: (entrada: Entrada, contexto: Contexto) => ({ texto: textoDeEntrada(entrada, contexto) })
-		}
-	],
+	peticiones: async (entrada, contexto) => {
+		// `responder` es `enviar` con lo que saca `preparar` (a quién, con qué asunto y con qué referencias): igual que
+		// hace la web. En `--simular` no se pregunta y solo se enseña lo que ya se sabe.
+		const original = await preparado(entrada.pos, "responder", contexto);
+		return [
+			{
+				metodo: "POST",
+				ruta: `${CORREO}/responder`,
+				cuerpo: (entrada: Entrada, contexto: Contexto) => ({
+					id: entrada.pos,
+					...original,
+					texto: textoDeEntrada(entrada, contexto)
+				})
+			}
+		];
+	},
 	formatear: (respuestas) => confirmacion(respuestas, "respondido")
 });
 
@@ -543,13 +636,21 @@ registrar({
 		{ nombre: "para", tipo: "lista", descripcion: "a quién", requerido: true },
 		{ nombre: "texto", tipo: "texto", descripcion: "unas palabras antes del correo" }
 	],
-	peticiones: (entrada) => [
-		{
-			metodo: "POST",
-			ruta: ruta(`${CORREO}/mensajes`, entrada.pos, "reenviar"),
-			cuerpo: () => ({ para: lista(entrada.op, "para"), ...(texto(entrada.op, "texto") ? { texto: texto(entrada.op, "texto") } : {}) })
-		}
-	],
+	peticiones: async (entrada, contexto) => {
+		const original = await preparado(entrada.pos, "reenviar", contexto);
+		return [
+			{
+				metodo: "POST",
+				ruta: `${CORREO}/reenviar`,
+				cuerpo: (entrada: Entrada) => ({
+					id: entrada.pos,
+					...original,
+					para: lista(entrada.op, "para"),
+					...(texto(entrada.op, "texto") ? { texto: texto(entrada.op, "texto") } : {})
+				})
+			}
+		];
+	},
 	formatear: (respuestas) => confirmacion(respuestas, "reenviado")
 });
 
@@ -561,7 +662,7 @@ registrar({
 	permiso: "gestionar",
 	escritura: true,
 	participio: "marcado",
-	posicional: { nombre: "correo", descripcion: "el c_… del mensaje", requerido: true },
+	posicional: { nombre: "correo", descripcion: "el c_… del correo", requerido: true },
 	parametros: [
 		{ nombre: "leido", tipo: "bool", descripcion: "marcarlo como leído" },
 		{ nombre: "no_leido", tipo: "bool", descripcion: "marcarlo como no leído" },
@@ -569,17 +670,17 @@ registrar({
 		{ nombre: "no_destacado", tipo: "bool", descripcion: "quitarlo de destacados" }
 	],
 	peticiones: (entrada) => {
-		const cuerpo: Record<string, boolean> = {};
+		const cuerpo: Record<string, unknown> = { ids: [entrada.pos] };
 		if (si(entrada.op, "leido")) cuerpo.leido = true;
 		if (si(entrada.op, "no_leido")) cuerpo.leido = false;
 		if (si(entrada.op, "destacado")) cuerpo.destacado = true;
 		if (si(entrada.op, "no_destacado")) cuerpo.destacado = false;
-		if (Object.keys(cuerpo).length === 0) {
+		if (cuerpo.leido === undefined && cuerpo.destacado === undefined) {
 			throw new Fallo("di qué marcar: --leido, --no-leido, --destacado o --no-destacado", CODIGOS.uso);
 		}
-		return [{ metodo: "PATCH", ruta: ruta(`${CORREO}/mensajes`, entrada.pos), cuerpo: () => cuerpo }];
+		return [{ metodo: "POST", ruta: `${CORREO}/marcar`, cuerpo: () => cuerpo }];
 	},
-	formatear: (respuestas) => confirmacion(respuestas, "marcado")
+	formatear: (respuestas, entrada) => confirmacion(respuestas, "marcado", "", entrada)
 });
 
 registrar({
@@ -590,35 +691,40 @@ registrar({
 	permiso: "gestionar",
 	escritura: true,
 	participio: "movido",
-	posicional: { nombre: "correo", descripcion: "el c_… del mensaje", requerido: true },
+	posicional: { nombre: "correo", descripcion: "el c_… del correo", requerido: true },
 	parametros: [{ nombre: "a", tipo: "texto", descripcion: "la carpeta de destino", requerido: true }],
 	peticiones: (entrada) => [
 		{
 			metodo: "POST",
-			ruta: ruta(`${CORREO}/mensajes`, entrada.pos, "mover"),
-			cuerpo: () => ({ carpeta: texto(entrada.op, "a") })
+			ruta: `${CORREO}/mover`,
+			cuerpo: () => ({ ids: [entrada.pos], destino: texto(entrada.op, "a") })
 		}
 	],
 	formatear: (respuestas, entrada) =>
-		confirmacion(respuestas, "movido", ` → ${texto(entrada.op, "a") ?? ""}`)
+		confirmacion(respuestas, "movido", ` → ${texto(entrada.op, "a") ?? ""}`, entrada)
 });
 
 registrar({
 	clave: "correo borrar",
 	grupo: "correo",
 	herramienta: "atenea_correo_borrar",
-	resumen: "Borra un correo.",
+	resumen: "Manda un correo a la papelera (el buzón del proveedor no se toca hasta que se vacíe).",
 	permiso: "gestionar",
 	escritura: true,
 	participio: "borrado",
-	confirma: "borra el correo de verdad",
-	posicional: { nombre: "correo", descripcion: "el c_… del mensaje", requerido: true },
+	confirma: "manda el correo a la papelera",
+	posicional: { nombre: "correo", descripcion: "el c_… del correo", requerido: true },
 	parametros: [],
-	peticiones: (entrada) => [{ metodo: "DELETE", ruta: ruta(`${CORREO}/mensajes`, entrada.pos) }],
-	formatear: (respuestas) => confirmacion(respuestas, "borrado")
+	// El correo no se borra: se mueve a la Papelera (es lo que hace la API, y lo que espera el proveedor).
+	peticiones: (entrada) => [
+		{ metodo: "POST", ruta: `${CORREO}/mover`, cuerpo: () => ({ ids: [entrada.pos], destino: "papelera" }) }
+	],
+	formatear: (respuestas, entrada) => confirmacion(respuestas, "borrado", "", entrada)
 });
 
 // --- archivos ----------------------------------------------------------------------------------
+// La API de archivos (docs/API.md de `atenea-archivos`): `GET /archivos` lista una carpeta, `GET /leer` da el texto,
+// `GET /id` y `GET /ruta` van de la ruta al ID y al revés, y lo que escribe va por `POST` (`/subir` en crudo).
 
 const ARCHIVOS = "/api/v1/archivos";
 
@@ -626,7 +732,7 @@ registrar({
 	clave: "archivos listar",
 	grupo: "archivos",
 	herramienta: "atenea_archivos_listar",
-	resumen: "Los documentos de una carpeta.",
+	resumen: "Lo que hay en una carpeta: sus carpetas y sus documentos.",
 	permiso: "leer",
 	parametros: [
 		{ nombre: "carpeta", tipo: "texto", descripcion: "qué carpeta (por defecto, la raíz)" },
@@ -636,7 +742,7 @@ registrar({
 	peticiones: (entrada) => [
 		{
 			metodo: "GET",
-			ruta: `${ARCHIVOS}/documentos`,
+			ruta: `${ARCHIVOS}/archivos`,
 			consulta: { carpeta: texto(entrada.op, "carpeta"), limite: entero(entrada.op, "limite"), despues: texto(entrada.op, "despues") }
 		}
 	],
@@ -658,16 +764,33 @@ registrar({
 		if (tipoDeId(entrada.pos) !== "documento") {
 			throw new Fallo(`«${entrada.pos}» no es un documento: hace falta un f_…`, CODIGOS.uso);
 		}
-		return [{ metodo: "GET", ruta: ruta(`${ARCHIVOS}/resolver`, entrada.pos) }];
+		// `/resolver/<id>` da solo los metadatos; el texto lo saca `/leer?id=`, y puede no haberlo (un escaneo: 422).
+		return [
+			{ metodo: "GET", ruta: ruta(`${ARCHIVOS}/resolver`, entrada.pos) },
+			{ metodo: "GET", ruta: `${ARCHIVOS}/leer`, consulta: { id: entrada.pos } }
+		];
 	},
 	formatear: (respuestas, entrada) => {
 		const datos = datosDe(respuestas);
 		const elemento = comoObjeto(datos);
-		const cuerpo = contenidoDe(elemento);
-		const lineas = si(entrada.op, "solo_texto")
-			? (cuerpo || "(sin texto)").split("\n")
-			: [ficha(elemento as Elemento), "", ...(cuerpo || "(sin texto)").replace(/\n+$/, "").split("\n")];
-		return { datos, lineas };
+		const segunda = respuestas[1];
+		let cuerpo = contenidoDe(elemento);
+		let aviso: string | undefined;
+		if (segunda) {
+			if (segunda.ok) cuerpo = contenidoDe(comoObjeto(segunda.datos)) || cuerpo;
+			else aviso = segunda.error.message;
+		}
+		const soloTexto = si(entrada.op, "solo_texto");
+		const lineas: string[] = [];
+		if (!soloTexto) lineas.push(ficha(elemento as Elemento));
+		if (cuerpo) {
+			if (!soloTexto) lineas.push("");
+			lineas.push(...cuerpo.replace(/\n+$/, "").split("\n"));
+		} else if (!soloTexto) {
+			lineas.push(aviso ? `(sin texto: ${aviso})` : "(sin texto: míralo con --json)");
+		}
+		const conTexto = cuerpo ? { ...elemento, texto: cuerpo } : datos;
+		return { datos: conTexto, lineas, ...(aviso ? { avisos: [aviso] } : {}) };
 	}
 });
 
@@ -679,12 +802,12 @@ registrar({
 	permiso: "leer",
 	posicional: { nombre: "ruta", descripcion: "la ruta del documento, por ejemplo Carpeta/archivo.pdf", requerido: true },
 	parametros: [],
-	peticiones: (entrada) => [{ metodo: "GET", ruta: `${ARCHIVOS}/documentos`, consulta: { ruta: entrada.pos, limite: 1 } }],
+	peticiones: (entrada) => [{ metodo: "GET", ruta: `${ARCHIVOS}/id`, consulta: { ruta: entrada.pos } }],
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
-		const primero = elementos(datos)[0];
-		if (!primero?.id) throw new Fallo("la puerta no conoce ningún documento en esa ruta", CODIGOS.no_encontrado);
-		return { datos, lineas: [String(primero.id)] };
+		const id = textoSimple(comoObjeto(datos).id);
+		if (!id) throw new Fallo("la puerta no dice el ID de ese documento", CODIGOS.no_encontrado);
+		return { datos, lineas: [id] };
 	}
 });
 
@@ -696,7 +819,7 @@ registrar({
 	permiso: "leer",
 	posicional: { nombre: "documento", descripcion: "el f_… del documento", requerido: true },
 	parametros: [],
-	peticiones: (entrada) => [{ metodo: "GET", ruta: ruta(`${ARCHIVOS}/resolver`, entrada.pos) }],
+	peticiones: (entrada) => [{ metodo: "GET", ruta: `${ARCHIVOS}/ruta`, consulta: { id: entrada.pos } }],
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
 		const elemento = comoObjeto(datos);
@@ -719,14 +842,15 @@ registrar({
 		{ nombre: "a", tipo: "texto", descripcion: "la carpeta de destino", requerido: true },
 		{ nombre: "nombre", tipo: "texto", descripcion: "el nombre en el servidor (por defecto, el del archivo)" }
 	],
+	// `POST /subir?carpeta=&nombre=` con los bytes en el cuerpo (no JSON ni base64: la app los escribe según llegan).
 	peticiones: (entrada) => [
 		{
 			metodo: "POST",
-			ruta: `${ARCHIVOS}/documentos`,
+			ruta: `${ARCHIVOS}/subir`,
+			consulta: { carpeta: texto(entrada.op, "a"), nombre: nombreDeSubida(entrada) },
 			cuerpo: (entrada: Entrada, contexto: Contexto) => {
 				const cual = entrada.pos;
-				const nombre = texto(entrada.op, "nombre") ?? (cual === "-" ? "" : basename(cual));
-				if (!nombre) throw new Fallo("con - hace falta --nombre: no sé cómo llamar al archivo", CODIGOS.uso);
+				const nombre = nombreDeSubida(entrada);
 				if (contexto.simular) {
 					let tamano = "la entrada estándar";
 					if (cual !== "-") {
@@ -738,47 +862,67 @@ registrar({
 					}
 					return { carpeta: texto(entrada.op, "a"), nombre, contenido: `<${tamano}>` };
 				}
-				const contenido = cual === "-" ? leerEntradaEstandarBinaria(nombre) : leerArchivoConTope(cual, nombre);
-				return { carpeta: texto(entrada.op, "a"), nombre, contenido_base64: contenido.toString("base64") };
+				return cual === "-" ? leerEntradaEstandarBinaria(nombre) : leerArchivoConTope(cual, nombre);
 			}
 		}
 	],
 	formatear: (respuestas) => confirmacion(respuestas, "subido")
 });
 
+/** El nombre con el que se sube: `--nombre` o el del archivo (con `-` hace falta decirlo). */
+function nombreDeSubida(entrada: Entrada): string {
+	const cual = entrada.pos;
+	const nombre = texto(entrada.op, "nombre") ?? (cual === "-" ? "" : basename(cual));
+	if (!nombre) throw new Fallo("con - hace falta --nombre: no sé cómo llamar al archivo", CODIGOS.uso);
+	return nombre;
+}
+
 registrar({
 	clave: "archivos mover",
 	grupo: "archivos",
 	herramienta: "atenea_archivos_mover",
-	resumen: "Mueve un documento a otra carpeta (el ID no cambia).",
+	resumen: "Mueve o renombra un documento (el ID no cambia).",
 	permiso: "gestionar",
 	escritura: true,
 	participio: "movido",
 	posicional: { nombre: "documento", descripcion: "el f_… del documento", requerido: true },
-	parametros: [{ nombre: "a", tipo: "texto", descripcion: "la carpeta de destino", requerido: true }],
-	peticiones: (entrada) => [
-		{
-			metodo: "POST",
-			ruta: ruta(`${ARCHIVOS}/documentos`, entrada.pos, "mover"),
-			cuerpo: () => ({ carpeta: texto(entrada.op, "a") })
-		}
+	parametros: [
+		{ nombre: "a", tipo: "texto", descripcion: "la carpeta de destino" },
+		{ nombre: "nombre", tipo: "texto", descripcion: "el nombre nuevo" }
 	],
-	formatear: (respuestas, entrada) => confirmacion(respuestas, "movido", ` → ${texto(entrada.op, "a") ?? ""}`)
+	peticiones: (entrada) => {
+		const carpeta = texto(entrada.op, "a");
+		const nombre = texto(entrada.op, "nombre");
+		if (carpeta === undefined && nombre === undefined) {
+			throw new Fallo("di a dónde: --a <carpeta>, --nombre <nombre nuevo> o los dos", CODIGOS.uso);
+		}
+		return [
+			{
+				metodo: "POST",
+				ruta: `${ARCHIVOS}/mover`,
+				cuerpo: () => ({ id: entrada.pos, ...(carpeta !== undefined ? { carpeta } : {}), ...(nombre !== undefined ? { nombre } : {}) })
+			}
+		];
+	},
+	formatear: (respuestas, entrada) => {
+		const donde = [texto(entrada.op, "a"), texto(entrada.op, "nombre")].filter(Boolean).join("/");
+		return confirmacion(respuestas, "movido", donde ? ` → ${donde}` : "", entrada);
+	}
 });
 
 registrar({
 	clave: "archivos borrar",
 	grupo: "archivos",
 	herramienta: "atenea_archivos_borrar",
-	resumen: "Manda un documento a la papelera.",
+	resumen: "Manda un documento a la papelera (30 días, recuperable).",
 	permiso: "gestionar",
 	escritura: true,
 	participio: "borrado",
 	confirma: "manda el documento a la papelera",
 	posicional: { nombre: "documento", descripcion: "el f_… del documento", requerido: true },
 	parametros: [],
-	peticiones: (entrada) => [{ metodo: "DELETE", ruta: ruta(`${ARCHIVOS}/documentos`, entrada.pos) }],
-	formatear: (respuestas) => confirmacion(respuestas, "borrado")
+	peticiones: (entrada) => [{ metodo: "POST", ruta: `${ARCHIVOS}/papelera`, cuerpo: () => ({ id: entrada.pos }) }],
+	formatear: (respuestas, entrada) => confirmacion(respuestas, "borrado", "", entrada)
 });
 
 registrar({
@@ -791,22 +935,34 @@ registrar({
 	participio: "compartido",
 	confirma: "deja el documento al alcance de quien tenga el enlace",
 	posicional: { nombre: "documento", descripcion: "el f_… del documento", requerido: true },
-	parametros: [{ nombre: "horas", tipo: "entero", descripcion: "cuántas horas vale el enlace (por defecto, lo que diga la app)" }],
-	peticiones: (entrada) => [
-		{
-			metodo: "POST",
-			ruta: ruta(`${ARCHIVOS}/documentos`, entrada.pos, "compartir"),
-			cuerpo: () => (entero(entrada.op, "horas") !== undefined ? { horas: entero(entrada.op, "horas") } : {})
-		}
+	parametros: [
+		{ nombre: "caduca", tipo: "entero", min: 60, max: 2_592_000, descripcion: "cuántos **segundos** vale el enlace (por defecto, 7 días; mínimo 1 minuto, máximo 30 días)" },
+		{ nombre: "usos", tipo: "entero", min: 1, max: 1000, descripcion: "cuántas veces se puede usar (por defecto 1)" }
 	],
+	peticiones: (entrada) => {
+		const caduca = entero(entrada.op, "caduca");
+		const usos = entero(entrada.op, "usos");
+		return [
+			{
+				metodo: "POST",
+				ruta: `${ARCHIVOS}/compartir`,
+				cuerpo: () => ({
+					id: entrada.pos,
+					...(caduca !== undefined ? { caduca } : {}),
+					...(usos !== undefined ? { usos } : {})
+				})
+			}
+		];
+	},
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
 		const objeto = comoObjeto(datos);
-		const enlace = textoSimple(objeto.enlace) || textoSimple(objeto.url);
+		const enlace = textoSimple(objeto.url) || textoSimple(objeto.enlace);
 		const caduca = fechaCorta(objeto.caduca);
+		const usos = objeto.usos === undefined ? "" : ` · ${objeto.usos} uso(s)`;
 		return {
 			datos,
-			lineas: [`compartido${enlace ? ` · ${enlace}` : ""}${caduca ? ` · caduca ${caduca}` : ""}`]
+			lineas: [`compartido${enlace ? ` · ${enlace}` : ""}${caduca ? ` · caduca ${caduca}` : ""}${usos}`]
 		};
 	}
 });
@@ -815,14 +971,26 @@ registrar({
 	clave: "archivos carpetas",
 	grupo: "archivos",
 	herramienta: "atenea_archivos_carpetas",
-	resumen: "Las carpetas de archivos.",
+	resumen: "Las carpetas que hay dentro de una carpeta.",
 	permiso: "leer",
-	parametros: [],
-	peticiones: () => [{ metodo: "GET", ruta: `${ARCHIVOS}/carpetas` }],
+	posicional: { nombre: "carpeta", descripcion: "la carpeta de la que listar las suyas (por defecto, la raíz)" },
+	parametros: [LIMITE],
+	// La API no tiene un listado de carpetas: se piden las de una carpeta y se quedan las que son carpeta (`tipo`).
+	peticiones: (entrada) => [
+		{
+			metodo: "GET",
+			ruta: `${ARCHIVOS}/archivos`,
+			consulta: { carpeta: entrada.pos, limite: entero(entrada.op, "limite") ?? 200 }
+		}
+	],
 	formatear: (respuestas) => {
 		const datos = datosDe(respuestas);
-		const carpetas = elementos(datos).map((carpeta) => ({ id: String(carpeta.ruta ?? carpeta.id ?? ""), titulo: carpeta.titulo }));
-		return { datos, lineas: carpetas.map((carpeta) => (carpeta.titulo ? `${carpeta.id} — ${enUnaLinea(carpeta.titulo, 80)}` : carpeta.id)) };
+		const carpetas = elementos(datos).filter((elemento) => elemento.tipo === "carpeta");
+		const datosDeCarpetas = { ...comoObjeto(datos), elementos: carpetas };
+		return {
+			datos: datosDeCarpetas,
+			lineas: carpetas.map((carpeta) => String(carpeta.ruta ?? carpeta.titulo ?? ""))
+		};
 	}
 });
 
@@ -836,11 +1004,28 @@ registrar({
 	participio: "creada",
 	posicional: { nombre: "ruta", descripcion: "la carpeta que crear, por ejemplo Facturas/2026", requerido: true },
 	parametros: [],
-	peticiones: (entrada) => [{ metodo: "POST", ruta: `${ARCHIVOS}/carpetas`, cuerpo: () => ({ ruta: entrada.pos }) }],
+	// `POST /carpetas` con la carpeta padre y el nombre: `Facturas/2026` es `2026` dentro de `Facturas`.
+	peticiones: (entrada) => {
+		const limpia = entrada.pos.replace(/\/+$/, "");
+		const carpeta = dirname(limpia);
+		const nombre = basename(limpia);
+		if (!nombre || nombre === "." || nombre === "/") {
+			throw new Fallo(`«${entrada.pos}» no es una carpeta que crear`, CODIGOS.uso);
+		}
+		return [
+			{
+				metodo: "POST",
+				ruta: `${ARCHIVOS}/carpetas`,
+				cuerpo: () => ({ carpeta: carpeta === "." ? "" : carpeta, nombre })
+			}
+		];
+	},
 	formatear: (respuestas, entrada) => confirmacion(respuestas, "creada", entrada.pos ? ` · ${entrada.pos}` : "")
 });
 
 // --- memoria -----------------------------------------------------------------------------------
+// La API de la memoria (docs/API-ATENEA.md de `atenea-memoria`): leer es `GET /notas/<ruta>`; escribir exige el `hash` de
+// la versión que se leyó, así que el comando la lee antes (o se lo dan con `--hash`).
 
 const MEMORIA = "/api/v1/memoria";
 
@@ -850,12 +1035,16 @@ registrar({
 	herramienta: "atenea_memoria_listar",
 	resumen: "Las notas de la memoria.",
 	permiso: "leer",
-	parametros: [LIMITE, DESPUES],
+	parametros: [
+		{ nombre: "carpeta", tipo: "texto", descripcion: "solo las de esta carpeta" },
+		LIMITE,
+		DESPUES
+	],
 	peticiones: (entrada) => [
 		{
 			metodo: "GET",
 			ruta: `${MEMORIA}/notas`,
-			consulta: { limite: entero(entrada.op, "limite"), despues: texto(entrada.op, "despues") }
+			consulta: { carpeta: texto(entrada.op, "carpeta"), limite: entero(entrada.op, "limite"), despues: texto(entrada.op, "despues") }
 		}
 	],
 	formatear: (respuestas) => {
@@ -902,22 +1091,54 @@ registrar({
 });
 
 registrar({
+	clave: "memoria crear",
+	grupo: "memoria",
+	herramienta: "atenea_memoria_crear",
+	resumen: "Crea una nota nueva (si ya existe, hay que escribirla).",
+	permiso: "gestionar",
+	escritura: true,
+	participio: "creada",
+	posicional: { nombre: "nota", descripcion: "la ruta de la nota", requerido: true },
+	parametros: [TEXTO, ARCHIVO, MOTIVO],
+	peticiones: (entrada) => [
+		{
+			metodo: "POST",
+			ruta: `${MEMORIA}/notas`,
+			cuerpo: (entrada: Entrada, contexto: Contexto) => ({
+				ruta: entrada.pos,
+				contenido: textoDeEntrada(entrada, contexto),
+				...(texto(entrada.op, "motivo") ? { motivo: texto(entrada.op, "motivo") } : {})
+			})
+		}
+	],
+	formatear: (respuestas, entrada) => confirmacion(respuestas, "creada", entrada.pos ? ` · ${entrada.pos}` : "")
+});
+
+registrar({
 	clave: "memoria escribir",
 	grupo: "memoria",
 	herramienta: "atenea_memoria_escribir",
-	resumen: "Escribe una nota (la crea o la reemplaza).",
+	resumen: "Reemplaza una nota entera, sobre la versión que se leyó.",
 	permiso: "gestionar",
 	escritura: true,
 	participio: "escrita",
 	posicional: { nombre: "nota", descripcion: "la ruta de la nota", requerido: true },
-	parametros: [TEXTO, ARCHIVO],
-	peticiones: (entrada) => [
-		{
-			metodo: "PUT",
-			ruta: ruta(`${MEMORIA}/notas`, entrada.pos),
-			cuerpo: (entrada: Entrada, contexto: Contexto) => ({ texto: textoDeEntrada(entrada, contexto) })
-		}
-	],
+	parametros: [TEXTO, ARCHIVO, HASH, MOTIVO],
+	peticiones: async (entrada, contexto) => {
+		const contenido = textoDeEntrada(entrada, contexto);
+		const hash = await hashDeNota(entrada.pos, entrada, contexto);
+		return [
+			{
+				metodo: "PUT",
+				ruta: ruta(`${MEMORIA}/notas`, entrada.pos),
+				cuerpo: () => ({
+					contenido,
+					hash: hash ?? HASH_SIMULADO,
+					...(texto(entrada.op, "motivo") ? { motivo: texto(entrada.op, "motivo") } : {})
+				})
+			}
+		];
+	},
 	formatear: (respuestas, entrada) => confirmacion(respuestas, "escrita", entrada.pos ? ` · ${entrada.pos}` : "")
 });
 
@@ -930,34 +1151,93 @@ registrar({
 	escritura: true,
 	participio: "anexado",
 	posicional: { nombre: "nota", descripcion: "la ruta de la nota", requerido: true },
-	parametros: [{ ...TEXTO, requerido: true }],
-	peticiones: (entrada) => [
-		{
-			metodo: "POST",
-			ruta: ruta(`${MEMORIA}/notas`, entrada.pos, "anexos"),
-			cuerpo: (entrada: Entrada, contexto: Contexto) => ({ texto: textoDeEntrada(entrada, contexto) })
+	parametros: [{ ...TEXTO, requerido: true }, HASH, MOTIVO],
+	peticiones: async (entrada, contexto) => {
+		const anexo = textoDeEntrada(entrada, contexto);
+		// No hay un «añadir al final» en la API: se lee la nota y se escribe entera con el anexo detrás, con su `hash`.
+		const actual = await notaActual(entrada.pos, contexto);
+		if (!contexto.simular && actual.texto === undefined) {
+			throw new Fallo(`no pude leer «${entrada.pos}» para añadir al final`, CODIGOS.no_encontrado);
 		}
-	],
+		const previo = actual.texto ?? "";
+		const contenido = contexto.simular ? "<la nota entera y el anexo detrás>" : `${previo}${previo.endsWith("\n") || !previo ? "" : "\n"}${anexo}`;
+		const hash = texto(entrada.op, "hash") ?? actual.hash;
+		return [
+			{
+				metodo: "PUT",
+				ruta: ruta(`${MEMORIA}/notas`, entrada.pos),
+				cuerpo: () => ({
+					contenido,
+					hash: hash ?? HASH_SIMULADO,
+					...(texto(entrada.op, "motivo") ? { motivo: texto(entrada.op, "motivo") } : {})
+				})
+			}
+		];
+	},
 	formatear: (respuestas, entrada) => confirmacion(respuestas, "anexado", entrada.pos ? ` · ${entrada.pos}` : "")
+});
+
+registrar({
+	clave: "memoria editar",
+	grupo: "memoria",
+	herramienta: "atenea_memoria_editar",
+	resumen: "Cambia trozos exactos de una nota (no hace falta reescribirla entera).",
+	permiso: "gestionar",
+	escritura: true,
+	participio: "editada",
+	posicional: { nombre: "nota", descripcion: "la ruta de la nota", requerido: true },
+	parametros: [
+		{ nombre: "de", tipo: "texto", descripcion: "el texto que hay que quitar", requerido: true },
+		{ nombre: "a", tipo: "texto", descripcion: "el texto que queda en su lugar", requerido: true },
+		{ nombre: "todas", tipo: "bool", descripcion: "cambiar todas las apariciones, no solo la primera" },
+		HASH,
+		MOTIVO
+	],
+	peticiones: (entrada) => {
+		const de = texto(entrada.op, "de") ?? "";
+		const a = texto(entrada.op, "a") ?? "";
+		const edicion: Record<string, unknown> = { de, a };
+		if (si(entrada.op, "todas")) edicion.todas = true;
+		return [
+			{
+				metodo: "POST",
+				ruta: ruta(`${MEMORIA}/notas`, entrada.pos, "editar"),
+				cuerpo: () => ({
+					ediciones: [edicion],
+					...(texto(entrada.op, "hash") ? { hash: texto(entrada.op, "hash") } : {}),
+					...(texto(entrada.op, "motivo") ? { motivo: texto(entrada.op, "motivo") } : {})
+				})
+			}
+		];
+	},
+	formatear: (respuestas, entrada) => confirmacion(respuestas, "editada", entrada.pos ? ` · ${entrada.pos}` : "")
 });
 
 registrar({
 	clave: "memoria mover",
 	grupo: "memoria",
 	herramienta: "atenea_memoria_mover",
-	resumen: "Cambia de sitio una nota.",
+	resumen: "Cambia de sitio una nota (los enlaces se reescriben solos).",
 	permiso: "gestionar",
 	escritura: true,
 	participio: "movido",
 	posicional: { nombre: "nota", descripcion: "la ruta de la nota", requerido: true },
-	parametros: [{ nombre: "a", tipo: "texto", descripcion: "la ruta nueva", requerido: true }],
-	peticiones: (entrada) => [
-		{
-			metodo: "POST",
-			ruta: ruta(`${MEMORIA}/notas`, entrada.pos, "mover"),
-			cuerpo: () => ({ a: texto(entrada.op, "a") })
-		}
-	],
+	parametros: [{ nombre: "a", tipo: "texto", descripcion: "la ruta nueva", requerido: true }, HASH, MOTIVO],
+	peticiones: async (entrada, contexto) => {
+		const hash = await hashDeNota(entrada.pos, entrada, contexto);
+		return [
+			{
+				metodo: "POST",
+				ruta: `${MEMORIA}/notas/mover`,
+				cuerpo: () => ({
+					de: entrada.pos,
+					a: texto(entrada.op, "a"),
+					hash: hash ?? HASH_SIMULADO,
+					...(texto(entrada.op, "motivo") ? { motivo: texto(entrada.op, "motivo") } : {})
+				})
+			}
+		];
+	},
 	formatear: (respuestas, entrada) => confirmacion(respuestas, "movido", ` → ${texto(entrada.op, "a") ?? ""}`)
 });
 
@@ -965,22 +1245,36 @@ registrar({
 	clave: "memoria borrar",
 	grupo: "memoria",
 	herramienta: "atenea_memoria_borrar",
-	resumen: "Borra una nota.",
+	resumen: "Borra una nota (solo si nada más enlaza a ella).",
 	permiso: "gestionar",
 	escritura: true,
 	participio: "borrada",
 	confirma: "borra la nota de verdad",
 	posicional: { nombre: "nota", descripcion: "la ruta de la nota", requerido: true },
-	parametros: [],
-	peticiones: (entrada) => [{ metodo: "DELETE", ruta: ruta(`${MEMORIA}/notas`, entrada.pos) }],
+	parametros: [HASH, MOTIVO],
+	peticiones: async (entrada, contexto) => {
+		const hash = await hashDeNota(entrada.pos, entrada, contexto);
+		return [
+			{
+				metodo: "DELETE",
+				ruta: ruta(`${MEMORIA}/notas`, entrada.pos),
+				consulta: {
+					hash: hash ?? (contexto.simular ? HASH_SIMULADO : undefined),
+					motivo: texto(entrada.op, "motivo")
+				}
+			}
+		];
+	},
 	formatear: (respuestas, entrada) => confirmacion(respuestas, "borrada", entrada.pos ? ` · ${entrada.pos}` : "")
 });
 
 /** La línea de una escritura que salió bien: «enviado · c_…» con el ID que devolvió la puerta, si lo devolvió. */
-function confirmacion(respuestas: Respuesta[], participio: string, extra = ""): Resultado {
+function confirmacion(respuestas: Respuesta[], participio: string, extra = "", entrada?: Entrada): Resultado {
 	const datos = datosDe(respuestas);
 	const objeto = comoObjeto(datos);
-	const id = textoSimple(objeto.id);
+	// Al enviar, la puerta da el `id` del envío y el `id_c` del correo: el que sirve para citarlo es el `c_…`. Y cuando la
+	// respuesta es una lista de hechos (`mover`, `marcar`), el ID es el que se pidió.
+	const id = textoSimple(objeto.id_c) || textoSimple(objeto.id) || entrada?.pos || "";
 	return { datos, lineas: [`${participio}${id ? ` · ${id}` : ""}${extra}`] };
 }
 
@@ -1004,13 +1298,29 @@ export async function ejecutarAccion(
 	entrada: Entrada,
 	contexto: Contexto = {}
 ): Promise<Resultado> {
-	const peticiones = accion.peticiones(entrada);
+	// El constructor de la petición puede necesitar leer algo antes (`hash` de una nota, `preparar` de un correo): se le
+	// da el cliente, pero no en simulacro, donde no se manda nada.
+	const conCliente: Contexto = {
+		...contexto,
+		...(contexto.simular
+			? {}
+			: {
+					pedir: (peticion: PeticionDeAccion) =>
+						cliente.pedir({
+							metodo: peticion.metodo,
+							ruta: peticion.ruta,
+							...(peticion.consulta ? { consulta: peticion.consulta } : {}),
+							...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, contexto) } : {})
+						})
+				})
+	};
+	const peticiones = await accion.peticiones(entrada, conCliente);
 
 	if (contexto.simular) {
 		const vistas = peticiones.map((peticion) => ({
 			metodo: peticion.metodo,
 			url: urlDe(cliente, peticion),
-			...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, contexto) } : {})
+			...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, conCliente) } : {})
 		}));
 		const datos = { simulado: true, permiso: accion.permiso, peticiones: vistas };
 		return { datos, lineas: [JSON.stringify(datos, null, 2)] };

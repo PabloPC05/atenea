@@ -195,7 +195,7 @@ describe("las herramientas", () => {
 
 	it("si la puerta no dice los permisos, se ofrecen todas", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 404 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 404 } });
 		const manejador = await manejadorCon(CLAVE_LEER);
 		const nombres = herramientasDe(await manejador.manejar(pedir("tools/list"))).map((herramienta) => herramienta.name);
 		assert.ok(nombres.includes("atenea_correo_borrar"));
@@ -216,10 +216,10 @@ describe("las herramientas", () => {
 		assert.ok((resultado.structuredContent.resultados ?? []).some((item) => item.id === "temas/cafe.md"));
 	});
 
-	it("leer un documento devuelve la ficha y el texto", async () => {
+	it("leer un archivo devuelve la ficha y el texto", async () => {
 		const manejador = await manejadorCon();
 		const { text } = contenido(await manejador.manejar(llamar("atenea_leer", { elemento: "f_3p8n2wqz" })));
-		assert.match(text, /^f_3p8n2wqz · 2026-11-20 · documento · lista\.md/);
+		assert.match(text, /^f_3p8n2wqz · 2026-11-20 · archivo · lista\.md/);
 		assert.match(text, /# Lista/);
 	});
 
@@ -246,7 +246,7 @@ describe("las herramientas", () => {
 		);
 		assert.equal(isError, false);
 		assert.match(text, /^enviado · c_env/);
-		const envio = puerta.peticiones.find((peticion) => peticion.ruta === "/api/v1/correo/mensajes");
+		const envio = puerta.peticiones.find((peticion) => peticion.ruta === "/api/v1/correo/enviar");
 		assert.ok(envio?.idempotencia, "la escritura lleva Idempotency-Key");
 	});
 
@@ -270,7 +270,7 @@ describe("las herramientas", () => {
 		const respuesta = await manejador.manejar(llamar("atenea_leer", { elemento: "c_000000000000" }));
 		const { text, isError } = contenido(respuesta);
 		assert.equal(isError, true);
-		assert.match(text, /no hay ningún correo/);
+		assert.match(text, /no hay el correo c_000000000000/);
 		assert.equal((respuesta?.result as { _meta?: Record<string, number> })._meta?.["atenea/codigo"], 6);
 	});
 
@@ -546,7 +546,7 @@ describe("una clave revocada no mata el servidor", () => {
 			assert.equal(antes.status, 200);
 			assert.ok(herramientasDe((await antes.json()) as Respuesta).length > 0);
 
-			// Se revoca la clave: la puerta contesta 401 en /agentes/yo (contrato §4.2.4: vale en la petición siguiente).
+			// Se revoca la clave: la puerta contesta 401 en /dispositivos/yo (contrato §4.2.4: vale en la petición siguiente).
 			const indice = puerta.agentes.findIndex((agente) => agente.clave === CLAVE_GESTIONAR);
 			assert.ok(indice >= 0);
 			puerta.agentes.splice(indice, 1);
@@ -608,9 +608,9 @@ describe("una clave revocada no mata el servidor", () => {
 
 describe("la puerta que no dice los permisos", () => {
 	for (const estado of [404, 500, 429]) {
-		it(`un ${estado} en /agentes/yo no impide arrancar: se ofrecen todas y decide su 403`, async () => {
+		it(`un ${estado} en /dispositivos/yo no impide arrancar: se ofrecen todas y decide su 403`, async () => {
 			await puerta.cerrar();
-			puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": estado } });
+			puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": estado } });
 			const manejador = await manejadorCon(CLAVE_LEER);
 			const nombres = herramientasDe(await manejador.manejar(pedir("tools/list"))).map((herramienta) => herramienta.name);
 			assert.ok(nombres.includes("atenea_buscar"));

@@ -59,11 +59,15 @@ export type Elemento = {
 	[key: string]: unknown;
 };
 
-/** La ficha de un elemento: `id · fecha · tipo · título`, sin los campos que falten. */
+/**
+ * La ficha de un elemento: `id · fecha · tipo · título`, sin los campos que falten. El correo llama `asunto` al título
+ * (contrato §7 y la API de correo); aquí se aceptan los dos.
+ */
 export function ficha(elemento: Elemento): string {
 	const id = String(elemento.id ?? "").trim();
 	const tipo = String(elemento.tipo ?? (id ? tipoDeId(id) : "")).trim();
-	const campos = [id, fechaCorta(elemento.fecha), tipo, enUnaLinea(elemento.titulo, 120)].filter((campo) => campo !== "");
+	const titulo = elemento.titulo ?? elemento.asunto;
+	const campos = [id, fechaCorta(elemento.fecha), tipo, enUnaLinea(titulo, 120)].filter((campo) => campo !== "");
 	return campos.join(" · ");
 }
 
@@ -74,12 +78,16 @@ export function lineaElemento(elemento: Elemento): string {
 	return resumen ? `${base} — ${resumen}` : base;
 }
 
-/** Las líneas de un listado: `resultados` o `mensajes` o `notas`, lo que traiga. */
+/**
+ * Las líneas de un listado: `resultados`, `correos`, `elementos`, `notas` o `usos`, lo que traiga. Son los nombres que usan
+ * las apps de verdad (correo lista `correos`, archivos `elementos`, memoria `notas`, y `usos`, las citas).
+ */
 export function lineasDeLista(datos: unknown): string[] {
-	const objeto = datos as { resultados?: unknown; mensajes?: unknown; notas?: unknown; usos?: unknown } | undefined;
+	const objeto = datos as { resultados?: unknown; correos?: unknown; elementos?: unknown; notas?: unknown; usos?: unknown } | undefined;
 	const lista =
 		(Array.isArray(objeto?.resultados) && objeto.resultados) ||
-		(Array.isArray(objeto?.mensajes) && objeto.mensajes) ||
+		(Array.isArray(objeto?.correos) && objeto.correos) ||
+		(Array.isArray(objeto?.elementos) && objeto.elementos) ||
 		(Array.isArray(objeto?.notas) && objeto.notas) ||
 		(Array.isArray(objeto?.usos) && objeto.usos) ||
 		(Array.isArray(datos) && datos) ||

@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Este archivo es parte de Atenea: software libre bajo AGPL-3.0 (ver LICENSE en la raíz del repo).
-// La puerta de juguete: un servidor pequeño que imita la API del contrato (§5, §6, §7) y las rutas que el comando espera
-// de las apps, con sus permisos, su idempotencia y sus errores. Es lo único contra lo que se prueban el comando y el MCP:
-// nada de servicios reales, todo en 127.0.0.1 y en memoria.
+// La puerta de juguete: un servidor pequeño que imita la API de verdad de las cuatro piezas —la puerta, el correo, los
+// archivos y la memoria— con sus rutas, sus formas de respuesta, sus permisos y su idempotencia. Es lo único contra lo que
+// se prueban el comando y el MCP: nada de servicios reales, todo en 127.0.0.1 y en memoria.
+//
+// Lo que imita, palabra por palabra de la documentación de cada repo:
+//   la puerta   `/api/v1/buscar` (§7, con `app` y `caidas`), `/api/v1/dispositivos/yo` y `/salud`
+//   correo      `GET /correos`, `GET /correos/<id>`, `POST /preparar | /enviar | /responder | /reenviar | /marcar | /mover`
+//   archivos    `GET /archivos | /leer | /id | /ruta | /resolver`, `POST /subir | /mover | /papelera | /compartir | /carpetas`
+//   memoria     `GET|POST /notas`, `GET|PUT|DELETE /notas/<ruta>`, `POST /notas/mover | /notas/<ruta>/editar`, `/resolver`, `/usos`
 //
 // No es la puerta de verdad: no hay passkeys, ni dispositivos, ni firma hacia las apps. Aquí la puerta *es* las apps.
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
 export type Permiso = "leer" | "enviar" | "gestionar";
@@ -15,16 +21,18 @@ export type Permiso = "leer" | "enviar" | "gestionar";
 export type Agente = {
 	clave: string;
 	id: string;
+	/** `agente` o `dispositivo`, como en la puerta de verdad. */
+	tipo: string;
 	nombre: string;
 	permisos: Permiso[];
 };
 
 export type Correo = {
 	id: string;
-	carpeta: string;
 	cuenta: string;
+	carpeta: string;
 	de: string;
-	para: string[];
+	para: string;
 	asunto: string;
 	fecha: string;
 	texto: string;
@@ -39,7 +47,6 @@ export type Documento = {
 	fecha: string;
 	tamano: number;
 	texto?: string;
-	contenido_base64?: string;
 };
 
 export type Nota = { ruta: string; titulo: string; fecha: string; texto: string };
@@ -53,13 +60,17 @@ export type PeticionRegistrada = {
 	autorizacion: string | undefined;
 	idempotencia: string | undefined;
 	cuerpo: unknown;
+	/** Los bytes tal cual de una subida (`POST /archivos/subir`). */
+	cuerpoCrudo?: Buffer;
 };
 
 export type Opciones = {
 	agentes?: Agente[];
 	datos?: Partial<Datos>;
-	/** Rutas que fallan: { "/api/v1/correo/buscar": 500 }. */
+	/** Rutas que fallan: { "/api/v1/correo/correos": 500 }. */
 	fallos?: Record<string, number>;
+	/** Apps que no contestan en `/api/v1/buscar`: se apuntan en `caidas` (contrato §7). */
+	caidas?: string[];
 	/** Milisegundos de espera antes de contestar, por ruta (para probar plazos). */
 	lentitud?: Record<string, number>;
 	/** Tamaño máximo del cuerpo en bytes (contrato §5: cada app documenta el suyo; 413 si se pasa). */
@@ -80,22 +91,22 @@ const DIA = "2026-11-26T09:30:00Z";
 
 export function agentesDeJuguete(): Agente[] {
 	return [
-		{ clave: "clave-gestionar-0123456789", id: "a1", nombre: "Agente de pruebas", permisos: ["gestionar"] },
-		{ clave: "clave-enviar-0123456789", id: "a2", nombre: "Agente que solo envía", permisos: ["enviar"] },
-		{ clave: "clave-leer-0123456789", id: "a3", nombre: "Agente de solo lectura", permisos: ["leer"] },
-		{ clave: "clave-sin-permisos-0123", id: "a4", nombre: "Agente sin permisos", permisos: [] }
+		{ clave: "clave-gestionar-0123456789", id: "a1", tipo: "agente", nombre: "Agente de pruebas", permisos: ["gestionar"] },
+		{ clave: "clave-enviar-0123456789", id: "a2", tipo: "agente", nombre: "Agente que solo envía", permisos: ["enviar"] },
+		{ clave: "clave-leer-0123456789", id: "a3", tipo: "agente", nombre: "Agente de solo lectura", permisos: ["leer"] },
+		{ clave: "clave-sin-permisos-0123", id: "a4", tipo: "agente", nombre: "Agente sin permisos", permisos: [] }
 	];
 }
 
-export function datosDeJuguete(): Datos {
+function datosDeJuguete(): Datos {
 	return {
 		correo: [
 			{
 				id: "c_3hq8z0v2k1ma",
-				carpeta: "entrada",
 				cuenta: "ana@ejemplo.com",
+				carpeta: "entrada",
 				de: "bruno@ejemplo.com",
-				para: ["ana@ejemplo.com"],
+				para: "ana@ejemplo.com",
 				asunto: "Factura de noviembre",
 				fecha: DIA,
 				texto: "Hola Ana:\n\nTe paso la factura de noviembre.\n\nUn saludo,\nBruno\n",
@@ -104,10 +115,10 @@ export function datosDeJuguete(): Datos {
 			},
 			{
 				id: "c_9vt2xw4m7qla",
-				carpeta: "entrada",
 				cuenta: "ana@ejemplo.com",
+				carpeta: "entrada",
 				de: "carla@ejemplo.com",
-				para: ["ana@ejemplo.com"],
+				para: "ana@ejemplo.com",
 				asunto: "Comida del sábado",
 				fecha: "2026-11-25T18:02:00Z",
 				texto: "¿Quedamos a la una?\n",
@@ -116,10 +127,10 @@ export function datosDeJuguete(): Datos {
 			},
 			{
 				id: "c_5mn4pq8rt2wa",
-				carpeta: "archivo",
 				cuenta: "ana@ejemplo.com",
+				carpeta: "archivo",
 				de: "bruno@ejemplo.com",
-				para: ["ana@ejemplo.com"],
+				para: "ana@ejemplo.com",
 				asunto: "Presupuesto antiguo",
 				fecha: "2026-10-02T08:00:00Z",
 				texto: "El presupuesto del año pasado.\n",
@@ -133,8 +144,7 @@ export function datosDeJuguete(): Datos {
 				carpeta: "Facturas",
 				nombre: "factura-noviembre.pdf",
 				fecha: DIA,
-				tamano: 1200,
-				contenido_base64: "JVBERi0xLjQK"
+				tamano: 1200
 			},
 			{
 				id: "f_3p8n2wqz",
@@ -142,8 +152,7 @@ export function datosDeJuguete(): Datos {
 				nombre: "lista.md",
 				fecha: "2026-11-20T10:00:00Z",
 				tamano: 42,
-				texto: "# Lista\n\n- pan\n- café\n",
-				contenido_base64: "IyBMaXN0YQoKLSBwYW4KLSBjYWbDqQo="
+				texto: "# Lista\n\n- pan\n- café\n"
 			},
 			{
 				id: "f_8v1c4rtb",
@@ -151,189 +160,299 @@ export function datosDeJuguete(): Datos {
 				nombre: "suelto.txt",
 				fecha: "2026-11-01T12:00:00Z",
 				tamano: 12,
-				texto: "hola mundo\n",
-				contenido_base64: "aG9sYSBtdW5kbwo="
+				texto: "hola mundo\n"
 			}
 		],
 		carpetas: ["", "Facturas", "Notas"],
 		notas: [
-			{ ruta: "proyectos/alfa.md", titulo: "Alfa", fecha: DIA, texto: "# Alfa\n\nProyecto de juguete.\n\n[véase el documento [doc: f_7k2m9xqa · Facturas/factura-noviembre.pdf]]\n" },
+			{
+				ruta: "proyectos/alfa.md",
+				titulo: "Alfa",
+				fecha: DIA,
+				texto: "# Alfa\n\nProyecto de juguete.\n\n[véase el documento [doc: f_7k2m9xqa · Facturas/factura-noviembre.pdf]]\n"
+			},
 			{ ruta: "temas/cafe.md", titulo: "Café", fecha: "2026-11-19T07:00:00Z", texto: "# Café\n\nEspresso, filtrado y moka.\n" },
 			{ ruta: "inbox.md", titulo: "Bandeja", fecha: "2026-11-24T20:00:00Z", texto: "# Bandeja\n\nResponder a Bruno.\n" }
 		]
 	};
 }
 
-/** Sin acentos y en minúsculas, para buscar como lo haría una persona. */
-function plano(texto: string): string {
-	return texto
-		.normalize("NFD")
-		.replace(/[\u0300-\u036f]/g, "")
-		.toLowerCase();
+/** El `hash` de una nota, como el que devuelve la memoria (lo que hay que dar para escribirla). */
+function hashDe(texto: string): string {
+	return createHash("sha256").update(texto, "utf8").digest("hex").slice(0, 12);
 }
 
-function responderJson(respuesta: ServerResponse, estado: number, cuerpo: unknown): void {
-	const texto = cuerpo === undefined ? "" : JSON.stringify(cuerpo);
-	respuesta.writeHead(estado, {
-		"Content-Type": "application/json; charset=utf-8",
-		"Content-Length": String(Buffer.byteLength(texto))
-	});
-	respuesta.end(texto);
+/** El `c_` de un correo de juguete, para las respuestas que lo dan. */
+const idDeCorreo = (correo: Correo) => correo.id;
+
+/** La ficha de un correo para citar (lo que devuelve `GET /resolver/<id>`, contrato §6). */
+function resolverCorreo(correo: Correo) {
+	return {
+		id: idDeCorreo(correo),
+		id_c: idDeCorreo(correo),
+		tipo: "correo",
+		titulo: correo.asunto,
+		resumen: correo.texto.replace(/\s+/g, " ").trim().slice(0, 120),
+		fecha: correo.fecha,
+		de: correo.de,
+		cuenta: correo.cuenta,
+		cita: `[correo: ${idDeCorreo(correo)} · ${correo.fecha.slice(0, 10)} · «${correo.asunto}»]`,
+		ruta_web: `/correo/correo/${idDeCorreo(correo)}`,
+		carpetas: [correo.carpeta]
+	};
 }
 
-function responderError(respuesta: ServerResponse, estado: number, codigo: string, mensaje: string): void {
-	responderJson(respuesta, estado, { error: { codigo, mensaje } });
+/** Un documento en la forma de la API de archivos. */
+function documento(datos: Datos, doc: Documento) {
+	const ruta = [doc.carpeta, doc.nombre].filter(Boolean).join("/");
+	return {
+		id: doc.id,
+		tipo: "archivo",
+		titulo: doc.nombre,
+		ruta,
+		tamano: doc.tamano,
+		fecha: doc.fecha,
+		sha256: "0".repeat(64),
+		en_papelera: false,
+		ruta_web: `/archivos/${ruta}`,
+		cita: `[doc: ${doc.id} · ${ruta}]`
+	};
 }
 
-/** Los permisos que da la clave: `gestionar` incluye los otros dos y `enviar` incluye `leer` (contrato §4.4). */
-export function tienePermiso(agente: Agente, permiso: Permiso): boolean {
-	if (agente.permisos.includes("gestionar")) return true;
-	if (permiso === "gestionar") return false;
-	if (agente.permisos.includes("enviar")) return true;
-	return permiso === "leer";
+/** Una nota en la forma de la API de la memoria. */
+function notaCompleta(nota: Nota) {
+	const nombre = (nota.ruta.split("/").pop() ?? nota.ruta).replace(/\.md$/i, "");
+	return {
+		id: nota.ruta,
+		tipo: "nota",
+		ruta: nota.ruta,
+		nombre,
+		titulo: nota.titulo,
+		resumen: nota.texto.replace(/^#.*$/gm, "").replace(/\s+/g, " ").trim().slice(0, 120),
+		texto: nota.texto,
+		hash: hashDe(nota.texto),
+		fecha: nota.fecha,
+		secciones: [],
+		frontmatter: {},
+		cita: `[[${nombre}]]`,
+		ruta_web: null
+	};
 }
 
-/** Qué permiso pide cada ruta (las lecturas, `leer`; enviar y compartir, `enviar`; lo demás, `gestionar`). */
-function permisoDe(metodo: string, ruta: string): Permiso {
-	if (metodo === "GET") return "leer";
-	if (metodo === "POST" && /^\/api\/v1\/correo\/mensajes(\/[^/]+(\/responder|\/reenviar)?)?$/.test(ruta)) return "enviar";
-	if (metodo === "POST" && /^\/api\/v1\/archivos\/documentos\/[^/]+\/compartir$/.test(ruta)) return "enviar";
-	return "gestionar";
+/** La fila de un correo en un listado o en una búsqueda. */
+function filaDeCorreo(correo: Correo) {
+	return {
+		id: idDeCorreo(correo),
+		id_c: idDeCorreo(correo),
+		cuenta: correo.cuenta,
+		fecha: correo.fecha,
+		de: correo.de,
+		para: correo.para,
+		asunto: correo.asunto,
+		extracto: correo.texto.replace(/\s+/g, " ").trim().slice(0, 120),
+		leido: correo.leido,
+		...(correo.destacado ? { destacado: true } : {}),
+		carpetas: [correo.carpeta]
+	};
 }
 
-function leerCuerpo(peticion: IncomingMessage, maximo: number): Promise<string> {
-	return new Promise((resolver, rechazar) => {
-		const trozos: Buffer[] = [];
-		let tamano = 0;
-		peticion.on("data", (trozo: Buffer) => {
-			tamano += trozo.byteLength;
-			if (tamano > maximo) {
-				rechazar(Object.assign(new Error("demasiado grande"), { codigo: "DEMASIADO_GRANDE" }));
-				peticion.destroy();
-				return;
-			}
-			trozos.push(trozo);
-		});
-		peticion.on("end", () => resolver(Buffer.concat(trozos).toString("utf8")));
-		peticion.on("error", rechazar);
-	});
+/** La fila de una búsqueda (§7), con `ruta_web` a `null` cuando la app no tiene web (la memoria). */
+function filaDeBusqueda(parte: string, fila: { id: string; tipo: string; titulo: string; resumen: string; fecha: string; ruta_web: string | null }) {
+	return { app: parte, ...fila };
 }
 
-const cursorDe = (indice: number): string => Buffer.from(`i:${indice}`).toString("base64url");
-function indiceDe(cursor: string | null): number {
-	if (!cursor) return 0;
-	try {
-		const texto = Buffer.from(cursor, "base64url").toString("utf8");
-		const indice = Number(texto.replace(/^i:/, ""));
-		return Number.isInteger(indice) && indice >= 0 ? indice : 0;
-	} catch {
-		return 0;
-	}
+/** ¿El texto contiene todas las palabras (sin acentos ni mayúsculas)? */
+function coincide(texto: string, consulta: string): boolean {
+	const limpiar = (valor: string) =>
+		valor
+			.normalize("NFD")
+			.replace(/[\u0300-\u036f]/g, "")
+			.toLowerCase();
+	const buscado = limpiar(consulta).split(/\s+/).filter(Boolean);
+	const donde = limpiar(texto);
+	return buscado.every((palabra) => donde.includes(palabra));
 }
 
-/** La búsqueda de una app: `{ total, resultados }` con los campos del contrato §7. */
-function buscarEn(datos: Datos, parte: string, consulta: string, limite: number) {
-	const buscado = plano(consulta);
-	const incluye = (...campos: (string | undefined)[]) => campos.some((campo) => campo && plano(campo).includes(buscado));
-	if (parte === "correo") {
-		const encontrados = datos.correo
-			.filter((mensaje) => incluye(mensaje.asunto, mensaje.texto, mensaje.de))
-			.map((mensaje) => ({
-				id: mensaje.id,
-				tipo: "correo",
-				titulo: mensaje.asunto,
-				resumen: mensaje.texto.replace(/\s+/g, " ").trim().slice(0, 120),
-				fecha: mensaje.fecha,
-				ruta_web: `/correo/mensaje/${mensaje.id}`
-			}));
-		return { total: encontrados.length, resultados: encontrados.slice(0, limite) };
-	}
-	if (parte === "archivos") {
-		const encontrados = datos.archivos
-			.filter((documento) => incluye(documento.nombre, documento.carpeta, documento.texto))
-			.map((documento) => ({
-				id: documento.id,
-				tipo: "documento",
-				titulo: documento.nombre,
-				resumen: [documento.carpeta, documento.texto?.replace(/\s+/g, " ").trim()].filter(Boolean).join(" · ").slice(0, 120),
-				fecha: documento.fecha,
-				ruta_web: `/archivos/${encodeURIComponent(documento.id)}`
-			}));
-		return { total: encontrados.length, resultados: encontrados.slice(0, limite) };
-	}
-	const encontrados = datos.notas
-		.filter((nota) => incluye(nota.titulo, nota.texto, nota.ruta))
-		.map((nota) => ({
-			id: nota.ruta,
-			tipo: "nota",
-			titulo: nota.titulo,
-			resumen: nota.texto.replace(/\s+/g, " ").trim().slice(0, 120),
-			fecha: nota.fecha,
-			ruta_web: `/${nota.ruta}`
-		}));
-	return { total: encontrados.length, resultados: encontrados.slice(0, limite) };
-}
-
-/** Levanta la puerta de juguete en 127.0.0.1 (puerto libre). */
 export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete> {
-	const agentes = opciones.agentes ?? agentesDeJuguete();
-	const datos: Datos = { ...datosDeJuguete(), ...(opciones.datos ?? {}) };
 	const peticiones: PeticionRegistrada[] = [];
-	const tamanoMaximo = opciones.tamanoMaximo ?? 1024 * 1024;
-	/** Lo que ya se contestó por clave de idempotencia (24 h en el contrato; aquí, mientras viva el servidor). */
+	const agentes = opciones.agentes ?? agentesDeJuguete();
+	const datos: Datos = { ...datosDeJuguete(), ...opciones.datos };
 	const idempotencias = new Map<string, { estado: number; cuerpo: unknown }>();
+	let contador = 0;
+
+	function responderJson(respuesta: ServerResponse, estado: number, cuerpo: unknown): void {
+		const texto = JSON.stringify(cuerpo);
+		respuesta.writeHead(estado, { "Content-Type": "application/json; charset=utf-8", "Content-Length": String(Buffer.byteLength(texto)) });
+		respuesta.end(texto);
+	}
+
+	function responderError(respuesta: ServerResponse, estado: number, codigo: string, mensaje: string): void {
+		responderJson(respuesta, estado, { error: { codigo, mensaje } });
+	}
+
+	/** Lo que pide cada ruta: el permiso que la app de verdad comprueba antes de hacer nada. */
+	function permisoDe(metodo: string, ruta: string): Permiso {
+		if (ruta.startsWith("/api/v1/memoria")) {
+			if (metodo === "GET") return "leer";
+			return "gestionar";
+		}
+		if (ruta.startsWith("/api/v1/archivos")) {
+			if (metodo === "GET") return "leer";
+			if (/\/compartir/.test(ruta)) return "enviar";
+			return "gestionar";
+		}
+		if (ruta.startsWith("/api/v1/correo")) {
+			if (metodo === "GET") return "leer";
+			if (/\/(preparar)$/.test(ruta)) return "leer";
+			if (/\/(enviar|responder|reenviar)$/.test(ruta)) return "enviar";
+			return "gestionar";
+		}
+		return "leer";
+	}
+
+	function tienePermiso(agente: Agente, permiso: Permiso): boolean {
+		if (agente.permisos.includes("gestionar")) return true;
+		if (agente.permisos.includes("enviar")) return permiso !== "gestionar";
+		return agente.permisos.includes("leer") && permiso === "leer";
+	}
+
+	async function leerCuerpo(peticion: IncomingMessage, maximo: number): Promise<Buffer> {
+		return new Promise((resolver, rechazar) => {
+			const trozos: Buffer[] = [];
+			let tamano = 0;
+			peticion.on("data", (trozo: Buffer) => {
+				tamano += trozo.byteLength;
+				if (tamano > maximo) {
+					rechazar(Object.assign(new Error("cuerpo_enorme"), { codigo: 413 }));
+					peticion.destroy();
+					return;
+				}
+				trozos.push(trozo);
+			});
+			peticion.on("end", () => resolver(Buffer.concat(trozos)));
+			peticion.on("error", rechazar);
+		});
+	}
+
+	/** Busca en una parte lo que coincide, con la forma del contrato (§7). */
+	function buscarEn(parte: string, consulta: string, limite: number) {
+		const filas: ReturnType<typeof filaDeBusqueda>[] = [];
+		if (parte === "correo") {
+			for (const correo of datos.correo) {
+				if (!coincide(`${correo.asunto} ${correo.texto} ${correo.de}`, consulta)) continue;
+				filas.push(
+					filaDeBusqueda("correo", {
+						id: correo.id,
+						tipo: "correo",
+						titulo: correo.asunto,
+						resumen: correo.texto.replace(/\s+/g, " ").trim().slice(0, 120),
+						fecha: correo.fecha,
+						ruta_web: `/correo/correo/${correo.id}`
+					})
+				);
+			}
+		} else if (parte === "archivos") {
+			for (const doc of datos.archivos) {
+				if (!coincide(`${doc.nombre} ${doc.carpeta} ${doc.texto ?? ""}`, consulta)) continue;
+				filas.push(
+					filaDeBusqueda("archivos", {
+						id: doc.id,
+						tipo: "archivo",
+						titulo: doc.nombre,
+						resumen: (doc.texto ?? "").replace(/\s+/g, " ").trim().slice(0, 120),
+						fecha: doc.fecha,
+						ruta_web: `/archivos/${[doc.carpeta, doc.nombre].filter(Boolean).join("/")}`
+					})
+				);
+			}
+		} else {
+			for (const nota of datos.notas) {
+				if (!coincide(`${nota.titulo} ${nota.texto} ${nota.ruta}`, consulta)) continue;
+				filas.push(
+					filaDeBusqueda("memoria", {
+						id: nota.ruta,
+						tipo: "nota",
+						titulo: nota.titulo,
+						resumen: nota.texto.replace(/^#.*$/gm, "").replace(/\s+/g, " ").trim().slice(0, 120),
+						fecha: nota.fecha,
+						ruta_web: null
+					})
+				);
+			}
+		}
+		return { total: filas.length, resultados: filas.slice(0, limite) };
+	}
+
+	/** Las notas que citan un `f_…` o un `c_…` (lo que devuelve la memoria en `/usos/<id>`). */
+	function usosDe(id: string) {
+		const cita = id.startsWith("f_") ? `[doc: ${id}` : id.startsWith("c_") ? `[correo: ${id}` : "";
+		if (!cita) return [];
+		const usos: { nota: string; titulo: string; linea: number; texto: string; cita: string }[] = [];
+		for (const nota of datos.notas) {
+			nota.texto.split("\n").forEach((linea, indice) => {
+				if (!linea.includes(id)) return;
+				const encontrada = new RegExp(`\\[doc: ${id}[^\\]]*\\]|\\[correo: ${id}[^\\]]*\\]`).exec(linea);
+				usos.push({
+					nota: nota.ruta,
+					titulo: nota.titulo,
+					linea: indice + 1,
+					texto: linea.trim(),
+					cita: encontrada ? encontrada[0] : `${cita}]`
+				});
+			});
+		}
+		return usos;
+	}
 
 	const servidor: Server = createServer(async (peticion, respuesta) => {
 		const url = new URL(peticion.url ?? "/", "http://127.0.0.1");
-		const ruta = url.pathname;
 		const metodo = peticion.method ?? "GET";
+		const ruta = url.pathname;
+		const consulta = Object.fromEntries(url.searchParams);
+		const autorizacion = peticion.headers.authorization;
+		const idempotencia = peticion.headers["idempotency-key"] as string | undefined;
 
+		let crudo: Buffer;
+		try {
+			crudo = await leerCuerpo(peticion, opciones.tamanoMaximo ?? 25 * 1024 * 1024);
+		} catch {
+			responderError(respuesta, 413, "cuerpo_enorme", "el cuerpo pasa del límite de esta app");
+			return;
+		}
+		const esJson = (peticion.headers["content-type"] ?? "").includes("application/json");
 		let cuerpo: unknown;
-		let textoCuerpo = "";
-		if (metodo !== "GET" && metodo !== "DELETE") {
+		if (esJson && crudo.length > 0) {
 			try {
-				textoCuerpo = await leerCuerpo(peticion, tamanoMaximo);
-				cuerpo = textoCuerpo ? JSON.parse(textoCuerpo) : undefined;
-			} catch (error) {
-				if ((error as { codigo?: string }).codigo === "DEMASIADO_GRANDE") {
-					responderError(respuesta, 413, "demasiado_grande", `el cuerpo pasa de ${tamanoMaximo} bytes`);
-				} else {
-					responderError(respuesta, 400, "peticion_invalida", "el cuerpo no es JSON");
-				}
+				cuerpo = JSON.parse(crudo.toString("utf8"));
+			} catch {
+				responderError(respuesta, 400, "peticion_invalida", "eso no es JSON");
 				return;
 			}
 		}
 
-		const autorizacion = peticion.headers.authorization;
-		const idempotencia = peticion.headers["idempotency-key"] as string | undefined;
-		peticiones.push({
+		const registro: PeticionRegistrada = {
 			metodo,
 			ruta,
-			consulta: Object.fromEntries(url.searchParams),
+			consulta,
 			autorizacion,
 			idempotencia,
-			cuerpo
-		});
-
-		const lentitud = opciones.lentitud?.[ruta];
-		if (lentitud) await new Promise((seguir) => setTimeout(seguir, lentitud));
-
-		const fallo = opciones.fallos?.[ruta];
-		if (fallo) {
-			responderError(respuesta, fallo, "fallo_de_juguete", `esta ruta falla a propósito (${fallo})`);
-			return;
-		}
-
-		const relleno = opciones.inflado?.[ruta];
-		if (relleno) {
-			// Una respuesta enorme de verdad, para ver si el comando la corta o se la queda entera.
-			responderJson(respuesta, 200, { total: 0, resultados: [], relleno: "a".repeat(relleno) });
-			return;
-		}
+			cuerpo,
+			...(crudo.length && !esJson ? { cuerpoCrudo: crudo } : {})
+		};
+		peticiones.push(registro);
 
 		if (ruta === "/salud") {
 			responderJson(respuesta, 200, { estado: "bien", version: "juguete" });
 			return;
+		}
+
+		const relleno = opciones.inflado?.[ruta];
+		if (relleno !== undefined) {
+			responderJson(respuesta, 200, { total: 0, resultados: [], relleno: "a".repeat(relleno) });
+			return;
+		}
+		for (const [patron, retraso] of Object.entries(opciones.lentitud ?? {})) {
+			if (ruta === patron || ruta.startsWith(patron)) await new Promise((seguir) => setTimeout(seguir, retraso));
 		}
 
 		const agente = agentes.find((candidato) => autorizacion === `Bearer ${candidato.clave}`);
@@ -343,6 +462,26 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		}
 		if (!agente) {
 			responderError(respuesta, 401, "no_autorizado", "la clave del agente no vale");
+			return;
+		}
+
+		// Las rutas que fallan a propósito, también `/dispositivos/yo`: es como se prueba que una puerta sin esa ruta no
+		// bloquea las órdenes (decide su 403).
+		const fallo = opciones.fallos?.[ruta] ?? opciones.fallos?.[`${metodo} ${ruta}`];
+		if (fallo !== undefined) {
+			responderError(respuesta, fallo, fallo === 401 ? "no_autorizado" : "error", `esta ruta falla a propósito (${fallo})`);
+			return;
+		}
+
+		// La puerta dice quién es la clave: cualquier clave válida, sin más permisos (contrato §4.2 y §4.3).
+		if (ruta === "/api/v1/dispositivos/yo") {
+			responderJson(respuesta, 200, {
+				id: agente.id,
+				tipo: agente.tipo,
+				nombre: agente.nombre,
+				// La puerta de verdad los da como cadena separada por comas (lo que se firma en `X-Atenea-Permisos`).
+				permisos: agente.permisos.join(",")
+			});
 			return;
 		}
 
@@ -365,294 +504,485 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 			return;
 		}
 
-		const limite = Math.min(Number(url.searchParams.get("limite") ?? 50) || 50, 200);
-		const partes = ruta.split("/").filter(Boolean); // ["api","v1", part, resto…]
-		const parte = partes[2] ?? "";
+
+		const partes = ruta.split("/").filter(Boolean); // ["api","v1", app, …]
+		const app = partes[2] ?? "";
 		const resto = "/" + partes.slice(3).join("/");
+		const limite = Math.min(Number(consulta.limite ?? 50) || 50, 200);
+		const cuerpoObjeto = (cuerpo ?? {}) as Record<string, unknown>;
+		const texto = (clave: string) => (typeof cuerpoObjeto[clave] === "string" ? (cuerpoObjeto[clave] as string) : undefined);
+		const listaDe = (clave: string): string[] => {
+			const valor = cuerpoObjeto[clave];
+			if (Array.isArray(valor)) return valor.map((item) => String(item));
+			if (typeof valor === "string" && valor.trim()) return valor.split(",").map((item) => item.trim()).filter(Boolean);
+			return [];
+		};
 
-		if (ruta === "/api/v1/agentes/yo") {
-			responderJson(respuesta, 200, { id: agente.id, nombre: agente.nombre, permisos: agente.permisos });
-			return;
-		}
-
+		// --- la puerta: la búsqueda de todas las apps (contrato §7) ---
 		if (ruta === "/api/v1/buscar" && metodo === "GET") {
-			const consulta = url.searchParams.get("q") ?? "";
-			const porParte = ["correo", "archivos", "memoria"].map((una) => buscarEn(datos, una, consulta, limite));
+			const caidas = opciones.caidas ?? [];
+			const porParte = ["correo", "archivos", "memoria"]
+				.filter((parte) => !caidas.includes(parte))
+				.map((parte) => buscarEn(parte, consulta.q ?? "", limite));
 			const resultados = porParte.flatMap((trozo) => trozo.resultados);
-			responderJson(respuesta, 200, { total: porParte.reduce((suma, trozo) => suma + trozo.total, 0), resultados });
-			return;
-		}
-
-		if (resto === "/buscar" && metodo === "GET" && ["correo", "archivos", "memoria"].includes(parte)) {
-			responderJson(respuesta, 200, buscarEn(datos, parte, url.searchParams.get("q") ?? "", limite));
-			return;
-		}
-
-		if (resto.startsWith("/resolver/") && metodo === "GET") {
-			const id = decodeURIComponent(resto.slice("/resolver/".length));
-			if (parte === "correo") {
-				const mensaje = datos.correo.find((candidato) => candidato.id === id);
-				if (!mensaje) return responderError(respuesta, 404, "no_encontrado", `no hay ningún correo ${id}`);
-				responderJson(respuesta, 200, {
-					...mensaje,
-					tipo: "correo",
-					titulo: mensaje.asunto,
-					resumen: mensaje.texto.replace(/\s+/g, " ").trim().slice(0, 120),
-					ruta_web: `/correo/mensaje/${mensaje.id}`
-				});
-				return;
-			}
-			if (parte === "archivos") {
-				const documento = datos.archivos.find((candidato) => candidato.id === id);
-				if (!documento) return responderError(respuesta, 404, "no_encontrado", `no hay ningún documento ${id}`);
-				responderJson(respuesta, 200, {
-					...documento,
-					tipo: "documento",
-					titulo: documento.nombre,
-					ruta: [documento.carpeta, documento.nombre].filter(Boolean).join("/"),
-					resumen: documento.texto?.replace(/\s+/g, " ").trim().slice(0, 120) ?? "",
-					ruta_web: `/archivos/${encodeURIComponent(documento.id)}`
-				});
-				return;
-			}
-			const nota = datos.notas.find((candidata) => candidata.ruta === id);
-			if (!nota) return responderError(respuesta, 404, "no_encontrado", `no hay ninguna nota ${id}`);
-			responderJson(respuesta, 200, { ...nota, id: nota.ruta, tipo: "nota" });
-			return;
-		}
-
-		if (resto.startsWith("/usos/") && metodo === "GET") {
-			const id = decodeURIComponent(resto.slice("/usos/".length));
-			const usos = datos.notas
-				.filter((nota) => nota.texto.includes(id))
-				.map((nota) => ({ nota: nota.ruta, titulo: nota.titulo, fecha: nota.fecha }));
-			responderJson(respuesta, 200, { total: usos.length, usos });
+			responderJson(respuesta, 200, {
+				total: porParte.reduce((suma, trozo) => suma + trozo.total, 0),
+				resultados: resultados.slice(0, limite),
+				...(caidas.length ? { caidas } : {})
+			});
 			return;
 		}
 
 		// --- correo ---
-		if (parte === "correo") {
-			if (resto === "/mensajes" && metodo === "GET") {
-				const carpeta = url.searchParams.get("carpeta");
-				const lista = datos.correo.filter((mensaje) => !carpeta || mensaje.carpeta === carpeta);
-				const desde = indiceDe(url.searchParams.get("despues"));
+		if (app === "correo") {
+			if (resto === "/buscar" && metodo === "GET") {
+				const encontrado = buscarEn("correo", consulta.q ?? "", limite);
+				contestar(200, { total: encontrado.total, resultados: encontrado.resultados, siguiente: null });
+				return;
+			}
+			if (resto === "/correos" && metodo === "GET") {
+				let lista = datos.correo;
+				if (consulta.carpeta) lista = lista.filter((correo) => correo.carpeta === consulta.carpeta);
+				const desde = Number(consulta.despues ?? 0) || 0;
 				const trozo = lista.slice(desde, desde + limite);
-				const siguiente = desde + trozo.length < lista.length ? cursorDe(desde + trozo.length) : undefined;
-				responderJson(respuesta, 200, {
-					total: lista.length,
-					resultados: trozo.map((mensaje) => ({
-						id: mensaje.id,
-						tipo: "correo",
-						titulo: mensaje.asunto,
-						resumen: `${mensaje.de}: ${mensaje.texto.replace(/\s+/g, " ").trim().slice(0, 90)}`,
-						fecha: mensaje.fecha,
-						leido: mensaje.leido,
-						ruta_web: `/correo/mensaje/${mensaje.id}`
-					})),
-					...(siguiente ? { siguiente } : {})
+				const siguiente = desde + trozo.length < lista.length ? String(desde + trozo.length) : null;
+				contestar(200, { correos: trozo.map(filaDeCorreo), siguiente });
+				return;
+			}
+			const uno = /^\/correos\/([^/]+)$/.exec(resto);
+			if (uno && metodo === "GET") {
+				const id = decodeURIComponent(uno[1] as string);
+				const correo = datos.correo.find((candidato) => candidato.id === id);
+				if (!correo) {
+					responderError(respuesta, 404, "no_esta", `no hay el correo ${id} en esta instalación`);
+					return;
+				}
+				contestar(200, {
+					...filaDeCorreo(correo),
+					texto: correo.texto,
+					adjuntos: [],
+					mensajes_en_hilo: 1,
+					cita: resolverCorreo(correo).cita
 				});
 				return;
 			}
-			if (resto === "/mensajes" && metodo === "POST") {
-				const datosCuerpo = (cuerpo ?? {}) as { para?: string[]; asunto?: string; texto?: string; copia?: string[] };
-				if (!Array.isArray(datosCuerpo.para) || datosCuerpo.para.length === 0) {
-					return responderError(respuesta, 400, "peticion_invalida", "falta a quién («para»)");
+			if (resto === "/preparar" && metodo === "POST") {
+				const correo = datos.correo.find((candidato) => candidato.id === texto("id"));
+				if (!correo) {
+					responderError(respuesta, 404, "no_esta", "no hay ese correo");
+					return;
 				}
-				const id = `c_env${String(datos.correo.length + 1).padStart(3, "0")}xyz`;
+				const reenviar = texto("modo") === "reenviar";
+				contestar(200, {
+					para: reenviar ? [] : [correo.de],
+					cc: [],
+					asunto: reenviar ? `RV: ${correo.asunto}` : `RE: ${correo.asunto}`,
+					citado: correo.texto,
+					enRespuestaA: `<${correo.id}@ejemplo.com>`,
+					referencias: [`<${correo.id}@ejemplo.com>`]
+				});
+				return;
+			}
+			if ((resto === "/enviar" || resto === "/responder" || resto === "/reenviar") && metodo === "POST") {
+				const para = listaDe("para");
+				if (!para.length) {
+					responderError(respuesta, 400, "falta_para", "falta a quién enviarlo");
+					return;
+				}
+				contador += 1;
+				const idC = `c_env${String(contador).padStart(9, "0")}`;
+				// El correo real deja el enviado en la carpeta `enviados`: la copia es lo que permite comprobar que una
+				// repetición con la misma clave de idempotencia no manda dos veces.
 				datos.correo.push({
-					id,
-					carpeta: "enviados",
+					id: idC,
 					cuenta: "ana@ejemplo.com",
+					carpeta: "enviados",
 					de: "ana@ejemplo.com",
-					para: datosCuerpo.para,
-					asunto: datosCuerpo.asunto ?? "",
-					fecha: "2026-12-01T10:00:00Z",
-					texto: datosCuerpo.texto ?? "",
+					para: para.join(", "),
+					asunto: texto("asunto") ?? "",
+					fecha: DIA,
+					texto: texto("texto") ?? "",
 					leido: true,
 					destacado: false
 				});
-				contestar(201, { id, estado: "enviado", para: datosCuerpo.para });
+				contestar(200, {
+					id: `envio-${contador}`,
+					id_c: idC,
+					envio: `envio-${contador}`,
+					estado: "enviado",
+					de: "ana@ejemplo.com",
+					para
+				});
 				return;
 			}
-			const mensaje = /^\/mensajes\/([^/]+)(\/responder|\/reenviar|\/mover)?$/.exec(resto);
-			if (mensaje) {
-				const id = decodeURIComponent(mensaje[1] as string);
-				const accion = mensaje[2] ?? "";
-				const encontrado = datos.correo.find((candidato) => candidato.id === id);
-				if (!encontrado) return responderError(respuesta, 404, "no_encontrado", `no hay ningún correo ${id}`);
-				if (accion === "/responder" && metodo === "POST") {
-					contestar(200, { id: `c_rep${id.slice(4, 8)}xyz`, estado: "respondido", a: encontrado.de });
+			if (resto === "/marcar" && metodo === "POST") {
+				const ids = listaDe("ids");
+				const hechos: string[] = [];
+				for (const id of ids) {
+					const correo = datos.correo.find((candidato) => candidato.id === id);
+					if (!correo) continue;
+					if (typeof cuerpoObjeto.leido === "boolean") correo.leido = cuerpoObjeto.leido;
+					if (typeof cuerpoObjeto.destacado === "boolean") correo.destacado = cuerpoObjeto.destacado;
+					hechos.push(id);
+				}
+				contestar(200, { hechos, errores: [] });
+				return;
+			}
+			if (resto === "/mover" && metodo === "POST") {
+				const destino = texto("destino");
+				if (!destino) {
+					responderError(respuesta, 400, "falta_destino", "faltan ids o destino");
 					return;
 				}
-				if (accion === "/reenviar" && metodo === "POST") {
-					const datosCuerpo = (cuerpo ?? {}) as { para?: string[] };
-					contestar(200, { id: `c_ree${id.slice(4, 8)}xyz`, estado: "reenviado", para: datosCuerpo.para ?? [] });
+				const hechos: string[] = [];
+				for (const id of listaDe("ids")) {
+					const correo = datos.correo.find((candidato) => candidato.id === id);
+					if (!correo) continue;
+					correo.carpeta = destino.toLowerCase();
+					hechos.push(id);
+				}
+				contestar(200, { hechos, errores: [] });
+				return;
+			}
+			const resolucion = /^\/resolver\/([^/]+)$/.exec(resto);
+			if (resolucion && metodo === "GET") {
+				const id = decodeURIComponent(resolucion[1] as string);
+				const correo = datos.correo.find((candidato) => candidato.id === id);
+				if (!correo) {
+					responderError(respuesta, 404, "no_esta", `no hay el correo ${id} en esta instalación`);
 					return;
 				}
-				if (accion === "/mover" && metodo === "POST") {
-					const datosCuerpo = (cuerpo ?? {}) as { carpeta?: string };
-					if (!datosCuerpo.carpeta) return responderError(respuesta, 400, "peticion_invalida", "falta la carpeta");
-					encontrado.carpeta = datosCuerpo.carpeta;
-					contestar(200, { id, carpeta: encontrado.carpeta });
-					return;
-				}
-				if (accion === "" && metodo === "PATCH") {
-					const datosCuerpo = (cuerpo ?? {}) as { leido?: boolean; destacado?: boolean };
-					if (typeof datosCuerpo.leido === "boolean") encontrado.leido = datosCuerpo.leido;
-					if (typeof datosCuerpo.destacado === "boolean") encontrado.destacado = datosCuerpo.destacado;
-					contestar(200, { id, leido: encontrado.leido, destacado: encontrado.destacado });
-					return;
-				}
-				if (accion === "" && metodo === "DELETE") {
-					datos.correo = datos.correo.filter((candidato) => candidato.id !== id);
-					contestar(200, { id, borrado: true });
-					return;
-				}
+				contestar(200, resolverCorreo(correo));
+				return;
 			}
 		}
 
 		// --- archivos ---
-		if (parte === "archivos") {
-			if (resto === "/documentos" && metodo === "GET") {
-				const carpeta = url.searchParams.get("carpeta");
-				const rutaPedida = url.searchParams.get("ruta");
-				let lista = datos.archivos;
-				if (rutaPedida) lista = lista.filter((documento) => [documento.carpeta, documento.nombre].filter(Boolean).join("/") === rutaPedida);
-				else if (carpeta !== null) lista = lista.filter((documento) => documento.carpeta === carpeta);
-				const desde = indiceDe(url.searchParams.get("despues"));
-				const trozo = lista.slice(desde, desde + limite);
-				const siguiente = desde + trozo.length < lista.length ? cursorDe(desde + trozo.length) : undefined;
-				responderJson(respuesta, 200, {
-					total: lista.length,
-					resultados: trozo.map((documento) => ({
-						id: documento.id,
-						tipo: "documento",
-						titulo: documento.nombre,
-						resumen: documento.carpeta,
-						fecha: documento.fecha,
-						ruta_web: `/archivos/${encodeURIComponent(documento.id)}`
-					})),
-					...(siguiente ? { siguiente } : {})
+		if (app === "archivos") {
+			if (resto === "/buscar" && metodo === "GET") {
+				const encontrado = buscarEn("archivos", consulta.q ?? "", limite);
+				contestar(200, { total: encontrado.total, resultados: encontrado.resultados, siguiente: null });
+				return;
+			}
+			if (resto === "/archivos" && metodo === "GET") {
+				const carpeta = consulta.carpeta ?? "";
+				const dentro = datos.archivos.filter((doc) => doc.carpeta === carpeta);
+				const subcarpetas = datos.carpetas
+					.filter((rutaCarpeta) => rutaCarpeta !== carpeta && (carpeta === "" ? !rutaCarpeta.includes("/") : rutaCarpeta.startsWith(`${carpeta}/`) && !rutaCarpeta.slice(carpeta.length + 1).includes("/")))
+					.map((rutaCarpeta) => ({
+						id: null,
+						tipo: "carpeta",
+						titulo: rutaCarpeta.split("/").pop(),
+						ruta: rutaCarpeta,
+						tamano: null,
+						fecha: DIA,
+						ruta_web: `/archivos/${rutaCarpeta}`
+					}));
+				const elementos = [
+					...subcarpetas,
+					...dentro.map((doc) => ({
+						id: doc.id,
+						tipo: "archivo",
+						titulo: doc.nombre,
+						ruta: [doc.carpeta, doc.nombre].filter(Boolean).join("/"),
+						tamano: doc.tamano,
+						fecha: doc.fecha,
+						ruta_web: `/archivos/${[doc.carpeta, doc.nombre].filter(Boolean).join("/")}`
+					}))
+				];
+				contestar(200, { carpeta, total: elementos.length, truncado: false, elementos, siguiente: null });
+				return;
+			}
+			if (resto === "/leer" && metodo === "GET") {
+				const id = consulta.id ?? "";
+				const doc = datos.archivos.find((candidato) => candidato.id === id);
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${id}.`);
+					return;
+				}
+				if (!doc.texto) {
+					responderError(respuesta, 422, "sin_texto", "No hay texto que sacar de ese documento.");
+					return;
+				}
+				contestar(200, {
+					id: doc.id,
+					ruta: [doc.carpeta, doc.nombre].filter(Boolean).join("/"),
+					texto: doc.texto,
+					total: doc.texto.length,
+					desde: 0,
+					siguiente: null
 				});
 				return;
 			}
-			if (resto === "/documentos" && metodo === "POST") {
-				const datosCuerpo = (cuerpo ?? {}) as { carpeta?: string; nombre?: string; contenido_base64?: string };
-				if (!datosCuerpo.nombre) return responderError(respuesta, 400, "peticion_invalida", "falta el nombre");
-				const contenido = Buffer.from(datosCuerpo.contenido_base64 ?? "", "base64");
-				if (contenido.byteLength > 256) {
-					return responderError(respuesta, 413, "demasiado_grande", "el documento pasa del límite de esta app");
+			if (resto === "/id" && metodo === "GET") {
+				const rutaPedida = consulta.ruta ?? "";
+				const doc = datos.archivos.find((candidato) => [candidato.carpeta, candidato.nombre].filter(Boolean).join("/") === rutaPedida);
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe «${rutaPedida}».`);
+					return;
 				}
-				const id = `f_sub${String(datos.archivos.length + 1).padStart(3, "0")}x`;
-				datos.archivos.push({
-					id,
-					carpeta: datosCuerpo.carpeta ?? "",
-					nombre: datosCuerpo.nombre,
-					fecha: "2026-12-01T10:00:00Z",
-					tamano: contenido.byteLength,
-					texto: contenido.toString("utf8"),
-					contenido_base64: contenido.toString("base64")
-				});
-				const carpeta = datosCuerpo.carpeta ?? "";
-				if (carpeta && !datos.carpetas.includes(carpeta)) datos.carpetas.push(carpeta);
-				contestar(201, { id, ruta: carpeta ? `${carpeta}/${datosCuerpo.nombre}` : datosCuerpo.nombre });
+				contestar(200, documento(datos, doc));
 				return;
 			}
-			const documento = /^\/documentos\/([^/]+)(\/mover|\/compartir)?$/.exec(resto);
-			if (documento) {
-				const id = decodeURIComponent(documento[1] as string);
-				const accion = documento[2] ?? "";
-				const encontrado = datos.archivos.find((candidato) => candidato.id === id);
-				if (!encontrado) return responderError(respuesta, 404, "no_encontrado", `no hay ningún documento ${id}`);
-				if (accion === "/mover" && metodo === "POST") {
-					const datosCuerpo = (cuerpo ?? {}) as { carpeta?: string };
-					if (datosCuerpo.carpeta === undefined) return responderError(respuesta, 400, "peticion_invalida", "falta la carpeta");
-					encontrado.carpeta = datosCuerpo.carpeta;
-					contestar(200, { id, carpeta: encontrado.carpeta });
+			if (resto === "/ruta" && metodo === "GET") {
+				const doc = datos.archivos.find((candidato) => candidato.id === (consulta.id ?? ""));
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${consulta.id}.`);
 					return;
 				}
-				if (accion === "/compartir" && metodo === "POST") {
-					contestar(200, {
-						id,
-						enlace: `https://atenea.ejemplo.com/s/${createHash("sha256").update(id).digest("hex").slice(0, 10)}`,
-						caduca: "2026-12-08T10:00:00Z"
-					});
-					return;
-				}
-				if (accion === "" && metodo === "DELETE") {
-					datos.archivos = datos.archivos.filter((candidato) => candidato.id !== id);
-					contestar(200, { id, borrado: true });
-					return;
-				}
+				contestar(200, documento(datos, doc));
+				return;
 			}
-			if (resto === "/carpetas" && metodo === "GET") {
-				responderJson(respuesta, 200, { total: datos.carpetas.length, resultados: datos.carpetas.map((carpeta) => ({ ruta: carpeta })) });
+			const resolucion = /^\/resolver\/([^/]+)$/.exec(resto);
+			if (resolucion && metodo === "GET") {
+				const doc = datos.archivos.find((candidato) => candidato.id === decodeURIComponent(resolucion[1] as string));
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${resolucion[1]}.`);
+					return;
+				}
+				contestar(200, documento(datos, doc));
+				return;
+			}
+			if (resto === "/subir" && metodo === "POST") {
+				const carpeta = consulta.carpeta ?? "";
+				const nombre = consulta.nombre ?? "archivo";
+				if (carpeta && !datos.carpetas.includes(carpeta)) {
+					responderError(respuesta, 404, "no_encontrado", "No existe esa carpeta.");
+					return;
+				}
+				contador += 1;
+				const id = `f_sub${String(contador).padStart(5, "0")}`;
+				const bytes = crudo.byteLength;
+				datos.archivos.push({ id, carpeta, nombre, fecha: DIA, tamano: bytes, texto: bytes < 4096 ? crudo.toString("utf8") : undefined });
+				contestar(201, { id, ruta: [carpeta, nombre].filter(Boolean).join("/"), tamano: bytes });
+				return;
+			}
+			if (resto === "/mover" && metodo === "POST") {
+				const id = texto("id");
+				const doc = datos.archivos.find((candidato) => candidato.id === id);
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${id}.`);
+					return;
+				}
+				const carpeta = texto("carpeta");
+				const nombre = texto("nombre");
+				const de = [doc.carpeta, doc.nombre].filter(Boolean).join("/");
+				if (carpeta !== undefined) doc.carpeta = carpeta;
+				if (nombre !== undefined) doc.nombre = nombre;
+				contestar(200, { de, a: [doc.carpeta, doc.nombre].filter(Boolean).join("/"), ruta: [doc.carpeta, doc.nombre].filter(Boolean).join("/"), id });
+				return;
+			}
+			if (resto === "/papelera" && metodo === "POST") {
+				const id = texto("id") ?? consulta.id ?? "";
+				const indice = datos.archivos.findIndex((candidato) => candidato.id === id || [candidato.carpeta, candidato.nombre].filter(Boolean).join("/") === id);
+				if (indice < 0) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${id}.`);
+					return;
+				}
+				const [doc] = datos.archivos.splice(indice, 1);
+				contestar(200, { ruta: [doc?.carpeta, doc?.nombre].filter(Boolean).join("/"), id, caduca: "2026-12-26T00:00:00Z" });
+				return;
+			}
+			if (resto === "/compartir" && metodo === "POST") {
+				const id = texto("id");
+				const doc = datos.archivos.find((candidato) => candidato.id === id);
+				if (!doc) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el documento ${id}.`);
+					return;
+				}
+				const caducaSegundos = Number(cuerpoObjeto.caduca ?? 7 * 24 * 3600);
+				contador += 1;
+				contestar(200, {
+					id: `e_${String(contador).padStart(8, "0")}`,
+					tipo: "descarga",
+					documento: doc.id,
+					ruta: [doc.carpeta, doc.nombre].filter(Boolean).join("/"),
+					caduca: new Date(Date.parse(DIA) + caducaSegundos * 1000).toISOString(),
+					usos: Number(cuerpoObjeto.usos ?? 1),
+					usos_hechos: 0,
+					vivo: true,
+					url: `https://atenea.ejemplo.com/api/v1/archivos/compartido/${"a".repeat(43)}`
+				});
 				return;
 			}
 			if (resto === "/carpetas" && metodo === "POST") {
-				const datosCuerpo = (cuerpo ?? {}) as { ruta?: string };
-				if (!datosCuerpo.ruta) return responderError(respuesta, 400, "peticion_invalida", "falta la ruta");
-				if (datos.carpetas.includes(datosCuerpo.ruta)) return responderError(respuesta, 409, "ya_existe", "esa carpeta ya está");
-				datos.carpetas.push(datosCuerpo.ruta);
-				contestar(201, { ruta: datosCuerpo.ruta });
+				const carpeta = texto("carpeta") ?? "";
+				const nombre = texto("nombre") ?? "";
+				const nueva = [carpeta, nombre].filter(Boolean).join("/");
+				if (!nombre) {
+					responderError(respuesta, 400, "peticion_invalida", "falta el nombre de la carpeta");
+					return;
+				}
+				datos.carpetas.push(nueva);
+				contestar(201, { ruta: nueva });
 				return;
 			}
 		}
 
 		// --- memoria ---
-		if (parte === "memoria") {
+		if (app === "memoria") {
+			if (resto === "/buscar" && metodo === "GET") {
+				const encontrado = buscarEn("memoria", consulta.q ?? "", limite);
+				contestar(200, { total: encontrado.total, resultados: encontrado.resultados, siguiente: null });
+				return;
+			}
 			if (resto === "/notas" && metodo === "GET") {
-				const desde = indiceDe(url.searchParams.get("despues"));
-				const trozo = datos.notas.slice(desde, desde + limite);
-				const siguiente = desde + trozo.length < datos.notas.length ? cursorDe(desde + trozo.length) : undefined;
-				responderJson(respuesta, 200, {
-					total: datos.notas.length,
-					resultados: trozo.map((nota) => ({ id: nota.ruta, tipo: "nota", titulo: nota.titulo, resumen: "", fecha: nota.fecha, ruta_web: `/${nota.ruta}` })),
-					...(siguiente ? { siguiente } : {})
+				let lista = datos.notas;
+				if (consulta.carpeta) lista = lista.filter((nota) => nota.ruta.startsWith(`${consulta.carpeta}/`) || nota.ruta === consulta.carpeta);
+				const desde = Number(consulta.despues ?? 0) || 0;
+				const trozo = lista.slice(desde, desde + Math.min(limite, 50));
+				const siguiente = desde + trozo.length < lista.length ? String(desde + trozo.length) : null;
+				contestar(200, {
+					carpeta: consulta.carpeta ?? "",
+					total: lista.length,
+					notas: trozo.map((nota) => {
+						const completa = notaCompleta(nota);
+						const { texto: _texto, hash: _hash, ...ficha } = completa;
+						return ficha;
+					}),
+					siguiente
 				});
 				return;
 			}
-			if (resto === "/buscar" && metodo === "GET") {
-				responderJson(respuesta, 200, buscarEn(datos, "memoria", url.searchParams.get("q") ?? "", limite));
+			const editar = /^\/notas\/(.+)\/editar$/.exec(resto);
+			if (editar && metodo === "POST") {
+				const nota = datos.notas.find((candidato) => candidato.ruta === decodeURIComponent(editar[1] as string));
+				if (!nota) {
+					responderError(respuesta, 404, "no_encontrado", "No existe esa nota.");
+					return;
+				}
+				const hash = texto("hash");
+				if (hash !== undefined && hash !== hashDe(nota.texto)) {
+					responderError(respuesta, 409, "conflicto", "la nota cambió desde que la leíste");
+					return;
+				}
+				const ediciones = Array.isArray(cuerpoObjeto.ediciones) ? (cuerpoObjeto.ediciones as Record<string, unknown>[]) : [];
+				let nuevo = nota.texto;
+				for (const cambio of ediciones) {
+					const de = String(cambio.de ?? "");
+					const a = String(cambio.a ?? "");
+					if (!de) continue;
+					nuevo = cambio.todas === true ? nuevo.split(de).join(a) : nuevo.replace(de, a);
+				}
+				nota.texto = nuevo;
+				contestar(200, { commit: `c${++contador}`, ruta: nota.ruta, hash: hashDe(nota.texto), avisos: [] });
 				return;
 			}
-			const nota = /^\/notas\/(.+?)(\/anexos|\/mover)?$/.exec(resto);
-			if (nota) {
-				const rutaNota = decodeURIComponent(nota[1] as string);
-				const accion = nota[2] ?? "";
-				const encontrada = datos.notas.find((candidata) => candidata.ruta === rutaNota);
-				if (accion === "/anexos" && metodo === "POST") {
-					if (!encontrada) return responderError(respuesta, 404, "no_encontrado", `no hay ninguna nota ${rutaNota}`);
-					encontrada.texto += String((cuerpo as { texto?: string })?.texto ?? "");
-					contestar(200, { ruta: rutaNota, anexado: true });
+			if (resto === "/notas/mover" && metodo === "POST") {
+				const de = texto("de") ?? "";
+				const a = texto("a") ?? "";
+				const nota = datos.notas.find((candidato) => candidato.ruta === de);
+				if (!nota) {
+					responderError(respuesta, 404, "no_encontrado", "No existe esa nota.");
 					return;
 				}
-				if (accion === "/mover" && metodo === "POST") {
-					if (!encontrada) return responderError(respuesta, 404, "no_encontrado", `no hay ninguna nota ${rutaNota}`);
-					const destino = String((cuerpo as { a?: string })?.a ?? "");
-					if (!destino) return responderError(respuesta, 400, "peticion_invalida", "falta la ruta nueva");
-					encontrada.ruta = destino;
-					contestar(200, { ruta: destino });
+				const hash = texto("hash");
+				if (hash !== undefined && hash !== hashDe(nota.texto)) {
+					responderError(respuesta, 409, "conflicto", "la nota cambió desde que la leíste");
 					return;
 				}
-				if (accion === "" && metodo === "GET") {
-					if (!encontrada) return responderError(respuesta, 404, "no_encontrado", `no hay ninguna nota ${rutaNota}`);
-					responderJson(respuesta, 200, { ...encontrada, id: encontrada.ruta, tipo: "nota" });
+				nota.ruta = a;
+				nota.titulo = (a.split("/").pop() ?? a).replace(/\.md$/i, "");
+				contestar(200, { commit: `c${++contador}`, ruta: a, hash: hashDe(nota.texto), avisos: [] });
+				return;
+			}
+			if (resto === "/notas" && metodo === "POST") {
+				const rutaNueva = texto("ruta") ?? "";
+				const contenido = texto("contenido") ?? "";
+				if (!rutaNueva) {
+					responderError(respuesta, 400, "peticion_invalida", "falta la ruta");
 					return;
 				}
-				if (accion === "" && metodo === "PUT") {
-					const textoNuevo = String((cuerpo as { texto?: string })?.texto ?? "");
-					if (encontrada) encontrada.texto = textoNuevo;
-					else datos.notas.push({ ruta: rutaNota, titulo: rutaNota.split("/").pop() ?? rutaNota, fecha: "2026-12-01T10:00:00Z", texto: textoNuevo });
-					contestar(200, { ruta: rutaNota, escrito: true });
+				if (datos.notas.some((candidata) => candidata.ruta === rutaNueva)) {
+					responderError(respuesta, 409, "conflicto", "ya hay una nota en esa ruta");
 					return;
 				}
-				if (accion === "" && metodo === "DELETE") {
-					if (!encontrada) return responderError(respuesta, 404, "no_encontrado", `no hay ninguna nota ${rutaNota}`);
-					datos.notas = datos.notas.filter((candidata) => candidata.ruta !== rutaNota);
-					contestar(200, { ruta: rutaNota, borrada: true });
+				const titulo = (rutaNueva.split("/").pop() ?? rutaNueva).replace(/\.md$/i, "");
+				datos.notas.push({ ruta: rutaNueva, titulo, fecha: DIA, texto: contenido });
+				contestar(201, { commit: `c${++contador}`, ruta: rutaNueva, hash: hashDe(contenido), avisos: [] });
+				return;
+			}
+			const unaNota = /^\/notas\/(.+)$/.exec(resto);
+			if (unaNota) {
+				const rutaNota = decodeURIComponent(unaNota[1] as string);
+				const nota = datos.notas.find((candidato) => candidato.ruta === rutaNota);
+				if (metodo === "GET") {
+					if (!nota) {
+						responderError(respuesta, 404, "no_encontrado", "No existe esa nota.");
+						return;
+					}
+					contestar(200, notaCompleta(nota));
 					return;
 				}
+				if (!nota) {
+					responderError(respuesta, 404, "no_encontrado", "No existe esa nota.");
+					return;
+				}
+				if (metodo === "PUT") {
+					const hash = texto("hash");
+					if (!hash) {
+						responderError(respuesta, 400, "peticion_invalida", "falta el hash de la versión que leíste");
+						return;
+					}
+					if (hash !== hashDe(nota.texto)) {
+						responderError(respuesta, 409, "conflicto", "la nota cambió desde que la leíste");
+						return;
+					}
+					nota.texto = texto("contenido") ?? "";
+					contestar(200, { commit: `c${++contador}`, ruta: nota.ruta, hash: hashDe(nota.texto), avisos: [] });
+					return;
+				}
+				if (metodo === "DELETE") {
+					const hash = consulta.hash;
+					if (!hash) {
+						responderError(respuesta, 400, "peticion_invalida", "falta el hash de la versión que leíste");
+						return;
+					}
+					if (hash !== hashDe(nota.texto)) {
+						responderError(respuesta, 409, "conflicto", "la nota cambió desde que la leíste");
+						return;
+					}
+					datos.notas = datos.notas.filter((candidata) => candidata.ruta !== nota.ruta);
+					contestar(200, { commit: `c${++contador}`, ruta: nota.ruta, hash: null, avisos: [] });
+					return;
+				}
+			}
+			const resolucion = /^\/resolver\/(.+)$/.exec(resto);
+			if (resolucion && metodo === "GET") {
+				let buscada = decodeURIComponent(resolucion[1] as string).replace(/^\[\[|\]\]$/g, "");
+				if (!buscada.endsWith(".md")) buscada = `${buscada}.md`;
+				const nota =
+					datos.notas.find((candidato) => candidato.ruta === buscada) ??
+					datos.notas.find((candidato) => candidato.ruta.endsWith(`/${buscada}`) || candidato.titulo.toLowerCase() === buscada.replace(/\.md$/, "").toLowerCase());
+				if (!nota) {
+					responderError(respuesta, 404, "no_encontrado", "No existe esa nota.");
+					return;
+				}
+				const completa = notaCompleta(nota);
+				contestar(200, {
+					id: completa.id,
+					tipo: "nota",
+					ruta: completa.ruta,
+					nombre: completa.nombre,
+					titulo: completa.titulo,
+					resumen: completa.resumen,
+					fecha: completa.fecha,
+					cita: completa.cita,
+					ruta_web: null,
+					en_archivo: false
+				});
+				return;
+			}
+			const usos = /^\/usos\/([^/]+)$/.exec(resto);
+			if (usos && metodo === "GET") {
+				const id = decodeURIComponent(usos[1] as string);
+				if (!/^[fc]_[a-z0-9]+$/.test(id)) {
+					responderError(respuesta, 400, "peticion_invalida", "un ID es f_… o c_…");
+					return;
+				}
+				const encontrados = usosDe(id);
+				contestar(200, { id, total: encontrados.length, usos: encontrados });
+				return;
 			}
 		}
 

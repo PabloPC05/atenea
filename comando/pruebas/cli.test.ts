@@ -184,7 +184,7 @@ describe("leer, usos y citar", () => {
 		const { codigo, salida } = await atenea(["leer", "f_3p8n2wqz"]);
 		assert.equal(codigo, 0);
 		const lineas = salida.trimEnd().split("\n");
-		assert.match(lineas[0] as string, /^f_3p8n2wqz · 2026-11-20 · documento · lista\.md/);
+		assert.match(lineas[0] as string, /^f_3p8n2wqz · 2026-11-20 · archivo · lista\.md/);
 		assert.match(salida, /# Lista/);
 	});
 
@@ -204,13 +204,13 @@ describe("leer, usos y citar", () => {
 		const datos = JSON.parse(salida) as { id: string; ruta: string; tipo: string };
 		assert.equal(datos.id, "f_7k2m9xqa");
 		assert.equal(datos.ruta, "Facturas/factura-noviembre.pdf");
-		assert.equal(datos.tipo, "documento");
+		assert.equal(datos.tipo, "archivo");
 	});
 
 	it("leer lo que no existe sale con 6", async () => {
 		const { codigo, error } = await atenea(["leer", "c_000000000000"]);
 		assert.equal(codigo, 6);
-		assert.match(error, /no hay ningún correo/);
+		assert.match(error, /no hay el correo c_000000000000/);
 	});
 
 	it("usos dice qué notas citan el documento", async () => {
@@ -284,7 +284,7 @@ describe("permisos", () => {
 
 	it("si la puerta no dice los permisos, decide su 403 (código 5)", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 404 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 404 } });
 		const { codigo, error } = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma", "--si"], { clave: CLAVE_LEER });
 		assert.equal(codigo, 5);
 		assert.match(error, /permiso_insuficiente/);
@@ -315,7 +315,7 @@ describe("escrituras: --si, --simular e idempotencia", () => {
 		]);
 		assert.equal(codigo, 0);
 		assert.match(salida, /^enviado · c_env/);
-		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/mensajes");
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/correo/enviar");
 		assert.deepEqual(envio?.cuerpo, { para: ["ana@ejemplo.com"], asunto: "Prueba", texto: "hola" });
 		assert.ok(envio?.idempotencia && envio.idempotencia.length > 10, "tiene que llevar Idempotency-Key");
 	});
@@ -327,7 +327,7 @@ describe("escrituras: --si, --simular e idempotencia", () => {
 		assert.equal(datos.simulado, true);
 		assert.equal(datos.permiso, "enviar");
 		assert.equal(datos.peticiones[0]?.metodo, "POST");
-		assert.match(datos.peticiones[0]?.url ?? "", /\/api\/v1\/correo\/mensajes$/);
+		assert.match(datos.peticiones[0]?.url ?? "", /\/api\/v1\/correo\/enviar$/);
 		assert.equal(escrituras().length, 0);
 	});
 
@@ -342,15 +342,16 @@ describe("escrituras: --si, --simular e idempotencia", () => {
 		assert.equal(enviados.length, 1, "la puerta no puede haber mandado dos");
 	});
 
-	it("borrar sin --si no borra; con --si, sí", async () => {
+	it("borrar sin --si no borra; con --si, lo manda a la papelera", async () => {
 		const sinSi = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma"]);
 		assert.equal(sinSi.codigo, 8);
-		assert.ok(puerta.datos.correo.some((mensaje) => mensaje.id === "c_3hq8z0v2k1ma"));
+		assert.equal(puerta.datos.correo.find((mensaje) => mensaje.id === "c_3hq8z0v2k1ma")?.carpeta, "entrada");
 
+		// La API del correo no borra: mueve a la Papelera. El mensaje sigue ahí, en su carpeta nueva.
 		const conSi = await atenea(["correo", "borrar", "c_3hq8z0v2k1ma", "--si"]);
 		assert.equal(conSi.codigo, 0);
 		assert.equal(conSi.salida.trim(), "borrado · c_3hq8z0v2k1ma");
-		assert.ok(!puerta.datos.correo.some((mensaje) => mensaje.id === "c_3hq8z0v2k1ma"));
+		assert.equal(puerta.datos.correo.find((mensaje) => mensaje.id === "c_3hq8z0v2k1ma")?.carpeta, "papelera");
 	});
 
 	it("marcar y mover piden gestionar y funcionan", async () => {
@@ -375,7 +376,7 @@ describe("archivos y memoria", () => {
 	it("listar documentos y decir el ID de una ruta", async () => {
 		const listado = await atenea(["archivos", "listar", "--carpeta", "Facturas"]);
 		assert.equal(listado.codigo, 0);
-		assert.match(listado.salida, /f_7k2m9xqa · .* · documento · factura-noviembre\.pdf/);
+		assert.match(listado.salida, /f_7k2m9xqa · .* · archivo · factura-noviembre\.pdf/);
 
 		const id = await atenea(["archivos", "id", "Notas/lista.md"]);
 		assert.equal(id.codigo, 0);
@@ -391,10 +392,10 @@ describe("archivos y memoria", () => {
 
 		const conSi = await atenea(["archivos", "compartir", "f_7k2m9xqa", "--si"]);
 		assert.equal(conSi.codigo, 0);
-		assert.match(conSi.salida, /^compartido · https:\/\/atenea\.ejemplo\.com\/s\/[0-9a-f]+ · caduca 2026-12-08/);
+		assert.match(conSi.salida, /^compartido · https:\/\/atenea\.ejemplo\.com\/api\/v1\/archivos\/compartido\/[A-Za-z0-9_-]+ · caduca 2026-12-03/);
 	});
 
-	it("subir un archivo lo manda en base64 y --simular no lo lee", async () => {
+	it("subir un archivo manda los bytes crudos y --simular no lo lee", async () => {
 		const simulado = await atenea(["archivos", "subir", "no-hace-falta-que-exista.bin", "--a", "Notas", "--simular"]);
 		assert.equal(simulado.codigo, 2, "en simulacro, un archivo que no está es error de uso");
 
@@ -404,20 +405,18 @@ describe("archivos y memoria", () => {
 
 		const subido = await atenea(["archivos", "subir", archivo, "--a", "Notas"]);
 		assert.equal(subido.codigo, 0);
-		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/archivos/documentos");
-		assert.deepEqual(envio?.cuerpo, {
-			carpeta: "Notas",
-			nombre: "informe.txt",
-			contenido_base64: Buffer.from("hola mundo\n").toString("base64")
-		});
+		const envio = escrituras().find((peticion) => peticion.ruta === "/api/v1/archivos/subir");
+		assert.equal(envio?.consulta.carpeta, "Notas");
+		assert.equal(envio?.consulta.nombre, "informe.txt");
+		assert.equal(envio?.cuerpoCrudo?.toString("utf8"), "hola mundo\n", "el cuerpo es el archivo, no un JSON en base64");
 	});
 
 	it("escribir una nota con el texto por la entrada estándar", async () => {
-		const { codigo, salida } = await atenea(["memoria", "escribir", "temas/nueva.md", "--texto", "-"], {
+		const { codigo, salida } = await atenea(["memoria", "crear", "temas/nueva.md", "--texto", "-"], {
 			entrada: "# Nueva\n\nHola.\n"
 		});
 		assert.equal(codigo, 0);
-		assert.equal(salida.trim(), "escrita · temas/nueva.md");
+		assert.equal(salida.trim(), "creada · temas/nueva.md");
 		const nota = puerta.datos.notas.find((candidata) => candidata.ruta === "temas/nueva.md");
 		assert.equal(nota?.texto, "# Nueva\n\nHola.\n");
 	});
@@ -439,7 +438,7 @@ describe("archivos y memoria", () => {
 		const datos = JSON.parse(primera.salida) as { siguiente?: string };
 		assert.ok(datos.siguiente, "con límite 1 y tres mensajes tiene que haber siguiente");
 		await atenea(["correo", "listar", "--limite", "1", "--despues", datos.siguiente]);
-		const conCursor = puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/correo/mensajes").at(-1);
+		const conCursor = puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/correo/correos").at(-1);
 		assert.equal(conCursor?.consulta.despues, datos.siguiente);
 	});
 
@@ -531,9 +530,9 @@ describe("seguridad: subir por la entrada estándar", () => {
 		const binario = Buffer.from("89504e470d0a1a0afffe8000c328", "hex");
 		const { codigo } = await atenea(["archivos", "subir", "-", "--a", "Notas", "--nombre", "firma.png"], { entrada: binario });
 		assert.equal(codigo, 0);
-		const subido = puerta.datos.archivos.find((documento) => documento.nombre === "firma.png");
-		assert.equal(subido?.contenido_base64, binario.toString("base64"));
-		assert.equal(Buffer.from(subido?.contenido_base64 ?? "", "base64").toString("hex"), binario.toString("hex"));
+		const subida = puerta.peticiones.find((peticion) => peticion.ruta === "/api/v1/archivos/subir");
+		assert.equal(subida?.cuerpoCrudo?.toString("hex"), binario.toString("hex"), "tiene que llegar byte a byte");
+		assert.ok(puerta.datos.archivos.some((documento) => documento.nombre === "firma.png"));
 	});
 });
 
@@ -604,14 +603,14 @@ describe("contrato: --limite y los IDs", () => {
 
 		const justo = await atenea(["correo", "listar", "--limite", "200"]);
 		assert.equal(justo.codigo, 0);
-		const ultimo = puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/correo/mensajes").at(-1);
+		const ultimo = puerta.peticiones.filter((peticion) => peticion.ruta === "/api/v1/correo/correos").at(-1);
 		assert.equal(ultimo?.consulta.limite, "200");
 	});
 
 	it("una nota que se llama f_2026 no se manda a los archivos", async () => {
 		const { codigo, error } = await atenea(["leer", "f_2026"]);
 		assert.equal(codigo, 6, "no existe esa nota: la busca en la memoria");
-		assert.match(error, /no hay ninguna nota/);
+		assert.match(error, /no existe esa nota/i);
 		assert.ok(
 			puerta.peticiones.some((peticion) => peticion.ruta === "/api/v1/memoria/notas/f_2026"),
 			"tiene que ir a la memoria"
@@ -632,17 +631,17 @@ describe("contrato: --limite y los IDs", () => {
 });
 
 describe("la puerta que no dice los permisos", () => {
-	it("un 500 en /agentes/yo no bloquea una orden de solo lectura", async () => {
+	it("un 500 en /dispositivos/yo no bloquea una orden de solo lectura", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 500 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 500 } });
 		const { codigo, salida } = await atenea(["buscar", "factura"]);
 		assert.equal(codigo, 0);
 		assert.match(salida, /Factura de noviembre/);
 	});
 
-	it("un 429 en /agentes/yo tampoco bloquea", async () => {
+	it("un 429 en /dispositivos/yo tampoco bloquea", async () => {
 		await puerta.cerrar();
-		puerta = await levantarPuerta({ fallos: { "/api/v1/agentes/yo": 429 } });
+		puerta = await levantarPuerta({ fallos: { "/api/v1/dispositivos/yo": 429 } });
 		const { codigo } = await atenea(["buscar", "factura"]);
 		assert.equal(codigo, 0);
 	});

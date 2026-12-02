@@ -18,6 +18,7 @@ export type Peticion = {
 	/** Ruta absoluta desde la raíz de la puerta, sin consulta: `/api/v1/buscar`. */
 	ruta: string;
 	consulta?: Record<string, string | number | undefined>;
+	/** Un objeto va en JSON; un `Buffer` es el cuerpo tal cual (las subidas de archivos van en crudo). */
 	cuerpo?: unknown;
 	/** Si no se da en una escritura, se genera una y se reutiliza al reintentar. */
 	claveIdempotencia?: string;
@@ -63,6 +64,14 @@ const CODIGOS_SIN_PERMISOS: readonly number[] = [CODIGOS.fallo, CODIGOS.no_encon
 
 export function sinPermisos(error: unknown): boolean {
 	return error instanceof Fallo && CODIGOS_SIN_PERMISOS.includes(error.codigo);
+}
+
+/** Los permisos de una respuesta de la puerta: lista de cadenas o `"leer,enviar"`. `undefined` si no los dice. */
+export function permisosDe(valor: unknown): string[] | undefined {
+	const crudos = typeof valor === "string" ? valor.split(",") : Array.isArray(valor) ? valor : undefined;
+	if (!crudos) return undefined;
+	const limpios = crudos.map((permiso) => String(permiso).trim()).filter((permiso) => permiso !== "");
+	return limpios;
 }
 
 export class Cliente {
@@ -112,23 +121,25 @@ export class Cliente {
 	}
 
 	/**
-	 * Los permisos de la clave (`GET /api/v1/agentes/yo`), una vez por proceso. `permisos` es `undefined` si la puerta
+	 * Los permisos de la clave (`GET /api/v1/dispositivos/yo`), una vez por proceso. `permisos` es `undefined` si la puerta
 	 * contesta pero no los dice: entonces no se supone nada y decide ella con el 403.
 	 * Con `refrescar` se pregunta otra vez (el MCP lo hace en cada `tools/list`: los permisos pueden cambiar).
+	 *
+	 * La puerta los da como una cadena separada por comas (`"leer,enviar"`, lo que se firma en `X-Atenea-Permisos`); se
+	 * aceptan también en lista, que es como los daba la puerta de juguete.
 	 */
-	async permisos(opciones: { refrescar?: boolean } = {}): Promise<{ id?: string; nombre?: string; permisos: string[] | undefined }> {
+	async permisos(opciones: { refrescar?: boolean } = {}): Promise<{ id?: string; tipo?: string; nombre?: string; permisos: string[] | undefined }> {
 		if (!opciones.refrescar && this.#permisos !== undefined) {
 			return { permisos: this.#permisos ?? undefined };
 		}
-		const datos = (await this.pedir({ metodo: "GET", ruta: "/api/v1/agentes/yo" })) as
-			| { id?: unknown; nombre?: unknown; permisos?: unknown }
+		const datos = (await this.pedir({ metodo: "GET", ruta: "/api/v1/dispositivos/yo" })) as
+			| { id?: unknown; tipo?: unknown; nombre?: unknown; permisos?: unknown }
 			| undefined;
-		this.#permisos = Array.isArray(datos?.permisos)
-			? datos.permisos.filter((permiso): permiso is string => typeof permiso === "string")
-			: null;
+		this.#permisos = permisosDe(datos?.permisos);
 		return {
 			permisos: this.#permisos ?? undefined,
 			...(typeof datos?.id === "string" ? { id: datos.id } : {}),
+			...(typeof datos?.tipo === "string" ? { tipo: datos.tipo } : {}),
 			...(typeof datos?.nombre === "string" ? { nombre: datos.nombre } : {})
 		};
 	}
@@ -146,7 +157,10 @@ export class Cliente {
 	}
 
 	#enviar(peticion: Peticion, claveIdempotencia: string | undefined): Promise<{ estado: number; texto: string }> {
-		const cuerpo = peticion.cuerpo === undefined ? undefined : Buffer.from(JSON.stringify(peticion.cuerpo), "utf8");
+		// Un `Buffer` es el cuerpo tal cual (una subida de archivos va en crudo, no en JSON con base64).
+		const enCrudo = peticion.cuerpo instanceof Uint8Array;
+		const cuerpo = peticion.cuerpo === undefined || enCrudo ? undefined : Buffer.from(JSON.stringify(peticion.cuerpo), "utf8");
+		const bytes = enCrudo ? Buffer.from(peticion.cuerpo as Uint8Array) : cuerpo;
 		const url = new URL(this.config.url + rutaConConsulta(peticion));
 		// La puerta reparte por prefijo (contrato §3): si la ruta final no es la que se pidió (un `..` en un valor suelto, que
 		// `new URL` colapsa), no se manda nada. La segunda barrera está en `ruta()` (capacidades.ts).
@@ -161,9 +175,9 @@ export class Cliente {
 			"User-Agent": AGENTE
 		};
 		if (this.config.clave) cabeceras.Authorization = `Bearer ${this.config.clave}`;
-		if (cuerpo) {
-			cabeceras["Content-Type"] = "application/json; charset=utf-8";
-			cabeceras["Content-Length"] = String(cuerpo.byteLength);
+		if (bytes) {
+			cabeceras["Content-Type"] = enCrudo ? "application/octet-stream" : "application/json; charset=utf-8";
+			cabeceras["Content-Length"] = String(bytes.byteLength);
 		}
 		if (claveIdempotencia) cabeceras["Idempotency-Key"] = claveIdempotencia;
 
@@ -204,7 +218,7 @@ export class Cliente {
 				solicitud.destroy(error);
 			});
 			solicitud.on("error", (error: NodeJS.ErrnoException) => rechazar(this.#falloDeRed(error)));
-			if (cuerpo) solicitud.write(cuerpo);
+			if (bytes) solicitud.write(bytes);
 			solicitud.end();
 		});
 	}
