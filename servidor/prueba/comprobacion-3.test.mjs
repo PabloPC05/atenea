@@ -261,17 +261,18 @@ test("3.2: una base de la versión 8 se abre y se le añade la clave del envío 
     // antes no tiene la columna y el esquema se caía con «no such column: idem»).
     const carpeta = mkdtempSync(join(tmpdir(), "correo-comp3-migra-"));
     const ruta = join(carpeta, "correo.db");
-    const db = new DatabaseSync(ruta);
-    db.exec(`CREATE TABLE envios (
-        id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, id_c TEXT, version INTEGER, message_id TEXT, estado TEXT NOT NULL,
-        retiene_hasta INTEGER NOT NULL DEFAULT 0, creado INTEGER NOT NULL, actualizado INTEGER NOT NULL,
-        intentos INTEGER NOT NULL DEFAULT 0, error TEXT, comprobado INTEGER NOT NULL DEFAULT 0,
-        aceptado INTEGER NOT NULL DEFAULT 0, miradas INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}'
-    )`);
-    db.exec("PRAGMA user_version = 8");
-    db.close();
-    const almacen = abrirAlmacen({ ruta, log: () => {} });
+    let almacen = null;
     try {
+        const db = new DatabaseSync(ruta);
+        db.exec(`CREATE TABLE envios (
+            id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, id_c TEXT, version INTEGER, message_id TEXT, estado TEXT NOT NULL,
+            retiene_hasta INTEGER NOT NULL DEFAULT 0, creado INTEGER NOT NULL, actualizado INTEGER NOT NULL,
+            intentos INTEGER NOT NULL DEFAULT 0, error TEXT, comprobado INTEGER NOT NULL DEFAULT 0,
+            aceptado INTEGER NOT NULL DEFAULT 0, miradas INTEGER NOT NULL DEFAULT 0, datos TEXT NOT NULL DEFAULT '{}'
+        )`);
+        db.exec("PRAGMA user_version = 8");
+        db.close();
+        almacen = abrirAlmacen({ ruta, log: () => {} });
         assert.equal(almacen.db.prepare("PRAGMA user_version").get().user_version, VERSION_ESQUEMA, "la base no se migró");
         const columnas = almacen.db.prepare("PRAGMA table_info(envios)").all().map(c => c.name);
         assert.ok(columnas.includes("idem"), `la migración no añadió «idem»: ${columnas.join(",")}`);
@@ -280,7 +281,7 @@ test("3.2: una base de la versión 8 se abre y se le añade la clave del envío 
             "falta el índice de «idem» (es lo que busca el reintento de una clave)"
         );
     } finally {
-        almacen.cerrar();
+        almacen?.cerrar();
         rmSync(carpeta, { recursive: true, force: true });
     }
 });
