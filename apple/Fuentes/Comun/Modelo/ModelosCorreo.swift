@@ -206,10 +206,10 @@ public struct MensajeResumen: Hashable, Sendable, Codable, Identifiable {
         id = try contenedor.decode(String.self, forKey: .id)
         cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta) ?? ""
         fecha = Decodificadores.correo.fecha(contenedor, .fecha) ?? Date(timeIntervalSince1970: 0)
-        de = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .de) ?? "")
-        para = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .para) ?? "")
-        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc).map(CabeceraMIME.decodificar)
-        asunto = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? "")
+        de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
+        para = try contenedor.decodeIfPresent(String.self, forKey: .para) ?? ""
+        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc)
+        asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
         extracto = try contenedor.decodeIfPresent(String.self, forKey: .extracto) ?? ""
         leido = try contenedor.decodeIfPresent(Bool.self, forKey: .leido) ?? false
         destacado = try contenedor.decodeIfPresent(Bool.self, forKey: .destacado) ?? false
@@ -290,10 +290,10 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         id = try contenedor.decode(String.self, forKey: .id)
         cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta) ?? ""
         fecha = Decodificadores.correo.fecha(contenedor, .fecha) ?? Date(timeIntervalSince1970: 0)
-        de = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .de) ?? "")
-        para = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .para) ?? "")
-        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc).map(CabeceraMIME.decodificar)
-        asunto = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? "")
+        de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
+        para = try contenedor.decodeIfPresent(String.self, forKey: .para) ?? ""
+        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc)
+        asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
         texto = try contenedor.decodeIfPresent(String.self, forKey: .texto) ?? ""
         adjuntos = try contenedor.decodeIfPresent([Adjunto].self, forKey: .adjuntos) ?? []
         carpetas = try contenedor.decodeIfPresent([String].self, forKey: .carpetas) ?? []
@@ -337,9 +337,9 @@ public struct MensajeDeHilo: Hashable, Sendable, Codable, Identifiable {
         id = try contenedor.decode(String.self, forKey: .id)
         cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta) ?? ""
         fecha = Decodificadores.correo.fecha(contenedor, .fecha) ?? Date(timeIntervalSince1970: 0)
-        de = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .de) ?? "")
-        para = (try contenedor.decodeIfPresent([String].self, forKey: .para) ?? []).map(CabeceraMIME.decodificar)
-        asunto = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? "")
+        de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
+        para = try contenedor.decodeIfPresent([String].self, forKey: .para) ?? []
+        asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
         texto = try contenedor.decodeIfPresent(String.self, forKey: .texto) ?? ""
     }
 
@@ -688,71 +688,3 @@ public extension ValorJSON {
     }
 }
 
-/// Las cabeceras codificadas de RFC 2047 (`=?UTF-8?B?TWFtw6E=?=`), que es como manda cualquier cliente un nombre o un asunto con
-/// acentos. El servidor debería mandarlas ya decodificadas (en `buscar` y `leer` no siempre lo hace); mientras, la app las
-/// decodifica al leerlas, para no enseñar nunca `=?UTF-8?B?…?=`. Lo que no es una palabra codificada válida se deja tal cual.
-public enum CabeceraMIME {
-    public static func decodificar(_ texto: String) -> String {
-        guard texto.contains("=?") else { return texto }
-        let patron = #"=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?="#
-        guard let expresion = try? NSRegularExpression(pattern: patron) else { return texto }
-        let fuente = texto as NSString
-        var resultado = ""
-        var posicion = 0
-        var ultimaFueCodificada = false
-        for coincidencia in expresion.matches(in: texto, range: NSRange(location: 0, length: fuente.length)) {
-            let entre = fuente.substring(with: NSRange(location: posicion, length: coincidencia.range.location - posicion))
-            // Entre dos palabras codificadas seguidas, el espacio no cuenta (RFC 2047, §6.2).
-            if !(ultimaFueCodificada && entre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
-                resultado += entre
-            }
-            let juego = fuente.substring(with: coincidencia.range(at: 1))
-            let modo = fuente.substring(with: coincidencia.range(at: 2)).uppercased()
-            let datos = fuente.substring(with: coincidencia.range(at: 3))
-            if let palabra = palabra(datos, modo: modo, juego: juego) {
-                resultado += palabra
-                ultimaFueCodificada = true
-            } else {
-                resultado += fuente.substring(with: coincidencia.range)
-                ultimaFueCodificada = false
-            }
-            posicion = coincidencia.range.location + coincidencia.range.length
-        }
-        resultado += fuente.substring(from: posicion)
-        return resultado
-    }
-
-    private static func palabra(_ datos: String, modo: String, juego: String) -> String? {
-        let bytes: Data?
-        if modo == "B" {
-            var relleno = datos
-            while relleno.count % 4 != 0 { relleno += "=" }
-            bytes = Data(base64Encoded: relleno)
-        } else {
-            var salida = Data()
-            var indice = datos.startIndex
-            while indice < datos.endIndex {
-                let caracter = datos[indice]
-                if caracter == "_" {
-                    salida.append(0x20)
-                } else if caracter == "=", let fin = datos.index(indice, offsetBy: 3, limitedBy: datos.endIndex),
-                          let byte = UInt8(datos[datos.index(after: indice) ..< fin], radix: 16) {
-                    salida.append(byte)
-                    indice = fin
-                    continue
-                } else {
-                    salida.append(contentsOf: Array(String(caracter).utf8))
-                }
-                indice = datos.index(after: indice)
-            }
-            bytes = salida
-        }
-        guard let bytes else { return nil }
-        let nombre = juego.split(separator: "*").first.map(String.init) ?? juego
-        let codigo = CFStringConvertIANACharSetNameToEncoding(nombre as CFString)
-        let codificacion = codigo == kCFStringEncodingInvalidId
-            ? String.Encoding.utf8
-            : String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(codigo))
-        return String(data: bytes, encoding: codificacion)
-    }
-}

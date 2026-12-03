@@ -348,21 +348,6 @@ final class ServidorAlDiaPruebas: XCTestCase {
         XCTAssertNil(estado.abierto)
     }
 
-    func testLasCabecerasCodificadasSeLeenConSusAcentos() throws {
-        XCTAssertEqual(CabeceraMIME.decodificar("=?UTF-8?B?TWFtw6E=?= <mama@ejemplo.com>"), "Mamá <mama@ejemplo.com>")
-        XCTAssertEqual(CabeceraMIME.decodificar("=?ISO-8859-1?Q?Jos=E9_P=E9rez?="), "José Pérez")
-        XCTAssertEqual(CabeceraMIME.decodificar("=?utf-8?q?Caf=C3=A9?= =?utf-8?q?_con_leche?="), "Café con leche", "dos seguidas se juntan")
-        XCTAssertEqual(CabeceraMIME.decodificar("Re: =?UTF-8?B?w6FyYm9s?= grande"), "Re: árbol grande")
-        XCTAssertEqual(CabeceraMIME.decodificar("Sin codificar"), "Sin codificar")
-        XCTAssertEqual(CabeceraMIME.decodificar("=?x-raro?B?no-es-base64?="), "=?x-raro?B?no-es-base64?=", "lo que no se entiende, tal cual")
-
-        let fila = try JSONDecoder().decode(MensajeResumen.self, from: Data(#"""
-        {"id":"c_1","cuenta":"a@x","fecha":"2026-11-26T09:30:00Z","de":"=?UTF-8?B?TWFtw6E=?= <mama@x>","asunto":"=?UTF-8?Q?Cumplea=C3=B1os?="}
-        """#.utf8))
-        XCTAssertEqual(fila.remitente, "Mamá")
-        XCTAssertEqual(fila.asunto, "Cumpleaños")
-    }
-
     func testLaLineaQuePresentaLaCitaVaConLaCita() {
         let texto = "Me parece bien.\n\nEl mié, 25 nov 2026 a las 19:02, Marcos Pérez escribió:\n> ¿Quedamos el jueves?\n"
         let partes = Citas.sinCitar(texto)

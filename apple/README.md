@@ -135,7 +135,7 @@ la letra, el color y los materiales del sistema y SF Symbols. Nada dibujado a ma
   y quieto mientras siga fallando) y que no hay conexión. En el Mac, en la columna de lectura.
 - **Al abrir un correo** se ve al momento lo que trae la lista de **ese** correo (nunca el que estaba abierto), con un indicador
   hasta que llega el cuerpo; si falla, el motivo y «Reintentar». El HTML crece hasta su alto (un solo scroll) y va sobre blanco,
-  también en oscuro, como en Mail. Los nombres y asuntos con `=?UTF-8?…?=` (RFC 2047) se decodifican al leerlos.
+  también en oscuro, como en Mail. Los nombres y asuntos los da el servidor ya decodificados (RFC 2047): la app no los toca.
 - **Accesibilidad.** Dynamic Type hasta los tamaños de accesibilidad (las filas, las tarjetas y la redacción se ponen en
   columna), VoiceOver con etiquetas que dicen lo que se ve (sin leer, destacado, adjuntos, cuenta), claro y oscuro, menos
   movimiento (sin animaciones) y nada dicho solo con color (lo no leído va en negrita).
