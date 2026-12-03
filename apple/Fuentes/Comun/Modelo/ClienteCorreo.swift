@@ -66,6 +66,9 @@ public struct ClienteCorreo: Sendable {
     ///
     /// Es la ruta con la que se pasa de página: devuelve `siguiente` (una cadena) y se le devuelve tal cual en `despues`. La acción
     /// `buscar` no sirve para eso: su cursor es un objeto de la copia, no el del contrato, y la app no tiene por qué saberlo.
+    ///
+    /// Pide `hilos=true`: un servidor que lo sabe hacer pone en cada correo su conversación (`hilo`, `mensajes_en_hilo` y
+    /// `sin_leer_en_hilo`) y la bandeja enseña una fila por conversación; uno que no, lo ignora y la lista es la de siempre.
     public func correos(
         cuenta: String? = nil,
         carpeta: String? = nil,
@@ -79,6 +82,7 @@ public struct ClienteCorreo: Sendable {
             "carpeta": carpeta,
             "cuenta": cuenta,
             "q": consulta,
+            "hilos": "true",
         ]
         return try await cliente.pedir(en: Self.app, metodo: "GET", ruta: "/correos", consulta: parametros)
     }
@@ -116,6 +120,9 @@ public struct ClienteCorreo: Sendable {
     }
 
     /// `marcar`: leído y destacado.
+    ///
+    /// Si **ninguno** se hizo, el servidor contesta con un error (`404 no_esta` o `422 no_se_hizo`) y llega aquí como tal. Si se
+    /// hizo alguno, contesta `200` con `hechos`, `errores` y `pendientes`: quien llama mira el resultado y dice lo que no se hizo.
     public func marcar(ids: [String], leido: Bool? = nil, destacado: Bool? = nil) async throws -> ResultadoAccion {
         var argumentos: [String: ValorJSON] = ["ids": .lista(ids.map(ValorJSON.texto))]
         argumentos["leido"] = leido.map(ValorJSON.booleano)
@@ -263,10 +270,19 @@ public struct PaginaDeCorreos: Hashable, Sendable, Decodable {
 extension ResultadoAccion {
     /// Un `{ "hechos": [], "errores": [{ "id", "error" }] }` **no** es un éxito: el servidor no pudo con lo que se le pidió
     /// (una carpeta que no existe, un permiso, un correo que ya no está) y la app tiene que decirlo, no dar el cambio por hecho.
+    ///
+    /// El servidor de ahora ya no lo contesta así (es un `404 no_esta` o un `422 no_se_hizo`), pero uno de antes sí. Lo que quedó
+    /// en la cola del servidor (`pendientes`) no es un fallo: se hará.
     func exigirQueSeHizoAlgo() throws {
-        guard hechos.isEmpty, let primero = errores.first else { return }
-        throw ErrorAtenea(codigo: "no_se_pudo", mensaje: primero.error, estado: 200)
+        guard hechos.isEmpty, pendientes.isEmpty, let primero = errores.first else { return }
+        throw ErrorAtenea(codigo: primero.codigo ?? "no_se_hizo", mensaje: primero.error, estado: 200)
     }
+
+    /// Los ids que el servidor dice que **no** se hicieron.
+    public var noHechos: [String] { errores.map(\.id) }
+
+    /// Si se hizo todo lo pedido, sin errores ni pendientes.
+    public var completo: Bool { errores.isEmpty && pendientes.isEmpty }
 }
 
 /// Lee las respuestas del correo sin pelearse con las formas: acepta el resultado suelto o dentro de `resultado`.
@@ -303,6 +319,8 @@ public struct Envio: Hashable, Sendable {
     public var enRespuestaA: String?
     public var referencias: [String]
     public var hilo: String?
+    /// Los adjuntos de otro correo que se mandan con este (el reenvío): `{ de, indice }`, que el servidor lee él mismo.
+    public var adjuntos: [AdjuntoReferido]
 
     public init(
         cuenta: String,
@@ -314,7 +332,8 @@ public struct Envio: Hashable, Sendable {
         texto: String = "",
         enRespuestaA: String? = nil,
         referencias: [String] = [],
-        hilo: String? = nil
+        hilo: String? = nil,
+        adjuntos: [AdjuntoReferido] = []
     ) {
         self.cuenta = cuenta
         self.de = de
@@ -326,6 +345,7 @@ public struct Envio: Hashable, Sendable {
         self.enRespuestaA = enRespuestaA
         self.referencias = referencias
         self.hilo = hilo
+        self.adjuntos = adjuntos
     }
 
     /// Los argumentos, con los nombres que entiende el servidor.
@@ -342,11 +362,28 @@ public struct Envio: Hashable, Sendable {
         argumentos["en_respuesta_a"] = enRespuestaA.map(ValorJSON.texto)
         argumentos["referencias"] = .lista(referencias.map(ValorJSON.texto))
         argumentos["hilo"] = hilo.map(ValorJSON.texto)
+        if !adjuntos.isEmpty {
+            argumentos["adjuntos"] = .lista(adjuntos.map { referido in
+                .objeto(["de": .texto(referido.de), "indice": .numero(Double(referido.indice))])
+            })
+        }
         return argumentos
     }
 
     /// Si se puede mandar: una cuenta, a quién y asunto (el servidor no acepta un envío sin asunto: `OBLIGATORIO.enviar`).
     public var estaListo: Bool {
         !cuenta.isEmpty && !para.isEmpty && !asunto.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// Un adjunto de otro correo, por referencia: el servidor lo lee de su copia (`{ de, indice }` en `adjuntos`, su `docs/API.md`).
+/// Así el reenvío lleva los adjuntos del original sin bajarlos al aparato y volverlos a subir.
+public struct AdjuntoReferido: Hashable, Sendable {
+    public var de: String
+    public var indice: Int
+
+    public init(de: String, indice: Int) {
+        self.de = de
+        self.indice = indice
     }
 }

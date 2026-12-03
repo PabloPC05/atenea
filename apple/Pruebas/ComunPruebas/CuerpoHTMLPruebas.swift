@@ -59,9 +59,24 @@ final class CuerpoHTMLPruebas: XCTestCase {
         XCTAssertNil(otro.html)
     }
 
-    func testLaVistaDelCuerpoSePuedeMontarConSuAlto() {
-        let vista = VistaCuerpoHTML(html: "<p>Hola</p>", alto: 220)
-        XCTAssertEqual(vista.alto, 220)
+    func testLaVistaDelCuerpoCreceHastaElAltoDelDocumentoConLimites() {
+        let vista = VistaCuerpoHTML(html: "<p>Hola</p>")
         XCTAssertEqual(vista.html, "<p>Hola</p>")
+        // Crece hasta lo que mide el documento, sin quedarse en nada ni crecer sin fin.
+        XCTAssertEqual(MedidaDelHTML.limitar(812), 812)
+        XCTAssertEqual(MedidaDelHTML.limitar(3), 44)
+        XCTAssertEqual(MedidaDelHTML.limitar(1_000_000), 30_000)
+        // Lo mide la app en su propio mundo: el JavaScript del correo sigue apagado.
+        let configuracion = WKWebViewConfiguration()
+        HTMLAislado.configurar(configuracion)
+        XCTAssertFalse(configuracion.defaultWebpagePreferences.allowsContentJavaScript)
+    }
+
+    func testElCorreoEnHTMLSePintaEnClaroSobreBlanco() {
+        // En oscuro, un correo con sus propios colores (texto gris oscuro) no se leía: va siempre en claro, como en Mail.
+        let documento = HTMLAislado.documento("<p style=\"color:#333\">Saldo</p>")
+        XCTAssertTrue(documento.contains("color-scheme: light;"))
+        XCTAssertFalse(documento.contains("light dark"))
+        XCTAssertTrue(documento.contains("background: #FFFFFF"))
     }
 }

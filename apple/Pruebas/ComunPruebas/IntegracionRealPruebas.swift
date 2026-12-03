@@ -133,8 +133,10 @@ final class IntegracionRealPruebas: XCTestCase {
         let raiz = try XCTUnwrap(estado.mensajes.first { $0.asunto == "Presupuesto de noviembre" })
 
         let responder = try await cliente.preparar(id: raiz.id, modo: .responder)
-        XCTAssertEqual(responder.para, ["leo@ejemplo.test"])
-        XCTAssertFalse(responder.para.contains("ana@ejemplo.test"), "responder no puede ponerte a ti en «Para»")
+        // Este correo es de leo@ a ana@: las dos son cuentas tuyas, así que el servidor no pone a nadie (docs/API.md, «Responder
+        // y reenviar»: a un correo tuyo se responde a quien iba, y nunca a ti). Se manda a otra persona.
+        XCTAssertEqual(responder.para.map(\.direccion), [], "un correo entre tus cuentas no se contesta a ti mismo")
+        XCTAssertFalse(responder.para.map(\.direccion).contains("ana@ejemplo.test"), "responder no puede ponerte a ti en «Para»")
         XCTAssertTrue(responder.asunto.hasPrefix("RE:"))
         XCTAssertTrue(responder.citado.contains("presupuesto"))
 
@@ -145,7 +147,7 @@ final class IntegracionRealPruebas: XCTestCase {
         let antes = try await ServidoresReales.enviados()
         let envio = Envio(
             cuenta: "ana@ejemplo.test",
-            para: responder.para,
+            para: ["eva@ejemplo.test"],
             asunto: responder.asunto,
             texto: "Contesto desde la app de verdad.\n\n\(responder.citado)",
             enRespuestaA: responder.enRespuestaA,
@@ -407,5 +409,132 @@ final class IntegracionRealPruebas: XCTestCase {
         XCTAssertFalse(estado.mensajes.contains { $0.id == objetivo.id }, "y la bandeja que queda es la del servidor, ya archivado")
         let archivados = try await cliente.buscar(carpeta: "Archivo", limite: 200).mensajes
         XCTAssertTrue(archivados.contains { $0.id == objetivo.id })
+    }
+
+    // MARK: - Al día con el servidor: responder, responder a todos y reenviar, y lo que no se hizo
+
+    /// Un correo a la cuenta de leo, de alguien de fuera, con `Reply-To`, otros en `Para` y `Cc` (y ana, que es tuya) y dos
+    /// adjuntos. Devuelve su fila en la bandeja.
+    private func correoParaContestar(_ estado: EstadoApp, marca: String) async throws -> MensajeResumen {
+        try await ServidoresReales.nuevoCorreo([
+            "cuenta": "leo",
+            "asunto": "Para contestar \(marca)",
+            "de": "Lucía Fernández <lucia@ejemplo.test>",
+            "para": "leo@ejemplo.test, Eva <eva@ejemplo.test>",
+            "cc": "Marcos <marcos@ejemplo.test>, ana@ejemplo.test",
+            "responderA": "Respuestas <respuestas@ejemplo.test>",
+            "texto": "Hola: os mando el presupuesto. ORIGINAL-\(marca)\n",
+            "adjuntos": [
+                ["nombre": "presupuesto-\(marca).txt", "tipo": "text/plain", "contenido": "El presupuesto, cerrado."],
+                ["nombre": "plano-\(marca).txt", "tipo": "text/plain", "contenido": "El plano de la cocina."]
+            ]
+        ])
+        await estado.cargarBandeja()
+        return try XCTUnwrap(estado.mensajes.first { $0.asunto == "Para contestar \(marca)" }, "no ha llegado el correo de la prueba")
+    }
+
+    func testResponderYResponderATodosVanAQuienTocaDesdeLaCuentaQueToca() async throws {
+        let (estado, _) = try await montar(nombre: "El que responde a quien toca")
+        let marca = String(UUID().uuidString.prefix(8))
+        let fila = try await correoParaContestar(estado, marca: marca)
+        XCTAssertEqual(fila.cuenta, "leo@ejemplo.test")
+        await estado.abrir(fila)
+        let abierto = try XCTUnwrap(estado.abierto)
+
+        // Responder: al Reply-To, desde leo (la cuenta del correo) y con su dirección.
+        let respuestaPreparado = await estado.prepararRespuesta(a: abierto, modo: .responder)
+        let respuesta = try XCTUnwrap(respuestaPreparado)
+        XCTAssertEqual(respuesta.envio.para, ["respuestas@ejemplo.test"], "responder va al Reply-To")
+        XCTAssertEqual(respuesta.envio.cc, [])
+        XCTAssertEqual(respuesta.envio.cuenta, "leo@ejemplo.test", "desde la cuenta que recibió el correo")
+        XCTAssertEqual(respuesta.envio.de, "leo@ejemplo.test", "deSugerido es tu dirección")
+        XCTAssertTrue(respuesta.envio.adjuntos.isEmpty)
+
+        // Responder a todos: además los demás de Para y los de Cc; nunca tú (ni leo ni ana, que son tus cuentas).
+        let aTodosPreparado = await estado.prepararRespuesta(a: abierto, modo: .responder, aTodos: true)
+        let aTodos = try XCTUnwrap(aTodosPreparado)
+        XCTAssertEqual(Set(aTodos.envio.para), ["respuestas@ejemplo.test", "eva@ejemplo.test"])
+        XCTAssertEqual(aTodos.envio.cc, ["marcos@ejemplo.test"])
+        let todas = aTodos.envio.para + aTodos.envio.cc
+        XCTAssertFalse(todas.contains("leo@ejemplo.test") || todas.contains("ana@ejemplo.test"), "no te contestas a ti: \(todas)")
+
+        // Y sale así de verdad: una vez, desde leo, a quien toca.
+        aTodos.texto = "Contesto a todos. \(marca)"
+        _ = await estado.enviar(aTodos.envio)
+        let salio = await esperar({
+            try await ServidoresReales.enviadosConDetalle().contains { ($0["asunto"] as? String)?.contains(marca) == true }
+        }, hasta: 30)
+        XCTAssertTrue(salio, "la respuesta no ha llegado al juguete de SMTP")
+        try await Task.sleep(for: .seconds(3))
+        let llegados = try await ServidoresReales.enviadosConDetalle().filter { ($0["asunto"] as? String)?.contains(marca) == true }
+        XCTAssertEqual(llegados.count, 1, "la respuesta sale una sola vez")
+        let llegado = try XCTUnwrap(llegados.first)
+        XCTAssertEqual(Set((llegado["para"] as? [String]) ?? []), ["respuestas@ejemplo.test", "eva@ejemplo.test", "marcos@ejemplo.test"])
+        XCTAssertTrue((llegado["cabeceraDe"] as? String)?.contains("leo@ejemplo.test") == true, "From: \(llegado["cabeceraDe"] ?? "nada")")
+        XCTAssertTrue((llegado["asunto"] as? String)?.hasPrefix("RE:") == true)
+    }
+
+    func testReenviarLlevaElOriginalYSusAdjuntosUnaSolaVez() async throws {
+        let (estado, _) = try await montar(nombre: "El que reenvía con adjuntos")
+        let marca = String(UUID().uuidString.prefix(8))
+        let fila = try await correoParaContestar(estado, marca: marca)
+        await estado.abrir(fila)
+        let abierto = try XCTUnwrap(estado.abierto)
+        XCTAssertEqual(abierto.adjuntos.count, 2)
+
+        let reenvioPreparado = await estado.prepararRespuesta(a: abierto, modo: .reenviar)
+        let reenvio = try XCTUnwrap(reenvioPreparado)
+        XCTAssertTrue(reenvio.envio.para.isEmpty, "reenviar no pone a quién")
+        XCTAssertEqual(reenvio.adjuntosDelOriginal.count, 2)
+        reenvio.para = "Eva <eva@ejemplo.test>"
+        reenvio.texto = "Te lo reenvío. \(marca)"
+        XCTAssertEqual(reenvio.envio.cuenta, "leo@ejemplo.test")
+        _ = await estado.enviar(reenvio.envio)
+
+        let salio = await esperar({
+            try await ServidoresReales.enviadosConDetalle().contains { ($0["asunto"] as? String)?.contains(marca) == true }
+        }, hasta: 30)
+        XCTAssertTrue(salio, "el reenvío no ha llegado al juguete de SMTP")
+        try await Task.sleep(for: .seconds(3))
+        let llegados = try await ServidoresReales.enviadosConDetalle().filter { ($0["asunto"] as? String)?.contains(marca) == true }
+        XCTAssertEqual(llegados.count, 1, "el reenvío sale una sola vez")
+        let llegado = try XCTUnwrap(llegados.first)
+        XCTAssertEqual(llegado["para"] as? [String], ["eva@ejemplo.test"])
+        XCTAssertTrue((llegado["asunto"] as? String)?.hasPrefix("RV:") == true)
+        XCTAssertTrue((llegado["cabeceraDe"] as? String)?.contains("leo@ejemplo.test") == true)
+        let texto = llegado["texto"] as? String ?? ""
+        XCTAssertEqual(texto.components(separatedBy: "ORIGINAL-\(marca)").count - 1, 1, "el original va una sola vez: \(texto)")
+        let adjuntos = ((llegado["adjuntos"] as? [[String: Any]]) ?? []).compactMap { $0["nombre"] as? String }
+        XCTAssertEqual(adjuntos.sorted(), ["plano-\(marca).txt", "presupuesto-\(marca).txt"], "cada adjunto, una vez")
+    }
+
+    func testLoQueNoSeHizoNoSeDaPorHechoContraElServidorDeVerdad() async throws {
+        let (estado, _) = try await montar(nombre: "El que comprueba lo que no se hizo")
+        let primero = try XCTUnwrap(estado.mensajes.first)
+
+        // Una carpeta que el proveedor no tiene: 422 no_se_hizo, y el correo sigue donde estaba.
+        await estado.mover([primero.id], a: "Carpeta que no existe \(UUID().uuidString.prefix(4))")
+        let aviso = try XCTUnwrap(estado.aviso, "no se ha dicho nada")
+        XCTAssertTrue(aviso.esError)
+        XCTAssertTrue(aviso.texto.hasPrefix("No se ha hecho"), aviso.texto)
+        XCTAssertTrue(estado.mensajes.contains { $0.id == primero.id }, "no se movió: sigue en la lista")
+        XCTAssertEqual(estado.pendientes, 0, "un rechazo no se encola")
+
+        // Un correo que no está: 404 no_esta.
+        estado.cerrarAviso()
+        estado.mensajes.insert(MensajeResumen(id: "c_000000000000", cuenta: primero.cuenta, fecha: Date(), de: "x@ejemplo.test"), at: 0)
+        await estado.mover(["c_000000000000"], a: "archivar")
+        let otro = try XCTUnwrap(estado.aviso)
+        XCTAssertTrue(otro.texto.contains("ya no está"), otro.texto)
+        XCTAssertFalse(estado.mensajes.contains { $0.id == "c_000000000000" })
+
+        // A medias: uno que está y otro que no. Se archiva el que está y el otro se dice.
+        estado.cerrarAviso()
+        estado.mensajes.insert(MensajeResumen(id: "c_000000000000", cuenta: primero.cuenta, fecha: Date(), de: "x@ejemplo.test"), at: 0)
+        await estado.marcar([primero.id, "c_000000000000"], destacado: true)
+        XCTAssertEqual(estado.mensajes.first { $0.id == primero.id }?.destacado, true)
+        XCTAssertEqual(estado.mensajes.first { $0.id == "c_000000000000" }?.destacado, false, "lo que no se hizo no se pinta hecho")
+        XCTAssertTrue(estado.aviso?.texto.contains("1 de 2") ?? false, estado.aviso?.texto ?? "sin aviso")
+        await estado.marcar([primero.id], destacado: false)
     }
 }

@@ -360,6 +360,9 @@ const servidor = createServer((req, res) => {
             para: datos.para ? String(datos.para) : undefined,
             texto: String(datos.texto ?? 'Esto acaba de llegar.'),
             ...(datos.html ? { html: String(datos.html) } : {}),
+            ...(datos.cc ? { cc: String(datos.cc) } : {}),
+            ...(datos.responderA ? { responderA: String(datos.responderA) } : {}),
+            ...(Array.isArray(datos.adjuntos) ? { adjuntos: datos.adjuntos } : {}),
           }),
         })
         const cuerpo = await inyectado.json()
@@ -382,11 +385,24 @@ const servidor = createServer((req, res) => {
   // Los mensajes que han llegado al juguete de SMTP (para comprobar que un envío sale una sola vez).
   if (req.method === 'GET' && url.pathname === '/enviados') {
     const inspector = Number(process.env.PUERTO_INSPECTOR ?? 8798)
-    return fetch(`http://127.0.0.1:${inspector}/smtp/recibidos`, {
+    return fetch(`http://127.0.0.1:${inspector}/smtp/recibidos${url.searchParams.get('detalle') === '1' ? '?detalle=1' : ''}`, {
       headers: { Authorization: `Bearer ${testigo}` },
     })
       .then(async (r) => responder(r.status, await r.json()))
       .catch((error) => responder(500, { error: { codigo: 'no_se_pudo', mensaje: String(error.message ?? error) } }))
+  }
+
+  // La puerta en pausa (SIGSTOP a **su** PID, el de `trabajo/pids/puerta.pid`) y otra vez en marcha (SIGCONT): las peticiones se
+  // quedan colgadas sin respuesta, que es como se ve un servidor lento. Sirve para comprobar lo que enseña la app mientras carga.
+  if (req.method === 'POST' && (url.pathname === '/puerta/pausar' || url.pathname === '/puerta/seguir')) {
+    try {
+      const pid = Number(readFileSync(join(TRABAJO, 'pids', 'puerta.pid'), 'utf8').trim())
+      if (!Number.isInteger(pid) || pid <= 1) return responder(500, { error: { codigo: 'sin_pid', mensaje: 'no hay PID de la puerta' } })
+      process.kill(pid, url.pathname.endsWith('pausar') ? 'SIGSTOP' : 'SIGCONT')
+      return responder(200, { hecho: url.pathname, pid })
+    } catch (error) {
+      return responder(500, { error: { codigo: 'no_se_pudo', mensaje: String(error.message ?? error) } })
+    }
   }
 
   if (req.method === 'POST' && (url.pathname === '/puerta/parar' || url.pathname === '/puerta/arrancar')) {

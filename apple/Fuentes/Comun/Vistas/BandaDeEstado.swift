@@ -22,15 +22,21 @@ public struct BandaDeEstado: View {
         estado.envioReciente != nil || estado.aviso != nil || estado.sinConexion
     }
 
+    @Environment(\.accessibilityReduceMotion) private var sinMovimiento
+
     public var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             if let reciente = estado.envioReciente {
                 BandaDeshacer(envio: reciente) {
                     Task { await estado.deshacerEnvio() }
                 }
             }
             if let aviso = estado.aviso {
-                BandaDeAviso(texto: aviso.texto, esError: aviso.esError) {
+                BandaDeAviso(
+                    texto: aviso.texto,
+                    esError: aviso.esError,
+                    alReintentar: aviso.reintentable ? { Task { await estado.cargarTodo() } } : nil
+                ) {
                     estado.cerrarAviso()
                 }
             }
@@ -38,7 +44,9 @@ public struct BandaDeEstado: View {
                 BandaSinConexion(ultima: estado.ultimaActualizacion)
             }
         }
-        .animation(.default, value: estado.aviso?.id)
-        .animation(.default, value: estado.envioReciente?.id)
+        .padding(.bottom, 4)
+        .animation(sinMovimiento ? nil : .snappy(duration: 0.22), value: estado.aviso?.id)
+        .animation(sinMovimiento ? nil : .snappy(duration: 0.22), value: estado.envioReciente?.id)
+        .animation(sinMovimiento ? nil : .snappy(duration: 0.22), value: estado.sinConexion)
     }
 }

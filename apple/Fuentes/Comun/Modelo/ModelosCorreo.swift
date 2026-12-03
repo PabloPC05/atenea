@@ -126,6 +126,12 @@ public struct MensajeResumen: Hashable, Sendable, Codable, Identifiable {
     public var destacado: Bool
     public var adjuntos: [Adjunto]
     public var carpetas: [String]
+    /// La conversación a la que pertenece, si el servidor la dice (`correos` con `hilos: true`); si no, `nil` y la bandeja
+    /// enseña un correo por fila, como siempre.
+    public var hilo: String?
+    /// Cuántos mensajes tiene su conversación en su cuenta, y cuántos sin leer (solo con `hilos`).
+    public var mensajesEnHilo: Int?
+    public var sinLeerEnHilo: Int?
 
     public init(
         id: String,
@@ -139,7 +145,10 @@ public struct MensajeResumen: Hashable, Sendable, Codable, Identifiable {
         leido: Bool = false,
         destacado: Bool = false,
         adjuntos: [Adjunto] = [],
-        carpetas: [String] = []
+        carpetas: [String] = [],
+        hilo: String? = nil,
+        mensajesEnHilo: Int? = nil,
+        sinLeerEnHilo: Int? = nil
     ) {
         self.id = id
         self.cuenta = cuenta
@@ -153,6 +162,9 @@ public struct MensajeResumen: Hashable, Sendable, Codable, Identifiable {
         self.destacado = destacado
         self.adjuntos = adjuntos
         self.carpetas = carpetas
+        self.hilo = hilo
+        self.mensajesEnHilo = mensajesEnHilo
+        self.sinLeerEnHilo = sinLeerEnHilo
     }
 
     /// El `c_…` del contrato, si el servidor lo manda así (§6).
@@ -184,7 +196,9 @@ public struct MensajeResumen: Hashable, Sendable, Codable, Identifiable {
     public var tieneAdjuntos: Bool { !adjuntos.isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case id, cuenta, fecha, de, para, cc, asunto, extracto, leido, destacado, adjuntos, carpetas
+        case id, cuenta, fecha, de, para, cc, asunto, extracto, leido, destacado, adjuntos, carpetas, hilo
+        case mensajesEnHilo = "mensajes_en_hilo"
+        case sinLeerEnHilo = "sin_leer_en_hilo"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -192,15 +206,18 @@ public struct MensajeResumen: Hashable, Sendable, Codable, Identifiable {
         id = try contenedor.decode(String.self, forKey: .id)
         cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta) ?? ""
         fecha = Decodificadores.correo.fecha(contenedor, .fecha) ?? Date(timeIntervalSince1970: 0)
-        de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
-        para = try contenedor.decodeIfPresent(String.self, forKey: .para) ?? ""
-        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc)
-        asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
+        de = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .de) ?? "")
+        para = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .para) ?? "")
+        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc).map(CabeceraMIME.decodificar)
+        asunto = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? "")
         extracto = try contenedor.decodeIfPresent(String.self, forKey: .extracto) ?? ""
         leido = try contenedor.decodeIfPresent(Bool.self, forKey: .leido) ?? false
         destacado = try contenedor.decodeIfPresent(Bool.self, forKey: .destacado) ?? false
         adjuntos = try contenedor.decodeIfPresent([Adjunto].self, forKey: .adjuntos) ?? []
         carpetas = try contenedor.decodeIfPresent([String].self, forKey: .carpetas) ?? []
+        hilo = try contenedor.decodeIfPresent(String.self, forKey: .hilo)
+        mensajesEnHilo = try contenedor.decodeIfPresent(Int.self, forKey: .mensajesEnHilo)
+        sinLeerEnHilo = try contenedor.decodeIfPresent(Int.self, forKey: .sinLeerEnHilo)
     }
 }
 
@@ -273,10 +290,10 @@ public struct MensajeCompleto: Hashable, Sendable, Codable, Identifiable {
         id = try contenedor.decode(String.self, forKey: .id)
         cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta) ?? ""
         fecha = Decodificadores.correo.fecha(contenedor, .fecha) ?? Date(timeIntervalSince1970: 0)
-        de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
-        para = try contenedor.decodeIfPresent(String.self, forKey: .para) ?? ""
-        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc)
-        asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
+        de = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .de) ?? "")
+        para = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .para) ?? "")
+        cc = try contenedor.decodeIfPresent(String.self, forKey: .cc).map(CabeceraMIME.decodificar)
+        asunto = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? "")
         texto = try contenedor.decodeIfPresent(String.self, forKey: .texto) ?? ""
         adjuntos = try contenedor.decodeIfPresent([Adjunto].self, forKey: .adjuntos) ?? []
         carpetas = try contenedor.decodeIfPresent([String].self, forKey: .carpetas) ?? []
@@ -320,9 +337,9 @@ public struct MensajeDeHilo: Hashable, Sendable, Codable, Identifiable {
         id = try contenedor.decode(String.self, forKey: .id)
         cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta) ?? ""
         fecha = Decodificadores.correo.fecha(contenedor, .fecha) ?? Date(timeIntervalSince1970: 0)
-        de = try contenedor.decodeIfPresent(String.self, forKey: .de) ?? ""
-        para = try contenedor.decodeIfPresent([String].self, forKey: .para) ?? []
-        asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
+        de = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .de) ?? "")
+        para = (try contenedor.decodeIfPresent([String].self, forKey: .para) ?? []).map(CabeceraMIME.decodificar)
+        asunto = CabeceraMIME.decodificar(try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? "")
         texto = try contenedor.decodeIfPresent(String.self, forKey: .texto) ?? ""
     }
 
@@ -336,6 +353,14 @@ public struct ResultadoAccion: Hashable, Sendable, Codable {
     public struct Fallo: Hashable, Sendable, Codable {
         public var id: String
         public var error: String
+        /// `no_esta` (el correo no está en la copia del servidor), `no_se_hizo` (el proveedor dijo que no) u otro.
+        public var codigo: String?
+
+        public init(id: String, error: String, codigo: String? = nil) {
+            self.id = id
+            self.error = error
+            self.codigo = codigo
+        }
     }
 
     public var hechos: [String]
@@ -465,45 +490,120 @@ public struct ResultadoEnvio: Hashable, Sendable, Decodable {
     }
 }
 
-/// Lo que hace falta para contestar o reenviar (`preparar`): a quién, con qué asunto y el original citado.
+/// Una dirección con su nombre, como la da `preparar`: `{ name, address }`.
+///
+/// El servidor manda `para`, `cc` y `cco` **siempre** como listas de estas (también vacías). Se acepta también una cadena suelta
+/// (`Ana <ana@x>` o `ana@x`) o `{ nombre, correo }`, que es lo que mandaban las versiones de antes.
+public struct Direccion: Hashable, Sendable, Codable, ExpressibleByStringLiteral {
+    public var nombre: String
+    public var direccion: String
+
+    public init(nombre: String = "", direccion: String) {
+        self.nombre = nombre
+        self.direccion = direccion
+    }
+
+    public init(stringLiteral texto: String) {
+        self.init(texto: texto)
+    }
+
+    /// Lee `Ana Ejemplo <ana@ejemplo.com>`, `"Pérez, Luis" <luis@x>` o `ana@ejemplo.com`.
+    public init(texto: String) {
+        let limpio = texto.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let inicio = limpio.lastIndex(of: "<"), let fin = limpio.lastIndex(of: ">"), inicio < fin {
+            direccion = String(limpio[limpio.index(after: inicio) ..< fin]).trimmingCharacters(in: .whitespaces)
+            nombre = String(limpio[..<inicio]).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+        } else {
+            direccion = limpio
+            nombre = ""
+        }
+    }
+
+    /// Como se escribe en un campo «Para»: `Ana Ejemplo <ana@ejemplo.com>`, o solo la dirección si no hay nombre. Un nombre con
+    /// coma va entre comillas, para que no se parta en dos al leerlo.
+    public var linea: String {
+        guard !nombre.isEmpty else { return direccion }
+        let nombreSeguro = nombre.contains(",") || nombre.contains(";") ? "\"\(nombre)\"" : nombre
+        return "\(nombreSeguro) <\(direccion)>"
+    }
+
+    /// El nombre, o la dirección si no lo tiene.
+    public var paraVer: String { nombre.isEmpty ? direccion : nombre }
+
+    enum CodingKeys: String, CodingKey {
+        case name, address, nombre, correo
+    }
+
+    public init(from decoder: any Decoder) throws {
+        if let unico = try? decoder.singleValueContainer(), let texto = try? unico.decode(String.self) {
+            self.init(texto: texto)
+            return
+        }
+        let contenedor = try decoder.container(keyedBy: CodingKeys.self)
+        let direccion = try contenedor.decodeIfPresent(String.self, forKey: .address)
+            ?? contenedor.decodeIfPresent(String.self, forKey: .correo) ?? ""
+        let nombre = try contenedor.decodeIfPresent(String.self, forKey: .name)
+            ?? contenedor.decodeIfPresent(String.self, forKey: .nombre) ?? ""
+        self.init(nombre: nombre, direccion: direccion)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var contenedor = encoder.container(keyedBy: CodingKeys.self)
+        try contenedor.encode(nombre, forKey: .name)
+        try contenedor.encode(direccion, forKey: .address)
+    }
+}
+
+/// Lo que hace falta para contestar o reenviar (`preparar`): a quién, desde dónde, con qué asunto y el original citado.
+///
+/// A quién va lo decide el servidor (su `docs/API.md`, «Responder y reenviar»): responder va al `Reply-To` o al `From`; responder
+/// a todos, además, a los demás de `Para` y a los de `Cc`; un correo que mandaste tú, a quien se lo mandaste; reenviar, a nadie
+/// (lo pone quien reenvía). `deSugerido` es **tu** dirección con la que contestar y `cuenta`, la cuenta del correo: se contesta
+/// desde ahí. `adjuntos` son los del original, que el reenvío lleva.
 public struct Preparado: Hashable, Sendable, Codable {
     public var modo: String
-    public var para: [String]
-    public var cc: [String]
+    public var para: [Direccion]
+    public var cc: [Direccion]
+    public var cco: [Direccion]
     public var asunto: String
     public var citado: String
     public var enRespuestaA: String?
     public var referencias: [String]
     public var hilo: String?
     public var deSugerido: String?
+    public var cuenta: String?
     public var adjuntos: [Adjunto]
 
     public init(
         modo: String = "responder",
-        para: [String] = [],
-        cc: [String] = [],
+        para: [Direccion] = [],
+        cc: [Direccion] = [],
+        cco: [Direccion] = [],
         asunto: String = "",
         citado: String = "",
         enRespuestaA: String? = nil,
         referencias: [String] = [],
         hilo: String? = nil,
         deSugerido: String? = nil,
+        cuenta: String? = nil,
         adjuntos: [Adjunto] = []
     ) {
         self.modo = modo
         self.para = para
         self.cc = cc
+        self.cco = cco
         self.asunto = asunto
         self.citado = citado
         self.enRespuestaA = enRespuestaA
         self.referencias = referencias
         self.hilo = hilo
         self.deSugerido = deSugerido
+        self.cuenta = cuenta
         self.adjuntos = adjuntos
     }
 
     enum CodingKeys: String, CodingKey {
-        case modo, para, cc, asunto, citado, referencias, hilo, adjuntos
+        case modo, para, cc, cco, asunto, citado, referencias, hilo, adjuntos, cuenta
         case enRespuestaA = "enRespuestaA"
         case deSugerido
     }
@@ -511,14 +611,16 @@ public struct Preparado: Hashable, Sendable, Codable {
     public init(from decoder: any Decoder) throws {
         let contenedor = try decoder.container(keyedBy: CodingKeys.self)
         modo = try contenedor.decodeIfPresent(String.self, forKey: .modo) ?? "responder"
-        para = try contenedor.decodeIfPresent([String].self, forKey: .para) ?? []
-        cc = try contenedor.decodeIfPresent([String].self, forKey: .cc) ?? []
+        para = try contenedor.decodeIfPresent([Direccion].self, forKey: .para) ?? []
+        cc = try contenedor.decodeIfPresent([Direccion].self, forKey: .cc) ?? []
+        cco = try contenedor.decodeIfPresent([Direccion].self, forKey: .cco) ?? []
         asunto = try contenedor.decodeIfPresent(String.self, forKey: .asunto) ?? ""
         citado = try contenedor.decodeIfPresent(String.self, forKey: .citado) ?? ""
         enRespuestaA = try contenedor.decodeIfPresent(String.self, forKey: .enRespuestaA)
         referencias = try contenedor.decodeIfPresent([String].self, forKey: .referencias) ?? []
         hilo = try contenedor.decodeIfPresent(String.self, forKey: .hilo)
         deSugerido = try contenedor.decodeIfPresent(String.self, forKey: .deSugerido)
+        cuenta = try contenedor.decodeIfPresent(String.self, forKey: .cuenta)
         adjuntos = try contenedor.decodeIfPresent([Adjunto].self, forKey: .adjuntos) ?? []
     }
 }
@@ -583,5 +685,74 @@ public extension ValorJSON {
     var booleano: Bool? {
         if case let .booleano(valor) = self { return valor }
         return nil
+    }
+}
+
+/// Las cabeceras codificadas de RFC 2047 (`=?UTF-8?B?TWFtw6E=?=`), que es como manda cualquier cliente un nombre o un asunto con
+/// acentos. El servidor debería mandarlas ya decodificadas (en `buscar` y `leer` no siempre lo hace); mientras, la app las
+/// decodifica al leerlas, para no enseñar nunca `=?UTF-8?B?…?=`. Lo que no es una palabra codificada válida se deja tal cual.
+public enum CabeceraMIME {
+    public static func decodificar(_ texto: String) -> String {
+        guard texto.contains("=?") else { return texto }
+        let patron = #"=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?="#
+        guard let expresion = try? NSRegularExpression(pattern: patron) else { return texto }
+        let fuente = texto as NSString
+        var resultado = ""
+        var posicion = 0
+        var ultimaFueCodificada = false
+        for coincidencia in expresion.matches(in: texto, range: NSRange(location: 0, length: fuente.length)) {
+            let entre = fuente.substring(with: NSRange(location: posicion, length: coincidencia.range.location - posicion))
+            // Entre dos palabras codificadas seguidas, el espacio no cuenta (RFC 2047, §6.2).
+            if !(ultimaFueCodificada && entre.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                resultado += entre
+            }
+            let juego = fuente.substring(with: coincidencia.range(at: 1))
+            let modo = fuente.substring(with: coincidencia.range(at: 2)).uppercased()
+            let datos = fuente.substring(with: coincidencia.range(at: 3))
+            if let palabra = palabra(datos, modo: modo, juego: juego) {
+                resultado += palabra
+                ultimaFueCodificada = true
+            } else {
+                resultado += fuente.substring(with: coincidencia.range)
+                ultimaFueCodificada = false
+            }
+            posicion = coincidencia.range.location + coincidencia.range.length
+        }
+        resultado += fuente.substring(from: posicion)
+        return resultado
+    }
+
+    private static func palabra(_ datos: String, modo: String, juego: String) -> String? {
+        let bytes: Data?
+        if modo == "B" {
+            var relleno = datos
+            while relleno.count % 4 != 0 { relleno += "=" }
+            bytes = Data(base64Encoded: relleno)
+        } else {
+            var salida = Data()
+            var indice = datos.startIndex
+            while indice < datos.endIndex {
+                let caracter = datos[indice]
+                if caracter == "_" {
+                    salida.append(0x20)
+                } else if caracter == "=", let fin = datos.index(indice, offsetBy: 3, limitedBy: datos.endIndex),
+                          let byte = UInt8(datos[datos.index(after: indice) ..< fin], radix: 16) {
+                    salida.append(byte)
+                    indice = fin
+                    continue
+                } else {
+                    salida.append(contentsOf: Array(String(caracter).utf8))
+                }
+                indice = datos.index(after: indice)
+            }
+            bytes = salida
+        }
+        guard let bytes else { return nil }
+        let nombre = juego.split(separator: "*").first.map(String.init) ?? juego
+        let codigo = CFStringConvertIANACharSetNameToEncoding(nombre as CFString)
+        let codificacion = codigo == kCFStringEncodingInvalidId
+            ? String.Encoding.utf8
+            : String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(codigo))
+        return String(data: bytes, encoding: codificacion)
     }
 }

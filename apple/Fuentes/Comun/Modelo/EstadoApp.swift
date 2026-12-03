@@ -21,6 +21,9 @@ public final class EstadoApp {
 
         public var id: String { rawValue }
 
+        /// El orden de la barra lateral: el de un cliente de correo de siempre (Recibidos, Destacados… y Papelera al final).
+        public static let enOrden: [Buzon] = [.entrada, .destacados, .noLeidos, .enviados, .borradores, .archivo, .papelera]
+
         public var titulo: String {
             switch self {
             case .entrada: return "Recibidos"
@@ -41,7 +44,7 @@ public final class EstadoApp {
             case .enviados: return "paperplane"
             case .archivo: return "archivebox"
             case .papelera: return "trash"
-            case .borradores: return "square.and.pencil"
+            case .borradores: return "doc"
             }
         }
 
@@ -66,11 +69,14 @@ public final class EstadoApp {
         public var esError: Bool
         /// Si no se va solo: se queda hasta que se cierre a mano. Es lo que pide un envío que pudo salir.
         public var persistente: Bool
+        /// Si se ofrece «Reintentar» (traer la bandeja otra vez): un fallo al cargar no se va mientras siga fallando.
+        public var reintentable: Bool
 
-        public init(texto: String, esError: Bool = false, persistente: Bool = false) {
+        public init(texto: String, esError: Bool = false, persistente: Bool = false, reintentable: Bool = false) {
             self.texto = texto
             self.esError = esError
             self.persistente = persistente
+            self.reintentable = reintentable
         }
     }
 
@@ -120,9 +126,18 @@ public final class EstadoApp {
     public var buzon: Buzon = .entrada
     public var cuentaFiltrada: String?
     public var consulta = ""
+    /// El ámbito de la búsqueda: el buzón que se mira (por defecto) o todo el correo.
+    public var buscarEnTodo = false
     public var seleccionado: String?
     public var abierto: MensajeCompleto?
     public var conversacion: [MensajeDeHilo] = []
+    /// Si está llegando el cuerpo del correo que se abre (lo que se ve mientras es lo que traía la lista).
+    public var abriendo = false
+    /// Por qué no se ha podido abrir el correo (la lectura lo dice y ofrece reintentar).
+    public var errorAlAbrir: String?
+    private var ultimoAbierto: MensajeResumen?
+    /// Cuál es la apertura que manda: una respuesta que llega tarde (de otro correo) no pisa la de ahora.
+    private var aperturas = 0
     public var cargando = false
     public var sinConexion = false
     public var aviso: Aviso?
@@ -135,6 +150,61 @@ public final class EstadoApp {
     /// Si la instalación ya no reconoce este aparato (401): hay que volver a emparejar.
     public var necesitaEmparejar = false
     public var ultimaActualizacion: Date?
+
+    // MARK: - Lo que solo es de la pantalla
+
+    /// Alguien ha pedido emparejar desde un sitio que no es la ventana principal (los Ajustes del Mac).
+    public var pidiendoEmparejar = false
+    /// Los borradores abiertos en su propia ventana (el Mac redacta en una ventana aparte), por su identificador.
+    public var redacciones: [UUID: Borrador] = [:]
+
+    /// Una fila de la bandeja: un correo o, si el servidor dice las conversaciones, una conversación entera.
+    public struct Conversacion: Identifiable, Hashable, Sendable {
+        /// El correo que la representa: el más reciente de los que hay en la lista.
+        public var mensaje: MensajeResumen
+        /// Los correos de la conversación que están en la lista (lo que se archiva o se marca al tocar la fila).
+        public var ids: [String]
+        /// Cuántos mensajes tiene en total, y cuántos sin leer (lo que dice el servidor, o lo que hay en la lista).
+        public var total: Int
+        public var sinLeer: Int
+        public var destacada: Bool
+        public var tieneAdjuntos: Bool
+
+        public var id: String { mensaje.id }
+        public var leida: Bool { sinLeer == 0 }
+
+        init(_ mensaje: MensajeResumen) {
+            self.mensaje = mensaje
+            ids = [mensaje.id]
+            total = mensaje.mensajesEnHilo ?? 1
+            sinLeer = mensaje.sinLeerEnHilo ?? (mensaje.leido ? 0 : 1)
+            destacada = mensaje.destacado
+            tieneAdjuntos = mensaje.tieneAdjuntos
+        }
+    }
+
+    /// La bandeja por filas. Si el servidor pone a cada correo su conversación (`hilos`), una fila por conversación (la de su
+    /// correo más reciente); si no, una por correo, como siempre. `mensajes` sigue siendo la lista entera, tal cual llegó.
+    public var conversaciones: [Conversacion] {
+        guard mensajes.contains(where: { $0.hilo != nil }) else { return mensajes.map(Conversacion.init) }
+        var orden: [String] = []
+        var grupos: [String: Conversacion] = [:]
+        for mensaje in mensajes {
+            let clave = mensaje.hilo.map { "\(mensaje.cuenta)|\($0)" } ?? "\(mensaje.cuenta)|\(mensaje.id)"
+            if var grupo = grupos[clave] {
+                grupo.ids.append(mensaje.id)
+                grupo.destacada = grupo.destacada || mensaje.destacado
+                grupo.tieneAdjuntos = grupo.tieneAdjuntos || mensaje.tieneAdjuntos
+                grupo.total = max(grupo.total, grupo.ids.count)
+                if mensaje.sinLeerEnHilo == nil, !mensaje.leido { grupo.sinLeer += 1 }
+                grupos[clave] = grupo
+            } else {
+                orden.append(clave)
+                grupos[clave] = Conversacion(mensaje)
+            }
+        }
+        return orden.compactMap { grupos[$0] }
+    }
 
     /// Cuánto se espera antes de volver a escuchar los eventos cuando el flujo se corta o se acaba (se dobla hasta 5 minutos).
     public var esperaDeEventos: Duration = .seconds(15)
@@ -238,7 +308,7 @@ public final class EstadoApp {
     /// Empareja con lo que se ha escaneado o escrito (el QR o el código de 8 caracteres).
     public func emparejar(_ texto: String, nombre: String, servidor: URL?) async -> Bool {
         guard let invitacion = Invitacion(texto: texto) else {
-            avisar("Ese código no se entiende: son 8 caracteres del código de la puerta (sin I, L, O ni U), o su QR.", esError: true)
+            avisar("Ese código no se entiende: son los 8 caracteres que da tu instalación (sin I, L, O ni U), o su QR.", esError: true)
             return false
         }
         let destino = invitacion.servidor ?? servidor
@@ -341,7 +411,7 @@ public final class EstadoApp {
                 resultado = try await cliente.buscar(
                     consulta: consulta,
                     cuenta: cuentaFiltrada,
-                    carpeta: buzon.carpeta,
+                    carpeta: buscarEnTodo ? nil : buzon.carpeta,
                     limite: tamanoDePagina
                 )
             } else if buzon == .borradores {
@@ -369,6 +439,8 @@ public final class EstadoApp {
             total = resultado.total
             siguiente = cursor
             sinConexion = false
+            // Ha vuelto a funcionar: el «no he podido traer el correo» ya no es verdad.
+            if aviso?.reintentable == true { cerrarAviso() }
             ultimaActualizacion = Date()
             try await copia?.guardarBandeja(mensajes)
             // Se ha llegado al servidor: si quedó algo de cuando no había conexión, ahora sale (y la bandeja se vuelve a pedir).
@@ -413,18 +485,47 @@ public final class EstadoApp {
     }
 
     /// Abre un mensaje: el cuerpo, el hilo y, de paso, lo marca como leído.
+    ///
+    /// Lo que trae la lista se enseña **al momento** (quién, asunto, extracto) y nunca el correo que estaba abierto antes. Mientras
+    /// llega el cuerpo, `abriendo`; si falla (y no es falta de red, que tira de la copia), `errorAlAbrir` con su motivo y la lectura
+    /// ofrece reintentar. Si se abre otro antes de que conteste el servidor, la respuesta del primero no pisa al segundo.
     public func abrir(_ resumen: MensajeResumen) async {
         seleccionado = resumen.id
+        ultimoAbierto = resumen
+        aperturas += 1
+        let esta = aperturas
+        if abierto?.id != resumen.id {
+            abierto = Self.provisional(resumen)
+            conversacion = []
+        }
+        errorAlAbrir = nil
         guard let cliente else { return }
         cargando = true
-        defer { cargando = false }
+        abriendo = true
+        defer {
+            cargando = false
+            if esta == aperturas { abriendo = false }
+        }
         do {
             // `marcar_leido` escribe en el buzón y el servidor pide `gestionar`: sin ese permiso no se pide (daría 403 al abrir).
-            let completo = try await cliente.leer(id: resumen.id, marcarLeido: !resumen.leido && puedeGestionar)
+            let marcarLeido = !resumen.leido && puedeGestionar
+            let completo: MensajeCompleto
+            do {
+                completo = try await cliente.leer(id: resumen.id, marcarLeido: marcarLeido)
+            } catch where Self.esSinConexion(error) {
+                // Una conexión que el servidor cerró justo cuando salía la petición (la que se reutiliza y estaba ociosa) se ve
+                // como «sin conexión»: se prueba una vez más antes de darlo por perdido. Leer es idempotente.
+                try await Task.sleep(for: .milliseconds(400))
+                guard esta == aperturas else { return }
+                completo = try await cliente.leer(id: resumen.id, marcarLeido: marcarLeido)
+            }
+            guard esta == aperturas else { return }
             abierto = completo
             try await copia?.guardarCompleto(completo)
             if completo.mensajesEnHilo > 1 {
-                conversacion = (try? await cliente.hilo(id: resumen.id)) ?? []
+                let hilo = (try? await cliente.hilo(id: resumen.id)) ?? []
+                guard esta == aperturas else { return }
+                conversacion = hilo
             } else {
                 conversacion = []
             }
@@ -432,30 +533,58 @@ public final class EstadoApp {
                 mensajes[indice].leido = true
             }
         } catch {
-            await caerEnLaCopia(error) { copia in
-                if let guardado = try? await copia.completo(resumen.id) {
-                    self.abierto = guardado
-                    self.conversacion = []
-                } else {
-                    // Sin copia del cuerpo, al menos se ve lo que traía la lista.
-                    self.abierto = MensajeCompleto(
-                        id: resumen.id,
-                        cuenta: resumen.cuenta,
-                        fecha: resumen.fecha,
-                        de: resumen.de,
-                        para: resumen.para,
-                        cc: resumen.cc,
-                        asunto: resumen.asunto,
-                        texto: resumen.extracto
-                    )
+            guard esta == aperturas else { return }
+            if Self.esSinConexion(error) {
+                var enLaCopia = false
+                await caerEnLaCopia(error) { copia in
+                    if let guardado = try? await copia.completo(resumen.id) {
+                        self.abierto = guardado
+                        enLaCopia = true
+                    }
                     self.conversacion = []
                 }
+                // Sin copia del cuerpo, se queda lo que traía la lista, y se dice (con «Reintentar»): no es el correo entero.
+                if !enLaCopia {
+                    errorAlAbrir = "Sin conexión: este correo todavía no está entero en el aparato."
+                }
+            } else if await tratarSesion(error) {
+                return
+            } else if let error = error as? ErrorAtenea {
+                errorAlAbrir = Self.frase(de: error)
+            } else {
+                errorAlAbrir = "No he podido abrir el correo: \(error.localizedDescription)"
             }
         }
     }
 
+    /// Vuelve a pedir el correo que no se pudo abrir.
+    public func reintentarAbrir() async {
+        guard let ultimoAbierto else { return }
+        await abrir(ultimoAbierto)
+    }
+
+    /// Lo que se enseña de un correo mientras llega entero: lo que dice la lista.
+    static func provisional(_ resumen: MensajeResumen) -> MensajeCompleto {
+        MensajeCompleto(
+            id: resumen.id,
+            cuenta: resumen.cuenta,
+            fecha: resumen.fecha,
+            de: resumen.de,
+            para: resumen.para,
+            cc: resumen.cc,
+            asunto: resumen.asunto,
+            texto: resumen.extracto,
+            adjuntos: resumen.adjuntos,
+            carpetas: resumen.carpetas,
+            destacado: resumen.destacado
+        )
+    }
+
     /// Cierra el mensaje abierto.
     public func cerrarMensaje() {
+        aperturas += 1
+        abriendo = false
+        errorAlAbrir = nil
         abierto = nil
         conversacion = []
         seleccionado = nil
@@ -467,13 +596,26 @@ public final class EstadoApp {
     ///
     /// Se quitan de la lista al momento. Si el servidor dice que no porque no hay conexión, **se quedan fuera** (el cambio está
     /// encolado y se aplica a la copia): devolverlos haría que el correo reapareciera en la bandeja al archivarlo sin conexión.
+    ///
+    /// La app no da por hecho lo que no se hizo: si el servidor contesta que alguno no se movió (`errores`, en un `200` parcial),
+    /// ese vuelve a la lista y se dice por qué; si no se movió ninguno (`404 no_esta`, `422 no_se_hizo`), se dice y se vuelve a
+    /// pedir la bandeja; lo que quedó en la cola del servidor (`pendientes`) se dice como pendiente, no como hecho.
     public func mover(_ ids: [String], a destino: String) async {
         guard !ids.isEmpty else { return }
+        let antes = mensajes
         mensajes.removeAll { ids.contains($0.id) }
         do {
-            _ = try await cliente?.mover(ids: ids, destino: destino)
-            try await copia?.quitarDeLaBandeja(ids)
+            let resultado = try await cliente?.mover(ids: ids, destino: destino)
+            let noHechos = Set(resultado?.noHechos ?? [])
+            try await copia?.quitarDeLaBandeja(ids.filter { !noHechos.contains($0) })
             sinConexion = false
+            if let resultado, !resultado.errores.isEmpty {
+                // Lo que no se hizo vuelve a su sitio en la lista.
+                mensajes = antes.filter { !ids.contains($0.id) || noHechos.contains($0.id) }
+                avisar(Self.frase(de: resultado, pedidos: ids.count), esError: true)
+            } else if let resultado, !resultado.pendientes.isEmpty {
+                avisar(Self.frasePendientes(resultado.pendientes.count))
+            }
         } catch {
             let encolado = await apuntarSinConexion(
                 error,
@@ -490,16 +632,30 @@ public final class EstadoApp {
     }
 
     /// Marca leído o destacado.
+    ///
+    /// Como `mover`: lo que el servidor dice que no se hizo vuelve a como estaba, y se dice.
     public func marcar(_ ids: [String], leido: Bool? = nil, destacado: Bool? = nil) async {
         guard !ids.isEmpty else { return }
-        for indice in mensajes.indices where ids.contains(mensajes[indice].id) {
-            if let leido { mensajes[indice].leido = leido }
-            if let destacado { mensajes[indice].destacado = destacado }
-        }
+        let antes = Dictionary(mensajes.map { ($0.id, (leido: $0.leido, destacado: $0.destacado)) }, uniquingKeysWith: { a, _ in a })
+        let abiertoAntes = abierto
+        aplicarMarca(ids, leido: leido, destacado: destacado)
         do {
-            _ = try await cliente?.marcar(ids: ids, leido: leido, destacado: destacado)
-            try await copia?.marcarEnLaBandeja(ids, leido: leido, destacado: destacado)
+            let resultado = try await cliente?.marcar(ids: ids, leido: leido, destacado: destacado)
+            let noHechos = Set(resultado?.noHechos ?? [])
+            try await copia?.marcarEnLaBandeja(ids.filter { !noHechos.contains($0) }, leido: leido, destacado: destacado)
             sinConexion = false
+            if let resultado, !resultado.errores.isEmpty {
+                for indice in mensajes.indices where noHechos.contains(mensajes[indice].id) {
+                    if let previo = antes[mensajes[indice].id] {
+                        mensajes[indice].leido = previo.leido
+                        mensajes[indice].destacado = previo.destacado
+                    }
+                }
+                if let abiertoAntes, noHechos.contains(abiertoAntes.id) { abierto = abiertoAntes }
+                avisar(Self.frase(de: resultado, pedidos: ids.count), esError: true)
+            } else if let resultado, !resultado.pendientes.isEmpty {
+                avisar(Self.frasePendientes(resultado.pendientes.count))
+            }
         } catch {
             var datos: [String: ValorJSON] = ["ids": .lista(ids.map(ValorJSON.texto))]
             datos["leido"] = leido.map(ValorJSON.booleano)
@@ -508,8 +664,54 @@ public final class EstadoApp {
             if encolado {
                 try? await copia?.marcarEnLaBandeja(ids, leido: leido, destacado: destacado)
             } else {
+                if let abiertoAntes { abierto = abiertoAntes }
                 await recargarDesdeElServidor()
             }
+        }
+    }
+
+    /// Pone en la lista (y en el mensaje abierto) lo que se acaba de marcar, antes de que conteste el servidor.
+    private func aplicarMarca(_ ids: [String], leido: Bool?, destacado: Bool?) {
+        for indice in mensajes.indices where ids.contains(mensajes[indice].id) {
+            if let leido { mensajes[indice].leido = leido }
+            if let destacado { mensajes[indice].destacado = destacado }
+        }
+        if let destacado, let actual = abierto, ids.contains(actual.id) {
+            abierto?.destacado = destacado
+        }
+    }
+
+    /// Lo que se dice cuando el servidor hizo unos sí y otros no (un `200` con `errores`).
+    static func frase(de resultado: ResultadoAccion, pedidos: Int) -> String {
+        let motivo = resultado.errores.first.map(Self.motivo) ?? "el servidor no dijo por qué"
+        if pedidos <= 1 || resultado.errores.count == pedidos {
+            return "No se ha hecho: \(motivo)"
+        }
+        return "No se ha podido con \(resultado.errores.count) de \(pedidos): \(motivo)"
+    }
+
+    static func frasePendientes(_ cuantos: Int) -> String {
+        cuantos == 1
+            ? "Queda pendiente en tu servidor: se hará en cuanto llegue a tu proveedor de correo."
+            : "\(cuantos) quedan pendientes en tu servidor: se harán en cuanto llegue a tu proveedor de correo."
+    }
+
+    private static func motivo(_ fallo: ResultadoAccion.Fallo) -> String {
+        switch fallo.codigo {
+        case "no_esta": return "ese correo ya no está (se movió o se borró desde otro sitio)."
+        default: return fallo.error
+        }
+    }
+
+    /// Cómo se dice un error del servidor. Los dos de las escrituras que no hicieron nada se explican; los demás, con su frase.
+    static func frase(de error: ErrorAtenea) -> String {
+        switch error.codigo {
+        case "no_esta" where error.estado == 404 || error.estado == 200:
+            return "No se ha hecho: ese correo ya no está en tu servidor (se movió o se borró desde otro sitio)."
+        case "no_se_hizo":
+            return "No se ha hecho: \(error.mensaje)"
+        default:
+            return error.mensaje
         }
     }
 
@@ -638,16 +840,53 @@ public final class EstadoApp {
         }
     }
 
+    /// Monta una respuesta (o un reenvío) con lo que dice el servidor (`preparar`): a quién, desde qué cuenta y con qué dirección,
+    /// el original citado y, al reenviar, sus adjuntos. Devuelve el borrador, o `nil` si no se ha podido (y lo dice).
+    public func prepararRespuesta(
+        a mensaje: MensajeCompleto,
+        modo: ModoRespuesta,
+        aTodos: Bool = false
+    ) async -> Borrador? {
+        guard let cliente else { return nil }
+        do {
+            let preparado = try await cliente.preparar(id: mensaje.id, modo: modo, aTodos: aTodos)
+            return Borrador.contestar(preparado, cuenta: mensaje.cuenta, original: mensaje.id, aTodos: aTodos)
+        } catch {
+            if await tratarSesion(error) { return nil }
+            if Self.esSinConexion(error) {
+                avisar("Sin conexión: para responder hace falta llegar a tu servidor.", esError: true)
+            } else if let error = error as? ErrorAtenea {
+                avisar("No he podido preparar la respuesta: \(Self.frase(de: error))", esError: true)
+            } else {
+                avisar("No he podido preparar la respuesta.", esError: true)
+            }
+            return nil
+        }
+    }
+
+    /// Cuántos sin leer hay en Recibidos (lo que dicen las carpetas de cada cuenta).
+    public var noLeidosEnRecibidos: Int {
+        carpetas
+            .filter { cuentaFiltrada == nil || $0.cuenta == cuentaFiltrada }
+            .flatMap(\.carpetas)
+            .filter { $0.uso == "entrada" || $0.uso == "inbox" }
+            .reduce(0) { $0 + $1.noLeidos }
+    }
+
     // MARK: - Eventos
 
     /// Aplica un evento de los que junta la puerta (§8).
     ///
+    /// `correo_nuevo` trae correo; `correo_cambiado`, que algo cambió o se borró en otro sitio. Los dos piden la bandeja otra vez.
     /// El servidor del correo los llama `correo_nuevo` (con guion bajo, como su `docs/API.md`); se aceptan también los nombres con
     /// punto por si alguna versión los mandó así. Un evento de otra app no toca la bandeja.
     public func recibir(_ evento: Evento) async {
         switch evento.tipo {
         case "correo_nuevo", "correo.nuevo", "correo_actualizado", "correo.actualizado", "correo_recibido", "correo.recibido",
-             "correo_enviado", "correo.enviado":
+             "correo_enviado", "correo.enviado",
+             // Lo que cambió o se borró en otro sitio (leído o destacado en el móvil, borrado desde otro cliente): la lista y los
+             // no leídos se refrescan. No trae aviso: no es una noticia.
+             "correo_cambiado", "correo.cambiado":
             await cargarBandeja()
         default:
             break
@@ -719,7 +958,7 @@ public final class EstadoApp {
     private func apuntarSinConexion(_ error: any Error, accion: String, datos: [String: ValorJSON]) async -> Bool {
         guard Self.esSinConexion(error) else {
             if await tratarSesion(error) { return false }
-            if let error = error as? ErrorAtenea { avisar(error.mensaje, esError: true) }
+            if let error = error as? ErrorAtenea { avisar(Self.frase(de: error), esError: true) }
             return false
         }
         await encolar(accion: accion, datos: datos)
@@ -829,10 +1068,10 @@ public final class EstadoApp {
     // MARK: - Avisos en pantalla
 
     /// Enseña un aviso unos segundos; si es persistente, se queda hasta que se cierre.
-    public func avisar(_ texto: String, esError: Bool = false, persistente: Bool = false) {
-        aviso = Aviso(texto: texto, esError: esError, persistente: persistente)
+    public func avisar(_ texto: String, esError: Bool = false, persistente: Bool = false, reintentable: Bool = false) {
+        aviso = Aviso(texto: texto, esError: esError, persistente: persistente || reintentable, reintentable: reintentable)
         tareaDelAviso?.cancel()
-        guard !persistente else { return }
+        guard !persistente, !reintentable else { return }
         tareaDelAviso = Task { [weak self] in
             try? await Task.sleep(for: .seconds(esError ? 6 : 4))
             guard !Task.isCancelled else { return }
@@ -865,10 +1104,10 @@ public final class EstadoApp {
             sinConexion = false
             // Un 401 no es un aviso más: la instalación ya no reconoce el aparato (§4.2.4).
             if await tratarSesion(error) { return }
-            avisar(error.mensaje, esError: true)
+            avisar(Self.frase(de: error), esError: true, reintentable: true)
             return
         }
-        avisar("Algo ha fallado: \(error.localizedDescription)", esError: true)
+        avisar("Algo ha fallado: \(error.localizedDescription)", esError: true, reintentable: true)
     }
 
     /// Si el fallo es que no se llega a la puerta. Una respuesta que no se entiende (`respuestaIlegible`) no lo es: la puerta

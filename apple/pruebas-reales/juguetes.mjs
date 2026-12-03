@@ -21,6 +21,8 @@ if (!SERVIDORES || !TRABAJO) {
 }
 
 const testigo = readFileSync(join(TRABAJO, 'testigo'), 'utf8').trim()
+/** `servidor/mime.mjs` del servidor del correo, que se carga al arrancar. */
+let mime = null
 const huellaDelTestigo = createHash('sha256').update(testigo).digest()
 
 /** Las dos cuentas de juguete. Nada de dominios de verdad (contrato §11). */
@@ -41,7 +43,8 @@ function fechaDeCorreo(ms) {
 }
 
 /** Un mensaje de verdad, con sus cabeceras y su cuerpo (CRLF, como manda el correo). */
-export function mensaje({ de, para, asunto, fecha, messageId, enRespuestaA = null, referencias = [], texto = '', html = null }) {
+export function mensaje({ de, para, asunto, fecha, messageId, enRespuestaA = null, referencias = [], texto = '', html = null, cc = null, responderA = null, adjuntos = [] }) {
+  if (adjuntos.length) return mensajeConAdjuntos({ de, para, asunto, fecha, messageId, texto, cc, responderA, adjuntos })
   const cabeceras = [
     `From: ${de}`,
     `To: ${para}`,
@@ -50,6 +53,8 @@ export function mensaje({ de, para, asunto, fecha, messageId, enRespuestaA = nul
     `Message-ID: ${messageId}`,
     'MIME-Version: 1.0',
   ]
+  if (cc) cabeceras.push(`Cc: ${cc}`)
+  if (responderA) cabeceras.push(`Reply-To: ${responderA}`)
   if (enRespuestaA) cabeceras.push(`In-Reply-To: ${enRespuestaA}`)
   if (referencias.length) cabeceras.push(`References: ${referencias.join(' ')}`)
   if (html === null) {
@@ -73,6 +78,42 @@ export function mensaje({ de, para, asunto, fecha, messageId, enRespuestaA = nul
     '',
   ].join('\r\n')
   return { fuente: `${cabeceras.join('\r\n')}\r\n\r\n${cuerpo}`, asunto, de, para }
+}
+
+/** Un mensaje con adjuntos (`multipart/mixed`): el texto y cada adjunto en base64, con su nombre. */
+function mensajeConAdjuntos({ de, para, asunto, fecha, messageId, texto, cc, responderA, adjuntos }) {
+  const frontera = `mixta-${createHash('sha256').update(messageId).digest('hex').slice(0, 12)}`
+  const cabeceras = [
+    `From: ${de}`,
+    `To: ${para}`,
+    ...(cc ? [`Cc: ${cc}`] : []),
+    ...(responderA ? [`Reply-To: ${responderA}`] : []),
+    `Subject: ${asunto}`,
+    `Date: ${fechaDeCorreo(fecha)}`,
+    `Message-ID: ${messageId}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${frontera}"`,
+  ]
+  const partes = [
+    `--${frontera}`,
+    'Content-Type: text/plain; charset=utf-8',
+    'Content-Transfer-Encoding: 8bit',
+    '',
+    texto.replace(/\n/g, '\r\n'),
+  ]
+  for (const adjunto of adjuntos) {
+    const base64 = Buffer.from(String(adjunto.contenido ?? ''), 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n')
+    partes.push(
+      `--${frontera}`,
+      `Content-Type: ${adjunto.tipo ?? 'application/octet-stream'}; name="${adjunto.nombre}"`,
+      `Content-Disposition: attachment; filename="${adjunto.nombre}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      base64,
+    )
+  }
+  partes.push(`--${frontera}--`, '')
+  return { fuente: `${cabeceras.join('\r\n')}\r\n\r\n${partes.join('\r\n')}`, asunto, de, para }
 }
 
 /**
@@ -249,6 +290,8 @@ async function principal() {
   const rutaSmtp = pathToFileURL(join(SERVIDORES, 'atenea-correo/servidor/prueba/smtp-juguete.mjs')).href
   const { levantarImapJuguete } = await import(rutaImap)
   const { levantarSmtpJuguete } = await import(rutaSmtp)
+  // El lector de MIME del propio servidor, para que el inspector diga qué llevaba cada mensaje enviado.
+  mime = await import(pathToFileURL(join(SERVIDORES, 'atenea-correo/servidor/mime.mjs')).href)
 
   const correos = correosDe(Date.now())
   const imap = await levantarImapJuguete({
@@ -288,9 +331,23 @@ async function principal() {
       return responder(200, { imap: imap.puerto, smtp: smtp.puerto })
     }
     if (req.method === 'GET' && url.pathname === '/smtp/recibidos') {
+      // Con `?detalle=1`, lo que dice cada mensaje, leído con el `analizar` del propio servidor: sus cabeceras `From` y `Cc`,
+      // el texto y los adjuntos (para comprobar que un reenvío lleva el original y sus adjuntos una sola vez).
+      const detalle = url.searchParams.get('detalle') === '1'
       return responder(200, {
         total: smtp.recibidos.length,
-        recibidos: smtp.recibidos.map((r) => ({ de: r.de, para: r.para, asunto: asuntoDe(r.fuente), tamano: r.fuente.length })),
+        recibidos: smtp.recibidos.map((r) => {
+          const fila = { de: r.de, para: r.para, asunto: asuntoDe(r.fuente), tamano: r.fuente.length }
+          if (!detalle || !mime) return fila
+          const leido = mime.analizar(r.fuente)
+          return {
+            ...fila,
+            cabeceraDe: leido.cabeceras?.from ?? null,
+            cabeceraCc: leido.cabeceras?.cc ?? null,
+            texto: leido.texto ?? '',
+            adjuntos: (leido.adjuntos ?? []).map((a) => ({ nombre: a.nombre, tamano: a.tamano })),
+          }
+        }),
       })
     }
     if (req.method === 'POST' && url.pathname === '/smtp/vaciar') {
@@ -315,6 +372,9 @@ async function principal() {
             messageId: String(datos.messageId ?? `<nuevo-${numero.imap}@ejemplo.test>`),
             texto: String(datos.texto ?? 'Esto acaba de llegar.\n'),
             ...(datos.html ? { html: String(datos.html) } : {}),
+            ...(datos.cc ? { cc: String(datos.cc) } : {}),
+            ...(datos.responderA ? { responderA: String(datos.responderA) } : {}),
+            ...(Array.isArray(datos.adjuntos) ? { adjuntos: datos.adjuntos } : {}),
           })
           const uid = imap.nuevo({ cuenta: cuenta.usuario, carpeta: String(datos.carpeta ?? 'INBOX'), fuente: montado.fuente, flags: [] })
           return responder(201, { uid, cuenta: cuenta.correo, asunto: montado.asunto })

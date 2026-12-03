@@ -18,51 +18,68 @@ public struct VistaAjustes: View {
         self.alEmparejar = alEmparejar
     }
 
+    @State private var confirmandoDesemparejar = false
+
     public var body: some View {
         Form {
-            Section("Instalación") {
+            Section {
                 if let credencial = estado.credencial {
-                    LabeledContent("Servidor", value: credencial.servidor.absoluteString)
-                    LabeledContent("Aparato", value: credencial.nombre)
-                    LabeledContent("Permisos", value: credencial.permisos.cadena)
+                    HStack(spacing: 14) {
+                        Image(systemName: Self.simboloDelAparato)
+                            .font(.title)
+                            .foregroundStyle(.white)
+                            .frame(width: 52, height: 52)
+                            .background(Color.accentColor.gradient, in: Circle())
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(credencial.nombre)
+                                .font(.headline)
+                            Text(credencial.servidor.host() ?? credencial.servidor.absoluteString)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    LabeledContent("Instalación", value: credencial.servidor.absoluteString)
+                    LabeledContent("Puede", value: Self.permisosEnCristiano(credencial.permisos.cadena))
                     LabeledContent("Emparejado", value: FechaCorta.larga(credencial.emparejado))
                 } else {
-                    Text("Este aparato no está emparejado todavía.")
+                    Label("Este aparato no está emparejado todavía.", systemImage: "link.badge.plus")
                         .foregroundStyle(.secondary)
                 }
-                Button(estado.emparejado ? "Emparejar otra instalación" : "Emparejar este aparato") {
-                    alEmparejar()
-                }
                 if estado.necesitaEmparejar {
-                    Text("La instalación ya no reconoce este aparato: empareja otra vez con un código nuevo.")
+                    Label("La instalación ya no reconoce este aparato: empareja otra vez con un código nuevo.",
+                          systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(.orange)
                 }
-                if estado.emparejado {
-                    Button("Desemparejar", role: .destructive) {
-                        estado.desemparejar()
-                    }
+                Button(estado.emparejado ? "Emparejar con otra instalación" : "Emparejar este aparato") {
+                    alEmparejar()
                 }
+            } header: {
+                Text("Este aparato")
             }
 
-            Section("La conexión") {
-                HStack {
-                    Label(
-                        estado.sinConexion ? "Sin conexión" : "Al día",
-                        systemImage: estado.sinConexion ? "wifi.slash" : "checkmark.circle"
-                    )
-                    Spacer()
+            Section("Conexión") {
+                LabeledContent {
                     if let ultima = estado.ultimaActualizacion {
                         Text(FechaCorta.texto(ultima))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                } label: {
+                    Label {
+                        Text(estado.sinConexion ? "Sin conexión" : "Al día")
+                    } icon: {
+                        Image(systemName: estado.sinConexion ? "wifi.slash" : "checkmark.circle.fill")
+                            .foregroundStyle(estado.sinConexion ? Color.orange : Color.green)
                     }
                 }
                 if estado.pendientes > 0 {
-                    LabeledContent("Por mandar", value: "\(estado.pendientes) cambios")
+                    LabeledContent("Por mandar", value: estado.pendientes == 1 ? "1 cambio" : "\(estado.pendientes) cambios")
                 }
                 if estado.descartados > 0 {
-                    LabeledContent("Apartados", value: "\(estado.descartados) cambios que el servidor no acepta")
+                    LabeledContent("Apartados", value: "\(estado.descartados) que el servidor no acepta")
                 }
                 Button {
                     Task { await estado.sincronizarPendientes() }
@@ -76,7 +93,10 @@ public struct VistaAjustes: View {
                 } label: {
                     HStack {
                         Label("Probar la conexión", systemImage: "antenna.radiowaves.left.and.right")
-                        if probando { ProgressView().controlSize(.small) }
+                        if probando {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
                     }
                 }
                 .disabled(probando || !estado.emparejado)
@@ -87,19 +107,17 @@ public struct VistaAjustes: View {
                 }
             }
 
-            Section("La copia en este aparato") {
-                Text("Lo que llega se guarda aquí, para poder leerlo sin conexión. El servidor manda: si hay diferencias, se queda con lo que diga el servidor.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            Section {
                 if let ultima = estado.ultimaActualizacion {
                     LabeledContent("Última copia", value: FechaCorta.larga(ultima))
                 }
+            } header: {
+                Text("Copia en este aparato")
+            } footer: {
+                Text("Lo que llega se guarda aquí para poder leerlo sin conexión. Si hay diferencias, manda lo que diga tu servidor.")
             }
 
-            Section("Avisos") {
-                Text("Los avisos los manda tu servidor de Atenea a través de Apple. Esta app solo se registra.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+            Section {
                 Button {
                     Task {
                         let permiso = await AvisosApple.pedirPermiso()
@@ -111,19 +129,54 @@ public struct VistaAjustes: View {
                         }
                     }
                 } label: {
-                    Label("Activar los avisos", systemImage: "bell")
+                    Label("Activar los avisos", systemImage: "bell.badge")
                 }
+            } header: {
+                Text("Avisos")
+            } footer: {
+                Text("Los avisos los manda tu servidor de Atenea a través de Apple. Esta app solo se registra.")
             }
 
-            Section {
-                Text("Atenea es software libre (AGPL-3.0). Esta app no habla con ningún servicio de correo: todo pasa por tu instalación.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            if estado.emparejado {
+                Section {
+                    Button("Desemparejar este aparato", role: .destructive) {
+                        confirmandoDesemparejar = true
+                    }
+                    .foregroundStyle(.red)
+                } footer: {
+                    Text("Atenea es software libre (AGPL-3.0). Esta app no habla con ningún servicio de correo: todo pasa por tu instalación.")
+                }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Ajustes")
+        .confirmationDialog(
+            "¿Desemparejar este aparato?",
+            isPresented: $confirmandoDesemparejar,
+            titleVisibility: .visible
+        ) {
+            Button("Desemparejar", role: .destructive) {
+                estado.desemparejar()
+            }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Se borra su clave de este aparato. Para volver a usarlo hará falta un código nuevo de tu instalación.")
+        }
     }
+
+    /// «leer,enviar,gestionar» → «Leer, enviar y gestionar».
+    static func permisosEnCristiano(_ cadena: String) -> String {
+        let partes = cadena.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !partes.isEmpty else { return "Nada" }
+        let frase = partes.count == 1 ? partes[0] : partes.dropLast().joined(separator: ", ") + " y " + partes.last!
+        return frase.prefix(1).uppercased() + frase.dropFirst()
+    }
+
+    #if os(macOS)
+    static let simboloDelAparato = "laptopcomputer"
+    #else
+    static let simboloDelAparato = "iphone"
+    #endif
 
     private func probar() async {
         guard let cliente = estado.cliente?.cliente else { return }
@@ -131,11 +184,13 @@ public struct VistaAjustes: View {
         defer { probando = false }
         do {
             let salud = try await cliente.salud()
-            resultado = salud.ok ? "La puerta contesta (versión \(salud.version ?? "sin decir"))." : "La puerta contesta, pero dice que no está bien."
+            resultado = salud.ok
+                ? "Tu servidor contesta y está bien\(salud.version.map { " (versión \($0))" } ?? "")."
+                : "Tu servidor contesta, pero dice que algo no va bien."
         } catch let error as ErrorAtenea {
-            resultado = "La puerta dice: \(error.mensaje)"
+            resultado = "Tu servidor dice: \(error.mensaje)"
         } catch {
-            resultado = "No he podido llegar a la puerta."
+            resultado = "No he podido llegar a tu servidor."
         }
     }
 }

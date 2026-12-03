@@ -71,6 +71,18 @@ enum ServidoresReales {
         return recibidos.compactMap { $0["asunto"] as? String }
     }
 
+    /// Un correo nuevo con todo lo que haga falta (`de`, `para`, `cc`, `responderA`, `adjuntos`…) en una cuenta, ya sincronizado.
+    static func nuevoCorreo(_ cuerpo: [String: Any]) async throws {
+        _ = try await pedirControl("nuevo", cuerpo: cuerpo)
+    }
+
+    /// Lo que ha llegado al juguete de SMTP, con su detalle: `asunto`, `para` (los RCPT), `cabeceraDe`, `cabeceraCc`, `texto` y
+    /// `adjuntos` (leídos con el lector de MIME del propio servidor).
+    static func enviadosConDetalle() async throws -> [[String: Any]] {
+        let respuesta = try await pedirControl("enviados?detalle=1", metodo: "GET")
+        return respuesta["recibidos"] as? [[String: Any]] ?? []
+    }
+
     /// Revoca un aparato desde la sesión del dueño (lo que haría la web), para probar el 401 (§4.2.4).
     static func revocar(_ dispositivo: String) async throws {
         _ = try await pedirControl("revocar", cuerpo: ["id": dispositivo])

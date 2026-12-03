@@ -26,6 +26,7 @@ ATENEAKIT_RUTA=/ruta/a/atenea/apple/AteneaKit ./guion/compilar.sh
 ./guion/pruebas.sh              # las pruebas en el Mac y en el simulador
 ./guion/pruebas-firmadas.sh     # lo mismo en el simulador, firmado ad-hoc (para el Llavero de verdad)
 ./guion/pruebas-reales.sh       # contra la puerta y el correo de verdad (antes: pruebas-reales/arrancar.sh --limpio)
+./guion/capturas.sh <carpeta>   # cada pantalla con el correo de muestra, en claro, oscuro y letra grande (iPhone y Mac)
 ```
 
 Sin firmar no hay derecho al Llavero: emparejar fallaría en el último paso. Para que se pueda probar igual, la app usa
@@ -49,9 +50,9 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
 | `Fuentes/Comun/Modelo/EstadoApp.swift` | todo lo que la app sabe y hace: la bandeja, el mensaje abierto, el envío, la cola sin conexión, los eventos |
 | `Fuentes/Comun/Modelo/Redaccion.swift` | el borrador, responder y reenviar, las direcciones, las citas y las fechas |
 | `Fuentes/Comun/Modelo/CopiaCorreo.swift` | la copia del correo en el aparato (sobre la copia local de AteneaKit) |
-| `Fuentes/Comun/Vistas/` | la bandeja con el color de cada cuenta y el «cargar más», la lectura con la conversación y el HTML aislado (`VistaCuerpoHTML`), redactar, los ajustes y el emparejamiento |
-| `Fuentes/iOS/` | la app del iPhone: pestañas, deslizar para archivar o marcar, y el lector de QR |
-| `Fuentes/macOS/` | la app del Mac: tres columnas y atajos de teclado |
+| `Fuentes/Comun/Vistas/` | la bandeja (una fila por conversación si el servidor las dice), la lectura en tarjetas con el HTML aislado (`VistaCuerpoHTML`), redactar con fichas, los ajustes y el emparejamiento; las piezas comunes en `EstiloAtenea.swift` |
+| `Fuentes/iOS/` | la app del iPhone: búsqueda arriba, buzones en una hoja, deslizar, «Redactar» flotante y el lector de QR |
+| `Fuentes/macOS/` | la app del Mac: tres columnas, acciones al pasar el ratón, el menú «Mensaje» con sus atajos, redactar en su ventana y Ajustes en la suya |
 | `Pruebas/` | las pruebas, el servidor de juguete (una puerta y un correo de mentira, en `127.0.0.1`) y las de verdad (`Soporte/ServidoresReales.swift`) |
 | `Pruebas/UI/` | las XCUITest: la del iPhone empareja, abre y archiva contra los servidores de verdad; la del Mac, escrita y saltada aquí |
 | `pruebas-reales/` | el arnés: los juguetes de IMAP y SMTP, el dueño de la instalación y los guiones para levantar la puerta y el correo de verdad (ver [`pruebas-reales/README.md`](pruebas-reales/README.md)) |
@@ -114,6 +115,51 @@ xcodebuild -project AteneaCorreo.xcodeproj -scheme AteneaCorreoMac \
   clave de la instalación (§8).
 - **La copia del correo está protegida**: la carpeta `Application Support/Atenea/Correo` queda fuera de la copia de iCloud y, en
   iOS, con `NSFileProtectionCompleteUnlessOpen`; son cuerpos de correo y se pueden volver a bajar del servidor.
+
+## El diseño
+
+Sigue la guía de diseño de Atenea: la organización de un cliente de correo de siempre (dónde está cada cosa) con los componentes,
+la letra, el color y los materiales del sistema y SF Symbols. Nada dibujado a mano que el sistema ya dé.
+
+- **iPhone.** Arriba, los buzones (hoja), el título y Ajustes; debajo, la búsqueda en cápsula, con resultados según se escribe y
+  con ámbito (este buzón o todo el correo). Filas con avatar de iniciales (color estable por dirección), remitente con el número
+  de mensajes de la conversación, hora, asunto, extracto, adjuntos en fichas, la estrella y la cuenta. Deslizar: leído a la
+  izquierda; archivar y papelera a la derecha. «Redactar» flota abajo a la derecha y se queda en el lápiz al bajar. La lectura,
+  a pantalla completa: asunto grande con sus etiquetas, la conversación en tarjetas plegables con «para mí» desplegable y, al
+  final, Responder · Responder a todos · Reenviar. Redactar es una hoja con De, Para con fichas, Cc/Cco, asunto y el original
+  plegado.
+- **Mac.** `NavigationSplitView` de tres columnas (la barra lateral con «Redactar» en cápsula, los buzones y las cuentas),
+  la búsqueda en la barra, acciones al pasar el ratón por una fila, menú contextual, el menú «Mensaje» con todo lo de la barra
+  y sus atajos, cada correo que se redacta en su ventana y Ajustes en la ventana de Ajustes (⌘,).
+- **Avisos abajo**, en una cápsula opaca: «Enviando… Deshacer», lo que no se pudo (con «Reintentar» si fue al traer el correo,
+  y quieto mientras siga fallando) y que no hay conexión. En el Mac, en la columna de lectura.
+- **Al abrir un correo** se ve al momento lo que trae la lista de **ese** correo (nunca el que estaba abierto), con un indicador
+  hasta que llega el cuerpo; si falla, el motivo y «Reintentar». El HTML crece hasta su alto (un solo scroll) y va sobre blanco,
+  también en oscuro, como en Mail. Los nombres y asuntos con `=?UTF-8?…?=` (RFC 2047) se decodifican al leerlos.
+- **Accesibilidad.** Dynamic Type hasta los tamaños de accesibilidad (las filas, las tarjetas y la redacción se ponen en
+  columna), VoiceOver con etiquetas que dicen lo que se ve (sin leer, destacado, adjuntos, cuenta), claro y oscuro, menos
+  movimiento (sin animaciones) y nada dicho solo con color (lo no leído va en negrita).
+
+Las capturas (`guion/capturas.sh`) pintan cada pantalla con el correo de muestra del juguete: en el iPhone, la ventana entera;
+en el Mac, una ventana que no se lleva el foco ni el ratón. macOS no pinta una ventana tapada (pantalla bloqueada) ni casi
+transparente, que es como va para no molestar a quien usa el Mac: entonces la prueba del Mac se salta (y lo dice) en vez de dejar
+imágenes en blanco. Con nadie delante, `CAPTURAS_MAC_A_LA_VISTA=1 guion/capturas.sh <carpeta>` la enseña de verdad unos segundos.
+
+## Al día con el servidor
+
+- **`correo_cambiado`** (algo cambió o se borró en otro sitio) vuelve a pedir la bandeja, como `correo_nuevo`.
+- **Lo que no se hizo no se da por hecho.** `404 no_esta` y `422 no_se_hizo` se dicen con su motivo y la bandeja vuelve a ser la
+  del servidor (no se encolan: no son cortes de red). Un `200` parcial devuelve a la lista lo que no se movió (o le quita la
+  estrella que no se puso) y dice «No se ha podido con 1 de 2: …»; lo que quedó en la cola del servidor (`pendientes`) se dice
+  como pendiente.
+- **`preparar`**: `para`, `cc` y `cco` se leen como `[{ name, address }]` (y como cadenas, las de antes). Responder, responder a
+  todos y reenviar salen **desde la cuenta del correo** (`cuenta`) y con **tu** dirección (`deSugerido`, que deja de mandarse si
+  se cambia la cuenta de salida). Reenviar lleva el original citado una vez y sus adjuntos **por referencia**
+  (`adjuntos: [{ de, indice }]`), que se pueden quitar antes de mandarlo. Todo sigue yendo por `enviar`, con su clave de
+  idempotencia, su «deshacer» y la cola sin conexión.
+- **Conversaciones.** La bandeja pide `GET /correos?hilos=true`; si el servidor pone a cada correo su `hilo`,
+  `mensajes_en_hilo` y `sin_leer_en_hilo`, enseña una fila por conversación (la de su correo más reciente) y archivar o marcar
+  la fila lo hace con todos los suyos que hay en la lista. Si no, una fila por correo, como antes.
 
 ## Cómo cumple el contrato
 

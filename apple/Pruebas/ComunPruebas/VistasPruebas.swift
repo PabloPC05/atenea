@@ -81,8 +81,8 @@ final class VistasPruebas: XCTestCase {
         XCTAssertFalse(estado.cuentas.isEmpty)
 
         XCTAssertNotNil(pintar(VistaBuzones(estado: estado)))
-        XCTAssertNotNil(pintar(VistaBandeja(estado: estado) { mensaje in
-            FilaDeMensaje(mensaje: mensaje, colorDeCuenta: estado.colorDeCuenta(mensaje.cuenta))
+        XCTAssertNotNil(pintar(VistaBandeja(estado: estado) { conversacion in
+            FilaDeConversacion(conversacion: conversacion, colorDeCuenta: estado.colorDeCuenta(conversacion.mensaje.cuenta))
         }))
     }
 
@@ -135,8 +135,34 @@ final class VistasPruebas: XCTestCase {
         // La banda se ha ido a la raíz: la lista se pinta sin ella y no deja de verse.
         let estado = EstadoApp(copia: CopiaCorreo(copia: try CopiaLocal(temporal: "banda")), llavero: LlaveroEnMemoria())
         estado.aviso = EstadoApp.Aviso(texto: "Un aviso cualquiera")
-        XCTAssertNotNil(pintar(VistaBandeja(estado: estado) { mensaje in
-            FilaDeMensaje(mensaje: mensaje, colorDeCuenta: 0)
+        XCTAssertNotNil(pintar(VistaBandeja(estado: estado) { conversacion in
+            FilaDeConversacion(conversacion: conversacion, colorDeCuenta: 0)
         }))
+    }
+
+    func testLasInicialesYElColorDelAvatarSonEstables() {
+        XCTAssertEqual(Avatar.iniciales(nombre: "Lucía Fernández", direccion: "lucia@ejemplo.org"), "LF")
+        XCTAssertEqual(Avatar.iniciales(nombre: "", direccion: "boletin@ejemplo.org"), "B")
+        XCTAssertEqual(Avatar.iniciales(nombre: "ana@ejemplo.com", direccion: "ana@ejemplo.com"), "A")
+        XCTAssertEqual(Avatar.iniciales(nombre: "\"Pérez, Luis\"", direccion: "luis@x"), "PL")
+        XCTAssertEqual(Avatar.color(para: "Lucia@Ejemplo.org"), Avatar.color(para: "lucia@ejemplo.org"))
+    }
+
+    func testElExtractoDeLaFilaVaEnUnaLineaYSinCitas() {
+        XCTAssertEqual(FilaDeConversacion.extracto("Hola, Ana:\n\nTe mando esto.\n> lo de antes"), "Hola, Ana: Te mando esto.")
+    }
+
+    func testLasTarjetasDelHiloVanDeLaMasViejaALaMasNueva() throws {
+        let ahora = Date()
+        let abierto = MensajeCompleto(id: "c_2", fecha: ahora, de: "Ana <ana@x>", texto: "segundo", html: "<p>2</p>")
+        let hilo = [
+            MensajeDeHilo(id: "c_1", fecha: ahora.addingTimeInterval(-60), de: "Leo <leo@x>", texto: "primero"),
+            MensajeDeHilo(id: "c_2", fecha: ahora, de: "Ana <ana@x>", texto: "segundo")
+        ]
+        let tarjetas = VistaLectura.tarjetas(de: abierto, conversacion: hilo)
+        XCTAssertEqual(tarjetas.map(\.id), ["c_1", "c_2"])
+        XCTAssertEqual(tarjetas.last?.html, "<p>2</p>", "el abierto lleva su HTML")
+        XCTAssertTrue(tarjetas.last?.esElAbierto ?? false)
+        XCTAssertEqual(VistaLectura.tarjetas(de: abierto, conversacion: []).map(\.id), ["c_2"])
     }
 }

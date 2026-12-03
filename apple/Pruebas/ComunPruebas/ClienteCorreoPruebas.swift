@@ -86,10 +86,16 @@ final class ClienteCorreoPruebas: XCTestCase {
         XCTAssertEqual(hilo.count, 1)
         XCTAssertEqual(hilo.first?.para, ["ana@ejemplo.com"])
 
+        // Un remitente que no es ninguna de tus cuentas (leo@ejemplo.com lo es: a un correo tuyo se responde a quien iba).
+        juguete.retocar("c_000000000001", de: "Lucía Ejemplo <lucia@ejemplo.org>")
         let preparado = try await correo.preparar(id: "c_000000000001", modo: .responder)
         XCTAssertEqual(preparado.modo, "responder")
         XCTAssertEqual(preparado.asunto, "RE: Presupuesto de noviembre")
-        XCTAssertEqual(preparado.para, ["leo@ejemplo.com"])
+        // `para` son `{ name, address }` (docs/API.md del servidor): se responde a quien lo mandó, con su nombre.
+        XCTAssertEqual(preparado.para.map(\.direccion), ["lucia@ejemplo.org"])
+        XCTAssertEqual(preparado.para.first?.nombre, "Lucía Ejemplo")
+        XCTAssertEqual(preparado.cuenta, "ana@ejemplo.com")
+        XCTAssertEqual(preparado.deSugerido, "ana@ejemplo.com", "deSugerido es tu dirección, no la del remitente")
         XCTAssertTrue(preparado.citado.contains("presupuesto cerrado"))
         XCTAssertEqual(preparado.enRespuestaA, "<c_000000000001@ejemplo.com>")
     }

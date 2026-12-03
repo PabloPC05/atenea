@@ -7,6 +7,11 @@
 import AteneaKit
 import AteneaKitJuguete
 import Foundation
+#if os(iOS)
+@testable import AteneaCorreo
+#else
+@testable import AteneaCorreoMac
+#endif
 
 #if canImport(Darwin)
 import Darwin
@@ -24,6 +29,12 @@ public final class CorreoJuguete: @unchecked Sendable {
     private let servidor: ServidorJuguete
     private var mensajes: [Mensaje]
     private var enviados: [(id: String, para: [String], asunto: String, texto: String, idempotencia: String?)] = []
+    /// Lo demás de cada envío: desde qué cuenta y dirección, a quién en copia y qué adjuntos por referencia (`de|indice`).
+    private var detallesDeEnvio: [(cuenta: String, de: String?, cc: [String], adjuntos: [String])] = []
+    /// Una carpeta que el «proveedor» no tiene: mover ahí es un `no_se_hizo`.
+    public var carpetaQueNoExiste = "Viejos"
+    /// Ids que el servidor deja en su cola en vez de hacerlos (`pendientes`).
+    public var idsQueQuedanPendientes: Set<String> = []
     private var deshechos: [String] = []
     private var peticiones: [ServidorJuguete.Solicitud] = []
     private var codigosUsados: Set<String> = []
@@ -55,6 +66,10 @@ public final class CorreoJuguete: @unchecked Sendable {
         var messageID: String
         /// El cuerpo en HTML, como lo manda el servidor de verdad (`null` si solo hay texto).
         var html: String? = nil
+        var cc: String? = nil
+        var adjuntos: [(nombre: String, tipo: String, tamano: Int)] = []
+        /// El `Reply-To`, si lo tiene.
+        var responderA: String? = nil
     }
 
     public init(
@@ -112,6 +127,11 @@ public final class CorreoJuguete: @unchecked Sendable {
         bloqueo.withLock { enviados }
     }
 
+    /// Desde qué cuenta y con qué remitente salió cada envío, su copia y sus adjuntos por referencia (`de|indice`).
+    public var detallesDeLosEnvios: [(cuenta: String, de: String?, cc: [String], adjuntos: [String])] {
+        bloqueo.withLock { detallesDeEnvio }
+    }
+
     /// Los envíos que se han deshecho (por su `envio`, que es lo que pide el servidor).
     public var enviosDeshechos: [String] {
         bloqueo.withLock { deshechos }
@@ -131,6 +151,34 @@ public final class CorreoJuguete: @unchecked Sendable {
     public func ponerHTML(_ html: String, en id: String) {
         bloqueo.withLock {
             if let indice = mensajes.firstIndex(where: { $0.id == id }) { mensajes[indice].html = html }
+        }
+    }
+
+    /// Cambia lo que tiene un mensaje del juguete: su hilo, a quién iba, sus adjuntos… (para las pruebas de responder, de los
+    /// hilos y para las capturas del diseño).
+    public func retocar(
+        _ id: String,
+        leido: Bool? = nil,
+        destacado: Bool? = nil,
+        carpeta: String? = nil,
+        hilo: String? = nil,
+        de: String? = nil,
+        para: String? = nil,
+        cc: String? = nil,
+        responderA: String? = nil,
+        adjuntos: [(nombre: String, tipo: String, tamano: Int)]? = nil
+    ) {
+        bloqueo.withLock {
+            guard let indice = mensajes.firstIndex(where: { $0.id == id }) else { return }
+            if let leido { mensajes[indice].leido = leido }
+            if let destacado { mensajes[indice].destacado = destacado }
+            if let carpeta { mensajes[indice].carpeta = carpeta }
+            if let hilo { mensajes[indice].hilo = hilo }
+            if let de { mensajes[indice].de = de }
+            if let para { mensajes[indice].para = para }
+            if let cc { mensajes[indice].cc = cc }
+            if let responderA { mensajes[indice].responderA = responderA }
+            if let adjuntos { mensajes[indice].adjuntos = adjuntos }
         }
     }
 
@@ -269,15 +317,35 @@ public final class CorreoJuguete: @unchecked Sendable {
         }
         let trozo = Array(lista.dropFirst(desde).prefix(limite))
         let siguiente = desde + trozo.count < lista.count ? "cursor-\(desde + trozo.count)" : nil
-        let filas = trozo.map(fila).joined(separator: ",")
+        let todos = bloqueo.withLock { mensajes }
+        let conHilos = consulta["hilos"] == "true" || consulta["hilos"] == "1"
+        let filas = trozo.map { mensaje -> String in
+            let base = fila(mensaje)
+            guard conHilos else { return base }
+            let resumen = resumenDeHilo(mensaje, en: todos)
+            return String(base.dropLast()) + #","hilo":"\#(mensaje.hilo)","mensajes_en_hilo":\#(resumen.mensajes),"sin_leer_en_hilo":\#(resumen.sinLeer)}"#
+        }.joined(separator: ",")
         let cursor = siguiente.map { "\"\($0)\"" } ?? "null"
         return .json(#"{"correos":[\#(filas)],"siguiente":\#(cursor)}"#)
     }
 
     private func fila(_ mensaje: Mensaje) -> String {
         return #"""
-        {"id":"\#(mensaje.id)","cuenta":"\#(mensaje.cuenta)","fecha":"\#(mensaje.fecha)","de":"\#(mensaje.de)","para":"\#(mensaje.para)","asunto":"\#(escaparTexto(mensaje.asunto))","extracto":"\#(escaparTexto(mensaje.extracto))","leido":\#(mensaje.leido),"destacado":\#(mensaje.destacado),"carpetas":["\#(mensaje.carpeta)"]}
+        {"id":"\#(mensaje.id)","cuenta":"\#(mensaje.cuenta)","fecha":"\#(mensaje.fecha)","de":"\#(escapar(mensaje.de))","para":"\#(escapar(mensaje.para))"\#(mensaje.cc.map { #","cc":"\#(escapar($0))""# } ?? ""),"asunto":"\#(escaparTexto(mensaje.asunto))","extracto":"\#(escaparTexto(mensaje.extracto))","leido":\#(mensaje.leido),"destacado":\#(mensaje.destacado),"carpetas":["\#(mensaje.carpeta)"],"adjuntos":\#(adjuntosJSON(mensaje))}
         """#
+    }
+
+    private func adjuntosJSON(_ mensaje: Mensaje) -> String {
+        let lista = mensaje.adjuntos.enumerated().map { indice, adjunto in
+            #"{"indice":\#(indice),"nombre":"\#(escapar(adjunto.nombre))","tipo":"\#(adjunto.tipo)","tamano":\#(adjunto.tamano)}"#
+        }
+        return "[" + lista.joined(separator: ",") + "]"
+    }
+
+    /// Cuántos mensajes tiene el hilo de un mensaje en su cuenta (y cuántos sin leer), como `resumenDeHilo` del servidor.
+    private func resumenDeHilo(_ mensaje: Mensaje, en todos: [Mensaje]) -> (mensajes: Int, sinLeer: Int) {
+        let delHilo = todos.filter { $0.cuenta == mensaje.cuenta && $0.hilo == mensaje.hilo }
+        return (delHilo.count, delHilo.filter { !$0.leido }.count)
     }
 
     private func buscar(_ argumentos: [String: Any], soloBorradores: Bool) -> ServidorJuguete.Respuesta {
@@ -342,7 +410,7 @@ public final class CorreoJuguete: @unchecked Sendable {
             return .error(404, "no_encontrado", "ese correo no está")
         }
         return .json("""
-        {"id":"\(mensaje.id)","cuenta":"\(mensaje.cuenta)","fecha":"\(mensaje.fecha)","de":"\(mensaje.de)","para":"\(mensaje.para)","asunto":"\(escapar(mensaje.asunto))","texto":"\(escaparTexto(mensaje.texto))","destacado":\(mensaje.destacado),"carpetas":["\(mensaje.carpeta)"],"mensajes_en_hilo":1,"html":\(mensaje.html.map { "\"\(escaparTexto($0))\"" } ?? "null")}
+        {"id":"\(mensaje.id)","cuenta":"\(mensaje.cuenta)","fecha":"\(mensaje.fecha)","de":"\(mensaje.de)","para":"\(mensaje.para)","asunto":"\(escapar(mensaje.asunto))","texto":"\(escaparTexto(mensaje.texto))","destacado":\(mensaje.destacado),"carpetas":["\(mensaje.carpeta)"],"mensajes_en_hilo":\(resumenDeHilo(mensaje, en: bloqueo.withLock { mensajes }).mensajes),"adjuntos":\(adjuntosJSON(mensaje)),\(mensaje.cc.map { "\"cc\":\"\(escapar($0))\"," } ?? "")"html":\(mensaje.html.map { "\"\(escaparTexto($0))\"" } ?? "null")}
         """)
     }
 
@@ -361,21 +429,67 @@ public final class CorreoJuguete: @unchecked Sendable {
         return .json("[\(filas.joined(separator: ","))]")
     }
 
+    /// `preparar` como el servidor de ahora (`docs/API.md`, «Responder y reenviar»): `para`, `cc` y `cco` son listas de
+    /// `{ name, address }`; responder va al `Reply-To` o al `From`; a todos, además a los demás de `Para` y a los de `Cc`, sin
+    /// ninguna dirección tuya; reenviar, a nadie. `deSugerido` es **tu** dirección (la de la cuenta) y `cuenta`, la del correo.
     private func preparar(_ argumentos: [String: Any]) -> ServidorJuguete.Respuesta {
         guard let id = argumentos["id"] as? String else {
             return .error(422, "falta_id", "falta el id del correo")
         }
         let modo = argumentos["modo"] as? String ?? "responder"
+        let aTodos = argumentos["a_todos"] as? Bool ?? false
         let mensajes = bloqueo.withLock { self.mensajes }
         guard let mensaje = mensajes.first(where: { $0.id == id }) else {
-            return .error(404, "no_encontrado", "ese correo no está")
+            return .error(404, "no_esta", "ese correo no está")
         }
-        let de = mensaje.de.replacingOccurrences(of: "Leo Ejemplo", with: "Leo").trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+        let propias: Set<String> = ["ana@ejemplo.com", "leo@ejemplo.com"]
+        func lista(_ texto: String?) -> [(nombre: String, direccion: String)] {
+            guard let texto, !texto.isEmpty else { return [] }
+            return texto.split(separator: ",").map { trozo in
+                let d = Direccion(texto: String(trozo))
+                return (d.nombre, d.direccion)
+            }
+        }
+        var para: [(nombre: String, direccion: String)] = []
+        var cc: [(nombre: String, direccion: String)] = []
+        if modo != "reenviar" {
+            let remitente = lista(mensaje.de)
+            let mandeYo = remitente.contains { propias.contains($0.direccion.lowercased()) }
+            if mandeYo {
+                para = lista(mensaje.para).filter { !propias.contains($0.direccion.lowercased()) }
+            } else if let responderA = mensaje.responderA, !propias.contains(Direccion(texto: responderA).direccion.lowercased()) {
+                para = lista(responderA)
+            } else {
+                para = remitente
+            }
+            if aTodos {
+                if !mandeYo {
+                    para += lista(mensaje.para).filter { !propias.contains($0.direccion.lowercased()) }
+                }
+                cc = lista(mensaje.cc).filter { otro in
+                    !propias.contains(otro.direccion.lowercased()) && !para.contains { $0.direccion == otro.direccion }
+                }
+            }
+        }
+        func json(_ direcciones: [(nombre: String, direccion: String)]) -> String {
+            "[" + direcciones.map { #"{"name":"\#(escapar($0.nombre))","address":"\#(escapar($0.direccion))"}"# }.joined(separator: ",") + "]"
+        }
         let asunto = modo == "reenviar" ? "RV: \(mensaje.asunto)" : "RE: \(mensaje.asunto)"
-        let para = modo == "reenviar" ? "[]" : "[\"\(escapar(direccionDe(mensaje.de)))\"]"
         return .json("""
-        {"modo":"\(modo)","para":\(para),"cc":[],"asunto":"\(escapar(asunto))","citado":"El original, citado:\\n> \(escaparTexto(mensaje.texto))","enRespuestaA":"\(mensaje.messageID)","referencias":["\(mensaje.messageID)"],"hilo":"\(mensaje.hilo)","deSugerido":"\(escapar(de))","adjuntos":[]}
+        {"modo":"\(modo)","para":\(json(para)),"cc":\(json(cc)),"cco":[],"asunto":"\(escapar(asunto))","citado":"El original, citado:\\n> \(escaparTexto(mensaje.texto))","enRespuestaA":"\(mensaje.messageID)","referencias":["\(mensaje.messageID)"],"hilo":"\(mensaje.hilo)","deSugerido":"\(mensaje.cuenta)","cuenta":"\(mensaje.cuenta)","adjuntos":\(adjuntosJSON(mensaje))}
         """)
+    }
+
+    /// Las direcciones de `para`, `cc` o `cco` como las acepta el servidor: cadenas o `{ name, address }`, mezcladas.
+    private static func direcciones(_ valor: Any?) -> [String] {
+        guard let lista = valor as? [Any] else { return [] }
+        return lista.compactMap { entrada in
+            if let texto = entrada as? String { return Direccion(texto: texto).direccion }
+            if let objeto = entrada as? [String: Any] {
+                return (objeto["address"] as? String) ?? (objeto["correo"] as? String)
+            }
+            return nil
+        }
     }
 
     private func enviar(_ argumentos: [String: Any], idempotencia: String?) -> ServidorJuguete.Respuesta {
@@ -383,7 +497,7 @@ public final class CorreoJuguete: @unchecked Sendable {
         if let idempotencia, let antes = bloqueo.withLock({ respuestasDeEnvio[idempotencia] }) {
             return .init(objeto: antes)
         }
-        let para = argumentos["para"] as? [String] ?? []
+        let para = Self.direcciones(argumentos["para"])
         guard !para.isEmpty else {
             return .error(400, "falta_para", "falta a quién enviarlo")
         }
@@ -421,7 +535,16 @@ public final class CorreoJuguete: @unchecked Sendable {
             sobre["aviso"] = "el proveedor no confirmó: se comprueba en Enviados por su Message-ID antes de reintentar, no se manda dos veces"
         }
 
+        let adjuntosReferidos = (argumentos["adjuntos"] as? [[String: Any]] ?? []).map { adjunto in
+            "\(adjunto["de"] as? String ?? "?")|\(adjunto["indice"] as? Int ?? -1)"
+        }
         bloqueo.withLock {
+            detallesDeEnvio.append((
+                cuenta: argumentos["cuenta"] as? String ?? "",
+                de: argumentos["de"] as? String,
+                cc: Self.direcciones(argumentos["cc"]),
+                adjuntos: adjuntosReferidos
+            ))
             enviados.append(
                 (
                     id: idCorreo,
@@ -436,37 +559,67 @@ public final class CorreoJuguete: @unchecked Sendable {
         return .init(objeto: sobre)
     }
 
+    /// `mover`, como el servidor de ahora: lo que no está va en `errores` con `no_esta`; una carpeta que no existe es un
+    /// `no_se_hizo`; lo que queda en la cola, en `pendientes`. Si no se hizo **ninguno** (y no quedó ninguno pendiente), es un
+    /// error: `404 no_esta` si no estaba ninguno, `422 no_se_hizo` si estaban y no se pudo.
     private func mover(_ argumentos: [String: Any]) -> ServidorJuguete.Respuesta {
         let ids = argumentos["ids"] as? [String] ?? []
         let destino = argumentos["destino"] as? String ?? "archivar"
         let pedido = destino.lowercased()
         let carpeta = (pedido == "archivar" || pedido == "archivo" || pedido == "archive") ? "Archivo"
             : pedido == "papelera" ? "Papelera" : destino
-        var hechos: [String] = []
-        bloqueo.withLock {
-            for id in ids {
-                guard let indice = mensajes.firstIndex(where: { $0.id == id }) else { continue }
-                mensajes[indice].carpeta = carpeta
-                hechos.append(id)
-            }
+        return escritura(ids, accion: "mover", noSePuede: carpeta == carpetaQueNoExiste
+            ? "El servidor rechazó «UID MOVE»: NO ([TRYCREATE] No existe la carpeta de destino)" : nil) { indice in
+            self.mensajes[indice].carpeta = carpeta
         }
-        let lista = hechos.map { "\"\($0)\"" }.joined(separator: ",")
-        return .json(#"{"hechos":[\#(lista)],"errores":[]}"#)
     }
 
     private func marcar(_ argumentos: [String: Any]) -> ServidorJuguete.Respuesta {
         let ids = argumentos["ids"] as? [String] ?? []
+        return escritura(ids, accion: "marcar", noSePuede: nil) { indice in
+            if let leido = argumentos["leido"] as? Bool { self.mensajes[indice].leido = leido }
+            if let destacado = argumentos["destacado"] as? Bool { self.mensajes[indice].destacado = destacado }
+        }
+    }
+
+    private func escritura(
+        _ ids: [String],
+        accion: String,
+        noSePuede: String?,
+        hacer: (Int) -> Void
+    ) -> ServidorJuguete.Respuesta {
         var hechos: [String] = []
+        var pendientes: [String] = []
+        var errores: [(id: String, error: String, codigo: String)] = []
         bloqueo.withLock {
             for id in ids {
-                guard let indice = mensajes.firstIndex(where: { $0.id == id }) else { continue }
-                if let leido = argumentos["leido"] as? Bool { mensajes[indice].leido = leido }
-                if let destacado = argumentos["destacado"] as? Bool { mensajes[indice].destacado = destacado }
+                guard let indice = mensajes.firstIndex(where: { $0.id == id }) else {
+                    errores.append((id, "no está en la copia: \(id)", "no_esta"))
+                    continue
+                }
+                if idsQueQuedanPendientes.contains(id) {
+                    pendientes.append(id)
+                    continue
+                }
+                if let noSePuede {
+                    errores.append((id, noSePuede, "no_se_hizo"))
+                    continue
+                }
+                hacer(indice)
                 hechos.append(id)
             }
         }
-        let lista = hechos.map { "\"\($0)\"" }.joined(separator: ",")
-        return .json(#"{"hechos":[\#(lista)],"errores":[]}"#)
+        let listaErrores = errores.map { #"{"id":"\#($0.id)","error":"\#(escapar($0.error))","codigo":"\#($0.codigo)"}"# }
+            .joined(separator: ",")
+        let detalle = #"{"hechos":[\#(hechos.map { "\"\($0)\"" }.joined(separator: ","))],"errores":[\#(listaErrores)]\#(pendientes.isEmpty ? "" : #","pendientes":[\#(pendientes.map { "\"\($0)\"" }.joined(separator: ","))]"#)}"#
+        if hechos.isEmpty, pendientes.isEmpty, let primero = errores.first {
+            let ninguno = errores.allSatisfy { $0.codigo == "no_esta" }
+            return ServidorJuguete.Respuesta(
+                estado: ninguno ? 404 : 422,
+                json: #"{"error":{"codigo":"\#(ninguno ? "no_esta" : "no_se_hizo")","mensaje":"«\#(accion)» no se hizo: \#(escapar(primero.error))","detalle":\#(detalle)}}"#
+            )
+        }
+        return .json(detalle)
     }
 
     // MARK: - Textos
