@@ -63,7 +63,7 @@ let
     options.users.groups = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
     options.systemd.services = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
   };
-  modulo = import ${JSON.stringify(modulo)} { self = null; };
+  modulo = import ${JSON.stringify(modulo)};
   evaluar = datos: (lib.evalModules {
     modules = [ esqueleto modulo { services.atenea-correo = { enable = true; package = pkgs.hello; datos = datos; }; } ];
     specialArgs = { inherit pkgs; };

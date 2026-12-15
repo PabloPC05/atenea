@@ -68,7 +68,7 @@ let
     options.users.groups = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
     options.systemd.services = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
   };
-  modulo = import ${JSON.stringify(modulo)} { self = null; };
+  modulo = import ${JSON.stringify(modulo)};
   # El paquete, de mentira: aquí solo se mira qué variable se le pasa al servicio (construirlo es un «nix build»).
   service = extra: (lib.evalModules {
     modules = [ esqueleto modulo { services.atenea-correo = { enable = true; package = pkgs.hello; } // extra; } ];

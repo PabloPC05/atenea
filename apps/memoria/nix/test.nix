@@ -1,4 +1,3 @@
-self:
 { pkgs, ... }:
 
 {
@@ -7,7 +6,7 @@ self:
   nodes.machine =
     { pkgs, ... }:
     {
-      imports = [ self.nixosModules.default ];
+      imports = [ ./module.nix ];
       environment.systemPackages = [
         pkgs.git
         pkgs.curl
