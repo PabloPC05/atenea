@@ -1,0 +1,192 @@
+# Especificación de XcodeGen para el proyecto de la app de Correo de Atenea (iPhone y Mac).
+#
+# No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit (por defecto, el
+# repo de al lado) y genera el proyecto. El proyecto generado no se guarda en git: se rehace en cada compilación, que es lo que hace
+# que se pueda reproducir.
+
+name: AteneaCorreo
+
+options:
+  minimumXcodeGenVersion: "2.38"
+  bundleIdPrefix: org.atenea
+  createIntermediateGroups: true
+  developmentLanguage: es
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "26.0"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_EMIT_LOC_STRINGS: YES
+    DEAD_CODE_STRIPPING: YES
+    CLANG_ENABLE_MODULES: YES
+
+packages:
+  AteneaKit:
+    path: __ATENEAKIT__
+
+targets:
+  AteneaCorreo:
+    type: application
+    platform: iOS
+    sources:
+      - path: Fuentes/Comun
+      - path: Fuentes/iOS
+    dependencies:
+      - package: AteneaKit
+        product: AteneaKit
+    info:
+      path: Generado/Info-iOS.plist
+      properties:
+        CFBundleDisplayName: Correo
+        CFBundleName: Correo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSCameraUsageDescription: La cámara se usa solo para leer el QR de emparejar y dar de alta este aparato en tu instalación.
+        ITSAppUsesNonExemptEncryption: false
+        # Para las pruebas contra la puerta de verdad en 127.0.0.1 (HTTP solo dentro de este Mac).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo
+        TARGETED_DEVICE_FAMILY: "1"
+        # El derecho de APNs: sin él, `registerForRemoteNotifications` no da token ni firmando (§8).
+        CODE_SIGN_ENTITLEMENTS: Entitlements/AteneaCorreo.entitlements
+
+  AteneaCorreoMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Fuentes/Comun
+      - path: Fuentes/macOS
+    dependencies:
+      - package: AteneaKit
+        product: AteneaKit
+    info:
+      path: Generado/Info-macOS.plist
+      properties:
+        CFBundleDisplayName: Correo
+        CFBundleName: Correo
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: Atenea · AGPL-3.0
+        # Para las pruebas contra la puerta de verdad en 127.0.0.1 (HTTP solo dentro de este Mac).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.mac
+        CODE_SIGN_ENTITLEMENTS: Entitlements/AteneaCorreo.entitlements
+
+  # Las pruebas de interfaz: la app de verdad, tocada como la tocaría una persona (emparejar, abrir el HTML, archivar). Van contra
+  # los servidores de verdad (`guion/pruebas-reales.sh`); sin ellos se saltan.
+  AteneaCorreoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Pruebas/UI
+    dependencies:
+      - target: AteneaCorreo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.ui
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AteneaCorreo
+        SWIFT_STRICT_CONCURRENCY: complete
+
+  AteneaCorreoMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: Pruebas/UI
+    dependencies:
+      - target: AteneaCorreoMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.mac.ui
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: AteneaCorreoMac
+        SWIFT_STRICT_CONCURRENCY: complete
+
+  # Las pruebas van dentro de la app (`@testable import`), no compilando otra vez su código: así se prueba el binario que se
+  # entrega, y el juguete del servidor es el mismo producto de AteneaKit que usan las pruebas del paquete.
+  AteneaCorreoPruebas:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Pruebas/ComunPruebas
+      - path: Pruebas/Soporte
+    dependencies:
+      - target: AteneaCorreo
+      - package: AteneaKit
+        product: AteneaKit
+      - package: AteneaKit
+        product: AteneaKitJuguete
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.pruebas
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AteneaCorreo.app/AteneaCorreo"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+  AteneaCorreoMacPruebas:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Pruebas/ComunPruebas
+      - path: Pruebas/Soporte
+    dependencies:
+      - target: AteneaCorreoMac
+      - package: AteneaKit
+        product: AteneaKit
+      - package: AteneaKit
+        product: AteneaKitJuguete
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.correo.mac.pruebas
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AteneaCorreoMac.app/Contents/MacOS/AteneaCorreoMac"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  AteneaCorreo:
+    build:
+      targets:
+        AteneaCorreo: all
+        AteneaCorreoPruebas: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AteneaCorreoPruebas
+        - AteneaCorreoUITests
+
+  AteneaCorreoMac:
+    build:
+      targets:
+        AteneaCorreoMac: all
+        AteneaCorreoMacPruebas: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AteneaCorreoMacPruebas
+        - AteneaCorreoMacUITests
