@@ -1,0 +1,17 @@
+{
+  "name": "atenea-archivos-servidor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "El servidor de Archivos de Atenea: la carpeta, el índice con IDs fijos del contrato, los enlaces para compartir y la API.",
+  "license": "AGPL-3.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/principal.mjs",
+    "pruebas": "node --disable-warning=ExperimentalWarning --test",
+    "conformidad": "node --disable-warning=ExperimentalWarning pruebas/conformidad.mjs",
+    "adoptar": "node --disable-warning=ExperimentalWarning bin/adoptar-indice.mjs"
+  }
+}

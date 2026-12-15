@@ -1,0 +1,27 @@
+# Lo que se genera solo y no tiene que estar en el repo.
+node_modules/
+*.log
+
+# Los datos del servidor: la carpeta, el índice y sus temporales de WAL.
+#
+# Van anclados a la raíz del repositorio (la barra del principio). Sin ella, `indice/` se llevaba por delante
+# `servidor/src/indice/`, que es código, y el servidor no arrancaba desde un clon limpio. Para comprobar una ruta nueva:
+# `git check-ignore -v <ruta>`; y lo vigila `pruebas/humo.test.mjs`.
+/archivos/
+/indice/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Nix
+result
+result-*
+.direnv/
+
+# La web: lo que deja la construcción (los estáticos van dentro de la imagen y del paquete, no en el repo) y lo que
+# dejan las pruebas de punta a punta. Las capturas de `web/capturas/` sí van: son la prueba de cómo se ve.
+web/dist/
+web/node_modules/
+web/test-results/
+web/playwright-report/
+web/.vite/
