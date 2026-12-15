@@ -22,9 +22,9 @@ $ atenea citar f_7k2m9xqa
 ## Instalar
 
 ```sh
-npm install -g ./comando          # deja `atenea` en el PATH
+npm install -g ./cli          # deja `atenea` en el PATH
 # o, sin instalar nada:
-node comando/bin/atenea --help
+node cli/bin/atenea --help
 ```
 
 Hace falta Node 22.18 o posterior. En Nix, el paquete del repo expone `atenea` (ver `../instalacion/README.md`).
@@ -207,7 +207,7 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ## Pruebas
 
 ```sh
-cd comando
+cd cli
 npm install          # solo para comprobar tipos y lanzar las pruebas
 npm test             # 103 pruebas, caja negra, contra la puerta de juguete (más 5 contra las de verdad, si se pueden)
 npm run comprobar    # tsc: los tipos
@@ -233,5 +233,5 @@ ATENEA_PRUEBAS_PUERTA=<clon de atenea, rama fase-1> ATENEA_PRUEBAS_ARCHIVOS=<clo
   falta, será otra orden.
 - No empareja dispositivos ni registra passkeys: eso es de la web de la puerta (§4.1 y §4.2).
 - Los reintentos son uno y solo para fallos de red o 502/503/504; no hay espera entre intentos.
-- **El paquete no se publica** (`private`): se instala por ruta (`npm install -g ./comando`). El día que se publique, el MCP
-  y él tendrán que ir en un paquete que lleve las dos carpetas (el MCP importa `../comando/src`).
+- **El paquete no se publica** (`private`): se instala por ruta (`npm install -g ./cli`). El día que se publique, el MCP
+  y él tendrán que ir en un paquete que lleve las dos carpetas (el MCP importa `../cli/src`).

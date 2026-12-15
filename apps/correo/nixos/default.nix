@@ -14,13 +14,11 @@
 # El paquete trae también la web construida, al lado del servidor, y el servicio la sirve en `/correo/` por defecto: no hay que
 # construir nada ni poner ninguna variable. `web = null` deja la instalación sin web (solo la API), que es lo que hace falta si la
 # web la pone otro (la puerta, un servidor de estáticos delante).
-{ self }:
-
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.services.atenea-correo;
-  paquetePorDefecto = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+  paquetePorDefecto = pkgs.callPackage ./paquete.nix { };
 in
 {
   options.services.atenea-correo = {
@@ -29,7 +27,7 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       default = paquetePorDefecto;
-      defaultText = lib.literalExpression "self.packages.\${pkgs.stdenv.hostPlatform.system}.default";
+      defaultText = lib.literalExpression "pkgs.callPackage ./paquete.nix { }";
       description = "El paquete del servidor de correo (trae también la web construida, la que se sirve por defecto).";
     };
 

@@ -1,5 +1,5 @@
 {
-  description = "Atenea: la puerta, el contrato común y la instalación de la suite";
+  description = "Atenea: la puerta, el contrato, las apps (correo, archivos, memoria), el comando y la instalación de la suite";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -13,47 +13,91 @@
       paraCada = f: nixpkgs.lib.genAttrs sistemas (sistema: f nixpkgs.legacyPackages.${sistema});
     in
     {
-      # El módulo de la puerta, con los dos nombres: `default` es el que pide el contrato (§9).
-      nixosModules.puerta = ./nixos/puerta.nix;
-      nixosModules.default = ./nixos/puerta.nix;
+      # Los módulos de NixOS de cada pieza (contrato §9) y el de la suite entera como `default`, que es el que
+      # enciende las cuatro juntas (`services.atenea = { dominio = …; }`). Cada uno sabe de su pieza mejor que
+      # nadie: `services.atenea.puerta`, `services.atenea-correo`, `services.atenea-archivos` y `services.cli-memoria`.
+      nixosModules = {
+        puerta = ./nixos/puerta.nix;
+        correo = import ./apps/correo/nixos/default.nix;
+        archivos = import ./apps/archivos/servidor/nix/module.nix;
+        memoria = import ./apps/memoria/nix/module.nix;
+        default = import ./docs/despliegue/nix/modulo.nix;
+      };
 
-      packages = paraCada (pkgs: {
-        puerta = pkgs.callPackage ./nixos/paquete.nix { };
-      });
+      packages = paraCada (
+        pkgs:
+        let
+          puerta = pkgs.callPackage ./nixos/paquete.nix { };
+          correo = pkgs.callPackage ./apps/correo/nixos/paquete.nix { };
+          archivos = pkgs.callPackage ./apps/archivos/servidor/nix/paquete.nix { };
+          memoria = pkgs.callPackage ./apps/memoria/nix/package.nix { };
+          cli = pkgs.callPackage ./cli/nix/paquete.nix { };
+        in
+        {
+          inherit puerta correo archivos memoria cli;
+          # `default` reúne la suite entera: todos los binarios juntos.
+          default = pkgs.symlinkJoin {
+            name = "atenea";
+            paths = [
+              puerta
+              correo
+              archivos
+              memoria
+              cli
+            ];
+          };
+        }
+      );
 
-      # Lo que comprueba `nix flake check`: que el módulo evalúe de verdad (con apps y sin ellas, que es lo
-      # que rompía la aserción) y que la configuración que escribe lleve las rutas que toca. No construye el
-      # sistema entero: solo evalúa su derivación (`builtins.seq` la fuerza) y el fichero de configuración.
+      # Lo que comprueba `nix flake check`: que cada módulo evalúe de verdad (con `builtins.seq` se fuerza la
+      # derivación del sistema, sin construirla), y —para la puerta, que es la pieza central— que la configuración
+      # que escribe lleve las rutas y los campos que toca.
       checks = paraCada (
         pkgs:
         let
           lib = nixpkgs.lib;
           sistema = pkgs.stdenv.hostPlatform.system;
 
-          configurar = ajustes:
+          base = {
+            boot.loader.grub.enable = false;
+            fileSystems."/" = {
+              device = "/dev/sda1";
+              fsType = "ext4";
+            };
+            system.stateVersion = "24.11";
+          };
+
+          configurar = modulos:
             lib.nixosSystem {
               system = sistema;
-              modules = [
-                self.nixosModules.puerta
-                {
-                  services.atenea.puerta =
-                    {
-                      enable = true;
-                      origen = "https://atenea.ejemplo.com";
-                    }
-                    // ajustes;
-                  boot.loader.grub.enable = false;
-                  fileSystems."/" = {
-                    device = "/dev/sda1";
-                    fsType = "ext4";
-                  };
-                  system.stateVersion = "24.11";
-                }
-              ];
+              modules = [ base ] ++ modulos;
             };
 
-          toplevelDe = ajustes: (configurar ajustes).config.system.build.toplevel.drvPath;
-          configuracionDe = ajustes: (configurar ajustes).config.environment.etc."atenea/puerta.json".source;
+          toplevelDe = modulos: (configurar modulos).config.system.build.toplevel.drvPath;
+
+          evalua = nombre: modulos:
+            builtins.seq (toplevelDe modulos) (
+              pkgs.runCommandLocal nombre { } ''
+                echo '${nombre} evalúa' > $out
+              ''
+            );
+
+          # La puerta, con la batería de antes: con apps y sin ellas, y con dos orígenes (v0.7).
+          configurarPuerta = ajustes:
+            configurar [
+              self.nixosModules.puerta
+              {
+                services.atenea.puerta =
+                  {
+                    enable = true;
+                    origen = "https://atenea.ejemplo.com";
+                  }
+                  // ajustes;
+              }
+            ];
+
+          toplevelPuerta = ajustes: (configurarPuerta ajustes).config.system.build.toplevel.drvPath;
+          configuracionPuerta = ajustes: (configurarPuerta ajustes).config.environment.etc."atenea/puerta.json".source;
 
           conApps = {
             apps = {
@@ -64,8 +108,6 @@
               archivos = {
                 url = "http://127.0.0.1:8792";
                 credencial = "/run/secrets/archivos.clave";
-                # Las dos formas de una ruta pública: la de siempre (vale GET y HEAD) y la que lleva sus
-                # métodos, que es la de los enlaces de subida con PUT.
                 rutasPublicas = [
                   "/api/v1/archivos/compartido/*"
                   {
@@ -80,7 +122,6 @@
                   }
                 ];
                 plazoMs = 1500;
-                # Una app sin web propia: el campo `web` por app (lo lee la página de la puerta).
                 web = false;
               };
             };
@@ -94,7 +135,6 @@
 
           sinApps = { };
 
-          # La web y la API en dominios distintos, con la página de la puerta en su ruta (v0.7).
           dosOrigenes = conApps // {
             origen = "https://panel.ejemplo.com";
             origenApi = "https://nube.ejemplo.com";
@@ -112,46 +152,64 @@
           };
         in
         {
-          # Con apps y sin ellas: la aserción de las claves de las apps se evaluaba contra un conjunto.
-          modulo-evalua = builtins.seq (toplevelDe conApps) (
-            builtins.seq (toplevelDe sinApps) (builtins.seq (toplevelDe dosOrigenes) (
-              pkgs.runCommandLocal "atenea-modulo-evalua" { } ''
+          # La puerta: evalúa con apps, sin ellas y con dos orígenes, y la configuración que escribe es la que toca.
+          modulo-puerta-evalua = builtins.seq (toplevelPuerta conApps) (
+            builtins.seq (toplevelPuerta sinApps) (builtins.seq (toplevelPuerta dosOrigenes) (
+              pkgs.runCommandLocal "atenea-modulo-puerta-evalua" { } ''
                 echo 'el módulo de la puerta evalúa con apps, sin ellas y con dos orígenes' > $out
               ''
             ))
           );
 
-          # Y lo que escribe: las claves por credencial de systemd, también la .p8 de APNs.
-          modulo-configuracion = pkgs.runCommandLocal "atenea-modulo-configuracion" { } ''
-            grep -q '/run/secrets/correo.clave' ${configuracionDe conApps}
-            grep -q '/run/credentials/atenea-puerta.service/archivos.clave' ${configuracionDe conApps}
-            grep -q '/run/credentials/atenea-puerta.service/apns.p8' ${configuracionDe conApps}
-            grep -q '"plazoMs": 1500' ${configuracionDe conApps}
-            # Las claves que no se dicen salen como null, y el binario tiene que leerlas como «no está»:
-            # por eso está la prueba de config.ts con esta misma forma.
-            grep -q '"plazoMs": null' ${configuracionDe conApps}
-            # El campo `web` por app: se escribe si se dice y, si no, no sale (la puerta decide).
-            grep -q '"web": false' ${configuracionDe conApps}
-            [ "$(grep -c '"web"' ${configuracionDe conApps})" = 1 ]
-            # Las rutas públicas, en las dos formas: la de siempre y la que lleva sus métodos; y la que no los
-            # dice sale con GET y HEAD.
-            grep -q '"/api/v1/archivos/compartido/\*"' ${configuracionDe conApps}
-            grep -q '"ruta": "/api/v1/archivos/subir/\*"' ${configuracionDe conApps}
-            grep -q '"metodos": \[' ${configuracionDe conApps}
-            grep -q '"PUT"' ${configuracionDe conApps}
-            grep -q '"ruta": "/api/v1/archivos/ver/\*"' ${configuracionDe conApps}
-            grep -q '"HEAD"' ${configuracionDe conApps}
-            # Con un solo origen, lo de siempre: la API sin decir, la página en `/` y las rutas públicas por la API.
-            grep -q '"origenApi": null' ${configuracionDe conApps}
-            grep -q '"rutaPuerta": "/"' ${configuracionDe conApps}
-            grep -q '"origen": "api"' ${configuracionDe conApps}
-            # Con dos (v0.7): cada origen, la ruta de la página y la vuelta del OAuth por la web.
-            grep -q '"origen": "https://panel.ejemplo.com"' ${configuracionDe dosOrigenes}
-            grep -q '"origenApi": "https://nube.ejemplo.com"' ${configuracionDe dosOrigenes}
-            grep -q '"rutaPuerta": "/atenea/"' ${configuracionDe dosOrigenes}
-            grep -q '"origen": "web"' ${configuracionDe dosOrigenes}
+          modulo-puerta-configuracion = pkgs.runCommandLocal "atenea-modulo-puerta-configuracion" { } ''
+            grep -q '/run/secrets/correo.clave' ${configuracionPuerta conApps}
+            grep -q '/run/credentials/atenea-puerta.service/archivos.clave' ${configuracionPuerta conApps}
+            grep -q '/run/credentials/atenea-puerta.service/apns.p8' ${configuracionPuerta conApps}
+            grep -q '"plazoMs": 1500' ${configuracionPuerta conApps}
+            grep -q '"plazoMs": null' ${configuracionPuerta conApps}
+            grep -q '"web": false' ${configuracionPuerta conApps}
+            [ "$(grep -c '"web"' ${configuracionPuerta conApps})" = 1 ]
+            grep -q '"/api/v1/archivos/compartido/\*"' ${configuracionPuerta conApps}
+            grep -q '"ruta": "/api/v1/archivos/subir/\*"' ${configuracionPuerta conApps}
+            grep -q '"metodos": \[' ${configuracionPuerta conApps}
+            grep -q '"PUT"' ${configuracionPuerta conApps}
+            grep -q '"ruta": "/api/v1/archivos/ver/\*"' ${configuracionPuerta conApps}
+            grep -q '"HEAD"' ${configuracionPuerta conApps}
+            grep -q '"origenApi": null' ${configuracionPuerta conApps}
+            grep -q '"rutaPuerta": "/"' ${configuracionPuerta conApps}
+            grep -q '"origen": "api"' ${configuracionPuerta conApps}
+            grep -q '"origen": "https://panel.ejemplo.com"' ${configuracionPuerta dosOrigenes}
+            grep -q '"origenApi": "https://nube.ejemplo.com"' ${configuracionPuerta dosOrigenes}
+            grep -q '"rutaPuerta": "/atenea/"' ${configuracionPuerta dosOrigenes}
+            grep -q '"origen": "web"' ${configuracionPuerta dosOrigenes}
             echo 'la configuración generada es la que toca' > $out
           '';
+
+          # Las otras tres apps y la suite: que cada módulo evalúe de verdad.
+          modulo-correo-evalua = evalua "atenea-modulo-correo-evalua" [
+            self.nixosModules.correo
+            { services.atenea-correo.enable = true; }
+          ];
+
+          modulo-archivos-evalua = evalua "atenea-modulo-archivos-evalua" [
+            self.nixosModules.archivos
+            {
+              services.atenea-archivos = {
+                enable = true;
+                claveFirma = "/run/secrets/archivos.clave";
+              };
+            }
+          ];
+
+          modulo-memoria-evalua = evalua "atenea-modulo-memoria-evalua" [
+            self.nixosModules.memoria
+            { services.cli-memoria.enable = true; }
+          ];
+
+          modulo-suite-evalua = evalua "atenea-modulo-suite-evalua" [
+            self.nixosModules.default
+            { services.atenea.dominio = "atenea.ejemplo.com"; }
+          ];
         }
       );
 
@@ -167,6 +225,22 @@
         juguete = {
           type = "app";
           program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.puerta}/bin/atenea-juguete";
+        };
+        correo = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.correo}/bin/atenea-correo";
+        };
+        archivos = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.archivos}/bin/atenea-archivos";
+        };
+        memoria = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.memoria}/bin/cli-memoria";
+        };
+        cli = {
+          type = "app";
+          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.cli}/bin/atenea";
         };
       });
     };

@@ -3,9 +3,9 @@
 // El arranque del servidor MCP: elige transporte (`stdio` por defecto, `http` con `--http` o `ATENEA_MCP_TRANSPORTE=http`),
 // lee la configuración de la clave del agente y prepara las herramientas.
 
-import { Cliente } from "../../comando/src/cliente.ts";
-import { cargarConfiguracion } from "../../comando/src/configuracion.ts";
-import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
+import { Cliente } from "../../src/cliente.ts";
+import { cargarConfiguracion } from "../../src/configuracion.ts";
+import { CODIGOS, Fallo } from "../../src/errores.ts";
 import { crearManejador } from "./manejador.ts";
 import { servirStdio } from "./stdio.ts";
 import { levantarHttp } from "./http.ts";

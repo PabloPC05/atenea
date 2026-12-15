@@ -4,9 +4,9 @@
 // de MCP necesita para usar Atenea. Sin dependencias: el protocolo es pequeño y aquí está lo que se usa, con las versiones
 // que hablan los clientes de hoy (2025-06-18).
 
-import { Cliente, sinPermisos } from "../../comando/src/cliente.ts";
-import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
-import { ejecutarAccion, type Resultado } from "../../comando/src/capacidades.ts";
+import { Cliente, sinPermisos } from "../../src/cliente.ts";
+import { CODIGOS, Fallo } from "../../src/errores.ts";
+import { ejecutarAccion, type Resultado } from "../../src/capacidades.ts";
 import { entradaDe, herramientas, herramientaPorNombre, permitePermiso, TOCAN_EL_DISCO, type Herramienta } from "./herramientas.ts";
 
 export const VERSION_PROTOCOLO = "2025-06-18";

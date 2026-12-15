@@ -7,7 +7,7 @@ permisos de la clave**: lo que la clave no puede hacer, no se le ofrece al model
 - Sin dependencias en el servidor: solo Node 22.18 o posterior y la biblioteca estándar. (El cliente del SDK oficial de MCP es
   dependencia **solo de las pruebas**, con la versión fijada.)
 - Dos transportes: **stdio** (por defecto; el que usan los clientes de escritorio) y **HTTP** (`POST /mcp`).
-- Las herramientas salen de la misma tabla que las órdenes del comando (`../comando/src/capacidades.ts`): una capacidad se
+- Las herramientas salen de la misma tabla que las órdenes del comando (`../src/capacidades.ts`): una capacidad se
   declara una vez y aparece en los dos con el mismo permiso y las mismas comprobaciones.
 
 ## Arrancar
@@ -17,7 +17,7 @@ ATENEA_URL=https://atenea.ejemplo.com node mcp/bin/atenea-mcp            # stdio
 ATENEA_URL=https://atenea.ejemplo.com node mcp/bin/atenea-mcp --http     # HTTP en 127.0.0.1:8793/mcp
 ```
 
-La configuración es la misma que la del comando (`../comando/README.md`): `ATENEA_URL` y la clave en `ATENEA_CLAVE` o en
+La configuración es la misma que la del comando (`../README.md`): `ATENEA_URL` y la clave en `ATENEA_CLAVE` o en
 `~/.config/atenea/clave` (0600). Además:
 
 | Variable | Qué es |
@@ -134,7 +134,7 @@ npm test             # sin ATENEA_PIEZAS: las de siempre (contra la puerta de ju
 npm run comprobar    # tsc: los tipos
 ```
 
-Las de siempre (`pruebas/mcp.test.ts`) son contra la puerta de juguete de `../comando/pruebas/puerta-juguete.ts` (en 127.0.0.1, sin
+Las de siempre (`pruebas/mcp.test.ts`) son contra la puerta de juguete de `../pruebas/puerta-juguete.ts` (en 127.0.0.1, sin
 servicios reales).
 
 **Con un cliente de verdad y las piezas de verdad** (`pruebas/real.test.ts`): el cliente del SDK oficial de MCP (`@modelcontextprotocol/sdk`,
@@ -152,4 +152,4 @@ ATENEA_PIEZAS=/una/carpeta/tuya npm test                  # ~25 s
 ```
 
 **El paquete no se publica** (`private`): se instala por ruta (`npm install ./mcp`), que deja un enlace al repo y así encuentra
-`../comando/src`. Publicarlo tal cual no funcionaría: `npm pack` solo lleva `mcp/`, y sus módulos importan de `comando/`.
+`../src`. Publicarlo tal cual no funcionaría: `npm pack` solo lleva `mcp/`, y sus módulos importan de `../src`.

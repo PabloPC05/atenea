@@ -3,9 +3,9 @@
 // De la tabla de capacidades a herramientas de MCP: el mismo nombre, la misma descripción, el mismo permiso y un esquema
 // JSON sacado de los mismos parámetros que lee el comando. Nada se declara dos veces.
 
-import { ACCIONES, type Accion, type Permiso } from "../../comando/src/capacidades.ts";
-import { enteroValido, errorDeEntero, type Entrada } from "../../comando/src/opciones.ts";
-import { CODIGOS, Fallo } from "../../comando/src/errores.ts";
+import { ACCIONES, type Accion, type Permiso } from "../../src/capacidades.ts";
+import { enteroValido, errorDeEntero, type Entrada } from "../../src/opciones.ts";
+import { CODIGOS, Fallo } from "../../src/errores.ts";
 
 export type Herramienta = {
 	nombre: string;

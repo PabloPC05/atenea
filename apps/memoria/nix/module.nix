@@ -1,4 +1,3 @@
-self:
 {
   config,
   lib,
@@ -33,7 +32,7 @@ let
 
     package = mkOption {
       type = types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      default = pkgs.callPackage ./package.nix { };
       description = "The cli-memoria package.";
     };
 

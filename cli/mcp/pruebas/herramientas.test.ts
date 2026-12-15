@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { ACCIONES } from "../../comando/src/capacidades.ts";
+import { ACCIONES } from "../../src/capacidades.ts";
 import { entradaDe, herramientas, paraAgente, TOCAN_EL_DISCO } from "../src/herramientas.ts";
 
 const accion = (herramienta: string) => Object.values(ACCIONES).find((candidata) => candidata.herramienta === herramienta)!;
