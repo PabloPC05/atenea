@@ -1,0 +1,64 @@
+/*
+ * La hoja de estilo del correo, dentro de su `iframe`. Va aparte y se enlaza (mismo origen) porque la CSP de la suite
+ * (`style-src 'self'`) no deja estilos en línea: un `<style>` propio o los `style="…"` del correo no se aplicarían. Así el
+ * correo se lee bien sin dejar que el correo traiga CSS.
+ *
+ * La etiqueta `<style>` del correo se tira al sanearlo (no se puede usar) y sus `style="…"` también: lo que quede se ve con
+ * esto, que es sobrio a propósito.
+ */
+
+html {
+  color-scheme: light;
+  background: #fff;
+}
+
+body {
+  margin: 0;
+  padding: .6rem .9rem 1rem;
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: #16161a;
+  background: #fff;
+  overflow-wrap: break-word;
+}
+
+h1, h2, h3, h4 { line-height: 1.25; margin: .8em 0 .4em; }
+h1 { font-size: 1.25rem; }
+h2 { font-size: 1.12rem; }
+h3 { font-size: 1.02rem; }
+
+p { margin: 0 0 .75em; }
+ul, ol { margin: 0 0 .75em; padding-left: 1.4em; }
+li { margin: .15em 0; }
+
+a { color: #1d5f9b; }
+
+img { max-width: 100%; height: auto; }
+
+blockquote {
+  margin: .5em 0;
+  padding: .1em 0 .1em .8em;
+  border-left: 3px solid #d8d8d2;
+  color: #4a4a46;
+}
+
+table { border-collapse: collapse; }
+td, th { padding: .2em .35em; vertical-align: top; }
+
+hr { border: 0; border-top: 1px solid #d8d8d2; margin: 1em 0; }
+
+pre, code { font-family: ui-monospace, "SFMono-Regular", monospace; font-size: .9em; }
+pre { white-space: pre-wrap; background: #f4f4f2; padding: .6em; border-radius: .3em; overflow-x: auto; }
+
+/* Un texto sin formato, con sus párrafos. */
+.texto-plano { white-space: pre-wrap; }
+
+/* El aviso de las imágenes que no se cargan (para no avisar a nadie al abrir el correo). */
+.imagenes-ocultas {
+  display: block;
+  border: 1px dashed #d8d8d2;
+  border-radius: .3em;
+  padding: .45em .6em;
+  color: #5d5d58;
+  font-size: .85em;
+  margin: .35em 0;
+}

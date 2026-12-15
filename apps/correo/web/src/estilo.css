@@ -1,0 +1,767 @@
+/*
+ * El aspecto de la suite (las mismas variables de color que la puerta, `puerta/src/web/estilo.ts`, copiadas tal cual) y lo que
+ * añade la web de Correo: el lateral, la lista, la lectura, el diálogo de escribir, las cuentas y los ajustes.
+ *
+ * Sin fuentes ni nada de fuera: la tipografía del sistema. Del móvil (360 px) al escritorio. El foco siempre se ve.
+ *
+ * Ojo: nada de `style="…"` en el marcado. La CSP de la suite (`style-src 'self'`) no deja estilos en línea; el color de cada
+ * cuenta va con su clase de la paleta (`tono-0` … `tono-7`).
+ */
+
+:root {
+  color-scheme: light dark;
+  --fondo: #fbfbfa;
+  --texto: #1d1d1b;
+  --suave: #5d5d58;
+  --borde: #d8d8d2;
+  --acento: #2d5f4f;
+  --aviso: #8a2d2d;
+  --estrella: #946200;
+
+  /* Los ocho colores de las cuentas: los mismos en la web y en las apps de Apple. */
+  --tono-0: #2978db;
+  --tono-1: #1a9973;
+  --tono-2: #d1591f;
+  --tono-3: #8c40b8;
+  --tono-4: #cc2e59;
+  --tono-5: #597333;
+  --tono-6: #1f8ca6;
+  --tono-7: #73738c;
+
+  --lateral-ancho: 15.5rem;
+  --lista-ancho: 24rem;
+  --radio: .45rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fondo: #16161a;
+    --texto: #ecece8;
+    --suave: #a5a59f;
+    --borde: #33333a;
+    --acento: #7fc4a8;
+    --aviso: #e08c8c;
+    --estrella: #e3b341;
+
+    --tono-0: #6fa8f0;
+    --tono-1: #59c9a6;
+    --tono-2: #e8894b;
+    --tono-3: #bd8ce0;
+    --tono-4: #ee7c97;
+    --tono-5: #a3bf6f;
+    --tono-6: #66bdd1;
+    --tono-7: #a9a9bf;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--fondo);
+  color: var(--texto);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+[hidden] { display: none !important; }
+
+a { color: var(--acento); }
+
+:focus-visible {
+  outline: 2px solid var(--acento);
+  outline-offset: 2px;
+  border-radius: .2rem;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button {
+  cursor: pointer;
+  border: 1px solid var(--borde);
+  background: transparent;
+  color: inherit;
+  border-radius: var(--radio);
+  padding: .35rem .6rem;
+}
+button:hover:not(:disabled) { border-color: var(--acento); }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed="true"] { border-color: var(--acento); color: var(--acento); }
+
+.boton--principal {
+  background: var(--acento);
+  border-color: var(--acento);
+  color: var(--fondo);
+  font-weight: 600;
+}
+.boton--principal:hover:not(:disabled) { filter: brightness(1.08); }
+/* Un botón principal que no se puede pulsar todavía se lee igual: apagado, pero con su texto a la vista. */
+.boton--principal:disabled {
+  opacity: 1;
+  background: rgba(127, 127, 127, .18);
+  border-color: var(--borde);
+  color: var(--suave);
+}
+
+/* Un botón que parece un enlace (para lo pequeño: «Añadir Cc o Cco»). */
+.boton--enlace {
+  border: 0;
+  padding: .1rem 0;
+  color: var(--acento);
+  text-decoration: underline;
+}
+
+input::placeholder, textarea::placeholder { font-style: italic; }
+
+/* Los botones que son enlaces («Responder», «Escribir», «Volver»): con el mismo cuerpo que un botón y sin subrayado, que si no
+   parecen texto suelto al lado de los de verdad. */
+a.boton--principal,
+a.boton--secundario {
+  display: inline-flex;
+  align-items: center;
+  padding: .35rem .6rem;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  color: inherit;
+  text-decoration: none;
+}
+a.boton--principal { border-color: var(--acento); color: var(--fondo); }
+/* Estando ya en la pantalla de «Escribir», el botón no se queda como si hubiera que pulsarlo. */
+a.boton--principal[aria-current] { background: transparent; color: var(--acento); }
+a.boton--secundario:hover, a.boton--principal:hover { filter: brightness(1.08); }
+a.boton--secundario:hover { border-color: var(--acento); }
+
+/* --- la estructura ------------------------------------------------------------------------------------------------ */
+
+.app {
+  display: grid;
+  grid-template-columns: var(--lateral-ancho) 1fr;
+  min-height: 100vh;
+}
+
+.lateral {
+  border-right: 1px solid var(--borde);
+  padding: .8rem .6rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  position: sticky;
+  top: 0;
+  max-height: 100vh;
+  overflow-y: auto;
+}
+
+.lateral__marca {
+  display: flex;
+  align-items: baseline;
+  gap: .4rem;
+  padding: .2rem .5rem .5rem;
+}
+.lateral__marca strong { font-size: 1.05rem; letter-spacing: .01em; }
+.lateral__marca span { color: var(--suave); font-size: .8rem; }
+.lateral__logo { color: inherit; text-decoration: none; }
+.lateral__logo:hover strong { text-decoration: underline; }
+/* El salto a las otras apps: pequeño, al lado del nombre de esta; sin ellas no existe y no deja hueco. */
+.lateral__apps { display: flex; gap: .5rem; margin-left: .25rem; }
+.lateral__apps a { color: var(--suave); font-size: .8rem; text-decoration: underline; text-underline-offset: 2px; }
+.lateral__apps a:hover { color: inherit; }
+/* El botón de plegar el lateral solo tiene sentido cuando la ventana es estrecha (el CSS de abajo, en la consulta del móvil). */
+.lateral__cerrar { margin-left: auto; }
+
+.principal {
+  display: grid;
+  grid-template-columns: var(--lista-ancho) 1fr;
+  min-height: 100vh;
+  min-width: 0;
+}
+.principal--sola { grid-template-columns: 1fr; }
+
+.centro {
+  border-right: 1px solid var(--borde);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.derecha { min-width: 0; }
+
+/* --- el lateral --------------------------------------------------------------------------------------------------- */
+
+.buscador {
+  display: flex;
+  gap: .3rem;
+  align-items: center;
+  padding: 0 .2rem .4rem;
+}
+.buscador input {
+  flex: 1;
+  min-width: 0;
+  padding: .4rem .55rem;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: transparent;
+}
+.buscador kbd { color: var(--suave); }
+
+.buscador--pagina { padding: .7rem .9rem; max-width: 40rem; }
+.buscador--pagina input { padding: .5rem .65rem; }
+
+.nav { list-style: none; margin: 0; padding: 0; }
+.nav__fila {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  width: 100%;
+  padding: .35rem .5rem;
+  border: 0;
+  border-radius: var(--radio);
+  text-align: left;
+  color: inherit;
+  text-decoration: none;
+  font-size: .95rem;
+}
+.nav__fila:hover { background: rgba(127, 127, 127, .12); }
+.nav__fila[aria-current="page"] { background: rgba(127, 127, 127, .18); font-weight: 600; }
+.nav__fila--cuenta { font-weight: 600; margin-top: .5rem; }
+.nav__flecha { color: var(--suave); font-size: .8rem; min-width: 1.75rem; padding-left: 0; padding-right: 0; }
+.nav__nombre { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav__carpeta { padding-left: 1.5rem; font-size: .9rem; }
+.nav__noLeidos {
+  font-variant-numeric: tabular-nums;
+  color: var(--suave);
+  font-size: .82rem;
+}
+.nav__fila[aria-current="page"] .nav__noLeidos { color: inherit; }
+
+.punto {
+  width: .6rem;
+  height: .6rem;
+  border-radius: 50%;
+  flex: none;
+  background: var(--color-cuenta, var(--suave));
+}
+
+.tono-0 { --color-cuenta: var(--tono-0); }
+.tono-1 { --color-cuenta: var(--tono-1); }
+.tono-2 { --color-cuenta: var(--tono-2); }
+.tono-3 { --color-cuenta: var(--tono-3); }
+.tono-4 { --color-cuenta: var(--tono-4); }
+.tono-5 { --color-cuenta: var(--tono-5); }
+.tono-6 { --color-cuenta: var(--tono-6); }
+.tono-7 { --color-cuenta: var(--tono-7); }
+
+.lateral__pie {
+  margin-top: auto;
+  padding-top: .8rem;
+  border-top: 1px solid var(--borde);
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+}
+
+/* --- la lista ------------------------------------------------------------------------------------------------------ */
+
+.barra {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  flex-wrap: nowrap;
+  padding: .5rem .7rem;
+  border-bottom: 1px solid var(--borde);
+  position: sticky;
+  top: 0;
+  background: var(--fondo);
+  z-index: 2;
+}
+.barra h1, .barra h2 { font-size: 1rem; margin: 0; font-weight: 600; }
+/* Lo que solo hace falta en el móvil: abrir las carpetas y volver a la lista. En escritorio no se ven. */
+.barra__menu, .barra__volver, .barra--lectura { display: none; }
+.barra__menu {
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  margin: -.3rem 0 -.3rem -.4rem;
+  padding: 0;
+  border: 0;
+}
+.barra__volver { align-items: center; min-height: 2.5rem; padding: 0 .4rem; color: inherit; text-decoration: none; font-weight: 600; }
+.barra__cuenta { color: var(--suave); font-size: .85rem; display: inline-flex; gap: .3rem; align-items: center; min-width: 0; overflow: hidden; white-space: nowrap; }
+.barra__cuenta .punto { flex: none; }
+.barra__cuenta-nombre { overflow: hidden; text-overflow: ellipsis; }
+.barra h1 { white-space: nowrap; }
+.barra__hueco { flex: 1; }
+.barra__cuantos { color: var(--suave); font-size: .82rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.lista { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+.lista__fila {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  border-bottom: 1px solid var(--borde);
+}
+.lista__fila--foco { background: rgba(127, 127, 127, .12); }
+.lista__laterales {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: .15rem .05rem .15rem .35rem;
+}
+/* Los controles de cada fila, con un blanco de pulsación decente (24 px como mínimo). */
+.lista__casilla {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  cursor: pointer;
+}
+.lista__laterales input[type="checkbox"] { margin: 0; width: 1.05rem; height: 1.05rem; }
+.lista__enlace {
+  display: flex;
+  flex-direction: column;
+  gap: .1rem;
+  min-width: 0;
+  padding: .35rem .7rem .45rem .35rem;
+  color: inherit;
+  text-decoration: none;
+  border-left: 3px solid transparent;
+}
+.lista__enlace:hover { background: rgba(127, 127, 127, .08); }
+.lista__enlace[aria-current] { background: rgba(127, 127, 127, .16); }
+.lista__enlace--noLeido { border-left-color: var(--color-cuenta, var(--acento)); }
+.lista__linea { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+.lista__linea .lista__quien { flex: 1; }
+.lista__quien {
+  display: flex;
+  align-items: baseline;
+  gap: .4rem;
+  min-width: 0;
+  font-size: .9rem;
+}
+.lista__nombre {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Cuántos mensajes tiene la conversación. */
+.lista__contador {
+  flex: none;
+  min-width: 1.25rem;
+  padding: 0 .3rem;
+  border-radius: 1rem;
+  background: rgba(127, 127, 127, .2);
+  color: var(--suave);
+  font-size: .72rem;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.lista__fecha { color: var(--suave); font-size: .78rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lista__asunto {
+  font-size: .92rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lista__extracto {
+  color: var(--suave);
+  font-size: .84rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lista__enlace--noLeido .lista__quien,
+.lista__enlace--noLeido .lista__asunto { font-weight: 700; }
+.lista__marca {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  line-height: 1;
+  color: var(--suave);
+  font-size: 1.05rem;
+}
+.lista__marca[aria-pressed="true"] { color: var(--estrella); }
+/* El nombre de la cuenta va en el gris de siempre (se lee bien) y su color, en el puntito de delante. */
+.lista__cuentaNombre {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  color: var(--suave);
+  font-size: .76rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lista__adjunto { flex: none; color: var(--suave); align-self: center; }
+.lista__fila--simple { grid-template-columns: 1fr; }
+
+/* Mientras carga: filas grises en el sitio de las de verdad. */
+.esqueleto { overflow: hidden; }
+.esqueleto__fila {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding: .75rem .9rem;
+  border-bottom: 1px solid var(--borde);
+}
+.esqueleto__linea {
+  display: block;
+  height: .7rem;
+  width: 100%;
+  border-radius: .35rem;
+  background: rgba(127, 127, 127, .2);
+  animation: latido 1.4s ease-in-out infinite;
+}
+.esqueleto__linea--corta { width: 38%; }
+.esqueleto__linea--media { width: 70%; }
+.esqueleto__linea--titulo { height: 1.2rem; width: 60%; }
+.esqueleto--lectura { display: flex; flex-direction: column; gap: .7rem; padding: 1rem .9rem; }
+@keyframes latido { 50% { opacity: .45; } }
+
+.seleccion {
+  display: flex;
+  gap: .3rem;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: .45rem .7rem;
+  border-bottom: 1px solid var(--borde);
+  background: rgba(127, 127, 127, .07);
+}
+.seleccion__texto { font-size: .88rem; color: var(--suave); }
+
+/* --- la lectura --------------------------------------------------------------------------------------------------- */
+
+.lectura { display: flex; flex-direction: column; min-height: 100vh; }
+.lectura__cabecera { padding: .7rem .9rem .5rem; border-bottom: 1px solid var(--borde); }
+.lectura__asunto { margin: 0 0 .3rem; font-size: 1.2rem; line-height: 1.3; }
+.lectura__cuenta { display: inline-flex; align-items: center; gap: .3rem; }
+.lectura__volver { padding: .6rem .9rem; margin: 0; }
+.lectura__meta { color: var(--suave); font-size: .85rem; display: flex; flex-wrap: wrap; gap: .2rem .6rem; align-items: center; }
+.lectura__acciones { display: flex; gap: .3rem; flex-wrap: wrap; margin-top: .5rem; }
+
+.mensaje { border-bottom: 1px solid var(--borde); }
+.mensaje__cabecera {
+  display: flex;
+  gap: .5rem;
+  align-items: baseline;
+  padding: .45rem .9rem;
+  background: rgba(127, 127, 127, .05);
+  flex-wrap: wrap;
+}
+.mensaje__cabecera h3 { font-size: .92rem; margin: 0; font-weight: 600; }
+.mensaje__fecha { color: var(--suave); font-size: .8rem; white-space: nowrap; }
+.mensaje__de { display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.mensaje__quien { font-weight: 600; }
+.mensaje__direccion { color: var(--suave); font-size: .8rem; font-weight: 400; overflow-wrap: anywhere; }
+/* Un mensaje plegado: una fila con quién, lo primero que dice y cuándo. */
+.mensaje--plegado { background: transparent; }
+.mensaje__resumen {
+  display: grid;
+  grid-template-columns: minmax(6rem, 12rem) 1fr auto;
+  gap: .7rem;
+  align-items: baseline;
+  width: 100%;
+  padding: .5rem .9rem;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+}
+.mensaje__resumen:hover { background: rgba(127, 127, 127, .08); }
+.mensaje__resumen .mensaje__quien { font-weight: 600; font-size: .9rem; }
+.mensaje__extracto { color: var(--suave); font-size: .86rem; }
+.mensaje__resumen .mensaje__quien, .mensaje__extracto { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.mensaje__para { color: var(--suave); font-size: .78rem; }
+.mensaje__cuerpo { padding: .2rem .9rem .9rem; }
+
+.cuerpo-correo { display: flex; flex-direction: column; gap: .4rem; }
+/* El correo es un papel claro dentro de la web, también en oscuro (así lo hizo quien lo mandó): con su borde y sus esquinas, para
+   que se vea que es a propósito. Su alto lo pone la web al medirlo; hasta entonces, este. */
+.iframe-correo {
+  width: 100%;
+  height: 8rem;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: #fff;
+  color: #000;
+  display: block;
+}
+.iframe-correo--esperando { visibility: hidden; }
+
+.aviso-imagenes {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--suave);
+  font-size: .85rem;
+}
+
+/* Un correo de solo texto, sin marco: con los colores de la web. */
+.texto-plano {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.cita { margin: .6rem 0 0; }
+.cita summary { color: var(--suave); cursor: pointer; font-size: .85rem; }
+.cita pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+  color: var(--suave);
+  border-left: 3px solid var(--borde);
+  padding-left: .7rem;
+  margin: .4rem 0 0;
+}
+
+.adjuntos { list-style: none; margin: .6rem 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: .4rem; }
+.adjuntos li {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  gap: .4rem;
+  align-items: center;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  padding: .25rem .5rem;
+  font-size: .84rem;
+}
+
+.enlaces-correo { margin-top: .6rem; font-size: .85rem; }
+.enlaces-correo ul { margin: .2rem 0 0; padding-left: 1.1rem; }
+.enlaces-correo a { word-break: break-all; }
+
+.cita-id {
+  display: flex;
+  gap: .4rem;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: .82rem;
+  color: var(--suave);
+  border-top: 1px dashed var(--borde);
+  padding: .6rem .9rem 1.2rem;
+}
+.cita-id code { font-family: ui-monospace, monospace; color: var(--texto); overflow-wrap: anywhere; }
+
+/* --- escribir ----------------------------------------------------------------------------------------------------- */
+
+.formulario { padding: .9rem; display: flex; flex-direction: column; gap: .6rem; max-width: 52rem; }
+.formulario h1 { font-size: 1.15rem; margin: 0; }
+.formulario h2 { font-size: 1.02rem; margin: .4rem 0 0; }
+.redaccion__copias { margin: -.2rem 0 0; font-size: .86rem; }
+
+.campo { display: flex; flex-direction: column; gap: .2rem; }
+.campo > span { font-size: .82rem; color: var(--suave); }
+.campo input, .campo select, .campo textarea {
+  padding: .45rem .55rem;
+  border: 1px solid var(--borde);
+  border-radius: var(--radio);
+  background: transparent;
+  width: 100%;
+}
+.campo textarea { min-height: 16rem; resize: vertical; font-family: inherit; }
+.campo--mitad { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
+
+.redaccion__pie { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.redaccion__pista { color: var(--suave); font-size: .8rem; }
+
+.franja {
+  border-left: 3px solid var(--acento);
+  background: rgba(127, 127, 127, .08);
+  padding: .5rem .7rem;
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: .9rem;
+}
+.franja--error { border-left-color: var(--aviso); color: var(--aviso); }
+.franja__cuenta { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+/* --- cuentas, ajustes y ayuda ------------------------------------------------------------------------------------- */
+
+.tarjetas { display: flex; flex-direction: column; gap: .6rem; padding: .9rem; max-width: 52rem; }
+.tarjetas h2 { font-size: 1.02rem; margin: .5rem 0 0; }
+.tarjetas > p { margin: 0; }
+.tarjetas .tarjeta__meta { font-size: .86rem; }
+.tarjetas .vacio { padding: .4rem 0; }
+.tarjeta { border: 1px solid var(--borde); border-radius: var(--radio); padding: .7rem .8rem; }
+.tarjeta__cabecera { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.tarjeta__cabecera strong { font-size: .98rem; }
+.tarjeta__meta { color: var(--suave); font-size: .82rem; }
+.tarjeta__acciones { display: flex; gap: .35rem; flex-wrap: wrap; margin-top: .5rem; }
+
+table.tabla { border-collapse: collapse; width: 100%; font-size: .88rem; }
+table.tabla th, table.tabla td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid var(--borde); vertical-align: top; }
+table.tabla th { color: var(--suave); font-weight: 600; }
+
+.avisos {
+  position: fixed;
+  left: 50%;
+  bottom: 1rem;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  z-index: 40;
+  max-width: calc(100vw - 2rem);
+}
+
+.aviso {
+  position: relative;
+  background: var(--texto);
+  color: var(--fondo);
+  border-radius: var(--radio);
+  padding: .55rem .9rem;
+  display: flex;
+  gap: .7rem;
+  align-items: center;
+  max-width: min(32rem, calc(100vw - 2rem));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .25);
+  font-size: .9rem;
+}
+.aviso--error { background: var(--aviso); color: #fff; }
+.aviso button { border-color: currentColor; color: inherit; padding: .1rem .45rem; }
+
+.dialogo {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, .45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 50;
+}
+.dialogo__caja {
+  background: var(--fondo);
+  border: 1px solid var(--borde);
+  border-radius: .6rem;
+  padding: 1rem 1.1rem;
+  width: min(38rem, 100%);
+  max-height: 85vh;
+  overflow-y: auto;
+}
+.dialogo__caja h2 { margin-top: 0; font-size: 1.05rem; }
+.dialogo__caja dl { display: grid; grid-template-columns: auto 1fr; gap: .3rem .8rem; margin: 0; }
+.dialogo__caja dt { font-weight: 600; }
+.dialogo__caja dd { margin: 0; color: var(--suave); }
+
+.vacio, .cargando {
+  color: var(--suave);
+  padding: 1.4rem .9rem;
+  font-size: .9rem;
+}
+.vacio h2 { font-size: 1rem; color: var(--texto); margin: 0 0 .3rem; }
+
+.solo-lectores { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+kbd {
+  font-family: ui-monospace, monospace;
+  font-size: .78rem;
+  border: 1px solid var(--borde);
+  border-bottom-width: 2px;
+  border-radius: .25rem;
+  padding: 0 .25rem;
+  color: var(--suave);
+}
+
+/* --- del móvil al escritorio -------------------------------------------------------------------------------------- */
+
+@media (max-width: 68rem) {
+  :root { --lista-ancho: 21rem; --lateral-ancho: 13.5rem; }
+}
+
+/* En el móvil, un panel a la vez: las carpetas son un panel que se abre desde la barra de arriba (que es de una sola línea), la
+   lectura ocupa la pantalla cuando hay un correo abierto y «Escribir» flota abajo a la derecha. */
+@media (max-width: 52rem) {
+  .app { grid-template-columns: 1fr; }
+  .lateral {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(19rem, 86vw);
+    height: 100dvh;
+    max-height: none;
+    z-index: 30;
+    background: var(--fondo);
+    border-right: 1px solid var(--borde);
+    box-shadow: 0 0 2rem rgba(0, 0, 0, .3);
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition: transform .2s ease, visibility 0s linear .2s;
+  }
+  .lateral--abierto { transform: none; visibility: visible; transition: transform .2s ease; }
+  .lateral__velo { position: fixed; inset: 0; z-index: 29; background: rgba(0, 0, 0, .4); }
+  .lateral__marca { align-items: center; }
+  .lateral__cerrar { margin-left: auto; }
+  a.lateral__escribir { display: none; }
+  .barra__menu { display: inline-flex; }
+  .barra--lectura { display: flex; }
+  .barra__volver { display: inline-flex; }
+  .principal { grid-template-columns: 1fr; }
+  .principal--lectura .centro { display: none; }
+  .principal--lista .derecha { display: none; }
+  .centro { border-right: 0; padding-bottom: 5rem; }
+  .lectura { min-height: auto; padding-bottom: 5rem; }
+  .formulario, .tarjetas { padding: .7rem; }
+  .campo--mitad { grid-template-columns: 1fr; }
+  .mensaje__resumen { grid-template-columns: 1fr auto; }
+  .mensaje__resumen .mensaje__extracto { grid-column: 1 / -1; grid-row: 2; }
+  a.fab {
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: .45rem;
+    padding: .75rem 1.1rem;
+    border-radius: 1.8rem;
+    box-shadow: 0 .3rem 1rem rgba(0, 0, 0, .3);
+    font-size: 1rem;
+  }
+  .avisos { bottom: 4.8rem; }
+}
+
+/* En pantallas anchas no hay panel de carpetas que cerrar ni botón flotante. */
+@media (min-width: 52.01rem) {
+  .lateral__cerrar, a.fab, .lateral__velo { display: none; }
+}
+
+/* Con dedo: blancos de pulsación grandes. */
+@media (pointer: coarse) {
+  .lista__casilla, .lista__marca { min-width: 2.75rem; min-height: 2.75rem; }
+  .lista__laterales input[type="checkbox"] { width: 1.25rem; height: 1.25rem; }
+  .nav__fila, .nav__flecha { min-height: 2.5rem; }
+  button, a.boton--secundario, a.boton--principal { min-height: 2.5rem; }
+}
+
+/* «Saltar al contenido»: solo aparece al tabular, para quien no quiere pasar por todo el lateral. */
+.saltar {
+  position: absolute;
+  left: .5rem;
+  top: -4rem;
+  z-index: 60;
+  padding: .5rem .8rem;
+  border-radius: var(--radio);
+  background: var(--texto);
+  color: var(--fondo);
+}
+.saltar:focus { top: .5rem; }
+#principal:focus { outline: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+.barra__flecha { font-size: 1.4rem; line-height: 1; margin-right: .35rem; }
+
+/* Un adjunto con un nombre larguísimo se parte donde haga falta en vez de ensanchar la pantalla. */
+.adjuntos li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+
+a.nav__nombre { display: block; min-height: 1.75rem; line-height: 1.75rem; }

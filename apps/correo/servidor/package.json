@@ -1,0 +1,15 @@
+{
+  "name": "atenea-correo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "El servidor de correo de Atenea: todas las cuentas en una bandeja, con copia local y la API del contrato común.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node servidor.mjs",
+    "test": "node --test prueba/*.test.mjs"
+  }
+}

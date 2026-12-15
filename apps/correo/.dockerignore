@@ -1,0 +1,20 @@
+# Lo que no hace falta mandar para construir la imagen: lo que se genera, lo que es de la máquina y los datos.
+.git
+.gitignore
+docs
+result
+result-*
+**/*.db
+**/*.db-wal
+**/*.db-shm
+secretos
+datos
+envios
+node_modules
+*.log
+
+# La web: se construye dentro de la imagen (etapa `web`), así que no se manda lo generado ni las dependencias de la máquina.
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
