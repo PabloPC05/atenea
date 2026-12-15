@@ -1,0 +1,16 @@
+# Lo de los avisos al iPhone, aparte: la clave .p8 de APNs (contrato §8). El `docker-compose.yml` no la monta ni le pasa la
+# ruta a la puerta, para que arranque igual sin ella; con la .p8 en `secretos/apns-clave.p8`, se levanta así:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.apns.yml up -d --build
+#
+# Solo la puerta habla con Apple, y la clave entra por un único archivo montado de solo lectura: no se monta la carpeta de
+# secretos entera, para que la puerta no vea los demás. La puerta lee la ruta de `ATENEA_APNS_CLAVE`, y además su
+# `puerta.json` tiene que llevar el bloque «avisos» (equipo, keyId y tema): sin él, la puerta no manda avisos aunque la
+# clave esté.
+
+services:
+  puerta:
+    environment:
+      ATENEA_APNS_CLAVE: /run/secretos/apns-clave.p8
+    volumes:
+      - ${ATENEA_SECRETOS:-./secretos}/apns-clave.p8:/run/secretos/apns-clave.p8:ro
