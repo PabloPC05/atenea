@@ -339,12 +339,21 @@ registrar({
 			tipo: "texto",
 			descripcion:
 				"el cursor de la página siguiente (el `siguiente` de la búsqueda anterior, que sale en --json y en un aviso). Sin --en vale el de la búsqueda juntada; con --en de una sola parte, el de esa parte"
+		},
+		{
+			nombre: "subcadena",
+			tipo: "bool",
+			descripcion: "buscar el texto como subcadena (general, por dentro de las cabeceras y el cuerpo) en vez de por palabras; solo con --en correo"
 		}
 	],
 	peticiones: (entrada) => {
 		const limite = entero(entrada.op, "limite");
 		const despues = texto(entrada.op, "despues");
+		const subcadena = si(entrada.op, "subcadena");
 		const partes = lista(entrada.op, "en");
+		if (subcadena && (!partes || [...new Set(partes)].join(",") !== "correo")) {
+			throw new Fallo("--subcadena solo vale en la búsqueda de correo: pásalo con «--en correo»", CODIGOS.uso);
+		}
 		if (!partes) {
 			return [{ metodo: "GET", ruta: "/api/v1/buscar", consulta: { q: entrada.pos, limite, despues } }];
 		}
@@ -363,7 +372,7 @@ registrar({
 		return unicas.map((parte) => ({
 			metodo: "GET" as const,
 			ruta: `/api/v1/${parte}/buscar`,
-			consulta: { q: entrada.pos, limite, despues }
+			consulta: { q: entrada.pos, limite, despues, ...(subcadena ? { subcadena: "1" } : {}) }
 		}));
 	},
 	formatear: (respuestas, entrada) => {

@@ -248,7 +248,14 @@ export async function crearServicio({ config = configuracion(), log = config.log
             }, config.enviosMs);
             relojEnvios.unref?.();
         }
-        relojLimpieza = setInterval(() => almacen.limpiarEventos(), 24 * 60 * 60_000);
+        relojLimpieza = setInterval(() => {
+            try {
+                const podado = almacen.mantenimiento();
+                if (podado.eventos || podado.cola || podado.idempotencia) log("mantenimiento del almacén", podado);
+            } catch (e) {
+                log("el mantenimiento del almacén falló", { error: e.message });
+            }
+        }, 24 * 60 * 60_000);
         relojLimpieza.unref?.();
         api.arrancar();
         log("atenea-correo en marcha", {

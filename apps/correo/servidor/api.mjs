@@ -61,6 +61,9 @@ function estadoDe(e) {
 /** ¿Quien pide es un navegador que espera una página (`Accept: text/html`)? Una llamada de API pide JSON o cualquier cosa. */
 const pideHtml = req => /(^|,)\s*text\/html\s*(;|,|$)/i.test(String(req?.headers?.accept ?? ""));
 
+/** ¿La petición pide la búsqueda general por subcadena (`?subcadena=1`) en vez de la estricta de palabras? */
+const esSubcadena = url => /^(1|true|si|sí)$/i.test(String(url.searchParams.get("subcadena") ?? ""));
+
 /** El código corto de un fallo (el que traiga, o uno por el número). */
 const codigoDe = e => (baseOcupada(e) ? "ocupada" : (e?.codigoTexto ?? (e?.codigo === 3 ? "no_se_puede" : e?.codigo === 2 ? "peticion_mal" : "error")));
 
@@ -405,7 +408,9 @@ export function crearApi({
                 const q = url.searchParams.get("q") ?? "";
                 const r = await llamar("buscar", {
                     consulta: q, limite, con_total: true, despues: cursorLeido(url.searchParams.get("despues")),
-                    ...(url.searchParams.get("cuenta") ? { cuenta: url.searchParams.get("cuenta") } : {})
+                    ...(url.searchParams.get("cuenta") ? { cuenta: url.searchParams.get("cuenta") } : {}),
+                    // La búsqueda general (subcadena, por las cabeceras y el cuerpo descomprimido) en vez de la estricta de palabras.
+                    ...(esSubcadena(url) ? { subcadena: true } : {})
                 }, contexto);
                 return json(res, 200, {
                     total: r.total ?? r.correos?.length ?? 0,
@@ -424,7 +429,8 @@ export function crearApi({
                     carpeta: url.searchParams.get("carpeta") ?? undefined,
                     cuenta: url.searchParams.get("cuenta") ?? undefined,
                     desde: url.searchParams.get("desde") ?? undefined,
-                    hasta: url.searchParams.get("hasta") ?? undefined
+                    hasta: url.searchParams.get("hasta") ?? undefined,
+                    ...(esSubcadena(url) ? { subcadena: true } : {})
                 }, contexto);
                 return json(res, 200, { correos: r.correos, siguiente: cursorDe(r.siguiente) });
             }

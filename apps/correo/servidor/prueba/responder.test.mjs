@@ -330,7 +330,7 @@ test("el Reply-To llega al sincronizar y responder va a él; con la copia de ant
 
         // Una copia de antes de que se guardara el Reply-To: la columna está a NULL y el cuerpo ya estaba bajado.
         const fila = s.almacen.mensajePorC(con);
-        s.almacen.db.prepare("UPDATE mensajes SET responder_a = NULL, cuerpo_ok = 1, cuerpo_texto = 'Hola' WHERE id = ?").run(fila.id);
+        s.almacen.actualizarMensaje(fila.id, { responder_a: null, cuerpo_ok: 1, cuerpo_texto: "Hola" });
         const otra = await s.motor.llamar("preparar", { id: con, modo: "responder" });
         assert.deepEqual(correos(otra.para), ["soporte@ejemplo.com"], "con la copia sin el Reply-To, responde a quien lo escribió");
         // …y se queda guardado: a la segunda ya no hace falta preguntar al proveedor.

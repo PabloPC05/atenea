@@ -23,6 +23,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { esIdCorreo, idDeCorreo, normalizarMessageId } from "./ids.mjs";
 import { direccionLimpia, limpiarCabecera, nombreDeCabecera, protegerPalabras, textoDeCabecera } from "./mime.mjs";
 
@@ -62,6 +63,47 @@ export const normalizar = texto =>
 
 /** El patrón de un `LIKE` con lo que el usuario escribió: `%` y `_` literales, no comodines (y `ESCAPE '\\'`). */
 const patronLike = texto => `%${String(texto ?? "").replace(/\\/g, "\\\\").replace(/[%_]/g, m => `\\${m}`)}%`;
+
+/**
+ * Comprime un texto a un `BLOB` (gzip, de `node:zlib`: cero dependencias externas y 100 % sin red) para guardarlo en
+ * `mensajes_cuerpo`. `null`/`undefined` se guardan como `NULL` (no hay cuerpo).
+ */
+const comprimirCuerpo = texto => (texto == null ? null : gzipSync(Buffer.from(String(texto), "utf8")));
+
+/** Descomprime un `BLOB` de `mensajes_cuerpo`; `NULL` o un `BLOB` ilegible vuelven `null` (como si no hubiera cuerpo). */
+const descomprimirCuerpo = blob => {
+    if (blob == null) return null;
+    try {
+        return gunzipSync(blob).toString("utf8");
+    } catch {
+        return null;
+    }
+};
+
+/**
+ * El texto que se indexa de un mensaje: las cabeceras y el extracto, y el cuerpo de texto, normalizados (sin acentos y en
+ * minúsculas). Es el asiento de `mensajes_fts` y lo que la búsqueda de palabras consulta.
+ */
+const textoDeIndice = (asunto, de_nombre, de_correo, para, cc, extracto, cuerpo) =>
+    normalizar([asunto, de_nombre, de_correo, para, cc, extracto, cuerpo].filter(Boolean).join("\n"));
+
+/**
+ * De un texto ya normalizado a una consulta de FTS5 de **palabras**: las frases entre comillas se respetan, `palabra*` es un
+ * prefijo y el resto van sueltas (FTS5 las une con AND, en cualquier orden). Los caracteres que FTS5 entiende como operadores se
+ * quitan, para que un texto de fuera no rompa la consulta ni cambie lo que se busca.
+ */
+const consultaFts = texto => {
+    const trozos = [];
+    for (const m of String(texto ?? "").matchAll(/"([^"]*)"|(\S+)/g)) {
+        if (m[1] !== undefined) {
+            trozos.push(`"${m[1].replace(/"/g, '""')}"`);
+        } else if (m[2] !== undefined) {
+            const palabra = m[2].replace(/["'()+:\-]/g, " ").trim();
+            if (palabra) trozos.push(palabra);
+        }
+    }
+    return trozos.join(" ");
+};
 
 /** El id de una carpeta en el id de un mensaje: los 10 primeros del sha1 (el id interno que no sale de la API). */
 export const corto = ruta => createHash("sha1").update(String(ruta)).digest("hex").slice(0, 10);
@@ -240,7 +282,7 @@ const CUENTA_VALIDA = /^[0-9a-f]{4,16}$/;
 /** Los campos de un mensaje, en el orden en que los escriben las sentencias de abajo. */
 const CAMPOS = [
     "id", "cuenta", "hilo", "message_id", "referencias", "en_respuesta", "asunto", "de_nombre", "de_correo", "para", "cc", "cco",
-    "fecha", "extracto", "leido", "destacado", "con_adjuntos", "tamano", "cuerpo_texto", "cuerpo_html", "adjuntos", "carpetas",
+    "fecha", "extracto", "leido", "destacado", "con_adjuntos", "tamano", "adjuntos", "carpetas",
     "ruta", "uid", "gid", "en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam", "cuerpo_ok", "actualizado",
     "id_c", "version", "responder_a"
 ];
@@ -250,6 +292,8 @@ const CAMPOS_LISTA = [
     "id", "id_c", "cuenta", "hilo", "asunto", "de_nombre", "de_correo", "para", "fecha", "extracto", "leido", "destacado",
     "con_adjuntos", "adjuntos", "carpetas", "en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam", "version"
 ];
+/** Los mismos, más `cc`, para el barrido de subcadenas (mira las cabeceras con destinatarios y el cuerpo descomprimido). */
+const CAMPOS_BARRIDO = [...CAMPOS_LISTA, "cc"];
 
 const ESQUEMA = `
     CREATE TABLE IF NOT EXISTS cuentas (
@@ -265,7 +309,7 @@ const ESQUEMA = `
         id TEXT PRIMARY KEY, cuenta TEXT NOT NULL, hilo TEXT NOT NULL, message_id TEXT, referencias TEXT, en_respuesta TEXT,
         asunto TEXT NOT NULL DEFAULT '', de_nombre TEXT, de_correo TEXT, para TEXT, cc TEXT, cco TEXT, fecha INTEGER NOT NULL,
         extracto TEXT NOT NULL DEFAULT '', leido INTEGER NOT NULL DEFAULT 1, destacado INTEGER NOT NULL DEFAULT 0,
-        con_adjuntos INTEGER NOT NULL DEFAULT 0, tamano INTEGER, cuerpo_texto TEXT, cuerpo_html TEXT,
+        con_adjuntos INTEGER NOT NULL DEFAULT 0, tamano INTEGER,
         adjuntos TEXT NOT NULL DEFAULT '[]', carpetas TEXT NOT NULL DEFAULT '[]', ruta TEXT, uid INTEGER, gid TEXT,
         en_bandeja INTEGER NOT NULL DEFAULT 0, en_enviados INTEGER NOT NULL DEFAULT 0, en_borradores INTEGER NOT NULL DEFAULT 0,
         en_papelera INTEGER NOT NULL DEFAULT 0, en_spam INTEGER NOT NULL DEFAULT 0,
@@ -273,6 +317,12 @@ const ESQUEMA = `
         id_c TEXT, version INTEGER NOT NULL DEFAULT 0, responder_a TEXT
     );
     CREATE INDEX IF NOT EXISTS mensajes_fecha ON mensajes(cuenta, fecha DESC);
+    -- El cuerpo de los mensajes, aparte (partición vertical): la tabla de mensajes se queda con lo que se lista y se filtra,
+    -- y el cuerpo de texto y el html viven aquí, comprimidos con gzip (BLOB). Una lista no lee esta tabla: solo lo hace
+    -- leer y el hilo (y la búsqueda por subcadena). Es la misma base, sin trigramas en disco.
+    CREATE TABLE IF NOT EXISTS mensajes_cuerpo (
+        id TEXT PRIMARY KEY, texto BLOB, html BLOB
+    );
     CREATE INDEX IF NOT EXISTS mensajes_hilo ON mensajes(hilo, fecha);
     CREATE INDEX IF NOT EXISTS mensajes_ruta ON mensajes(cuenta, ruta, uid);
     CREATE INDEX IF NOT EXISTS mensajes_gid ON mensajes(cuenta, gid);
@@ -481,20 +531,18 @@ const MIGRACIONES = [
     // 10 → 11: las cabeceras de lo ya guardado, en claro (RFC 2047). Hasta ahora la copia guardaba `de`, `para`, `cc` y `responder_a`
     // **sin decodificar** (`=?UTF-8?B?TWFtw6E=?=`) y el asunto solo se arreglaba al bajar el cuerpo. Se corrigen aquí, **sin volver a
     // bajar el correo**: el asunto, el nombre del remitente, los nombres de las listas de direcciones y los de los adjuntos. Los
-    // `c_` no se tocan (ni `id_c` ni `message_id`: el contrato los fija al entrar). Y se reescribe el índice de búsqueda de todo lo
-    // que ya tenía asiento: tenía el texto codificado (y, desde que se bajaba el cuerpo, sin los destinatarios: se indexaba
-    // «[object Object]»), de modo que «Mamá» no se encontraba.
+    // `c_` no se tocan (ni `id_c` ni `message_id`: el contrato los fija al entrar).
+    //
+    // El índice de búsqueda no se toca aquí: la migración siguiente (11 → 12) lo rehace entero con el tokenizer de palabras, así
+    // que no hace falta reescribirlo dos veces.
     //
     // Una fila que no se entiende se deja como está, y una cabecera mal formada no tira la migración.
     db => {
         const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
-        const necesarias = ["asunto", "de_nombre", "de_correo", "para", "cc", "cco", "responder_a", "adjuntos", "extracto", "cuerpo_texto"];
+        const necesarias = ["asunto", "de_nombre", "de_correo", "para", "cc", "cco", "responder_a", "adjuntos"];
         if (!necesarias.every(c => columnas.has(c))) return;
-        const conFts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'mensajes_fts'").get() !== undefined;
         const leer = db.prepare(`SELECT rowid AS fila, ${necesarias.join(", ")} FROM mensajes WHERE rowid > ? ORDER BY rowid LIMIT 500`);
-        const poner = db.prepare(`UPDATE mensajes SET ${necesarias.slice(0, 8).map(c => `${c} = ?`).join(", ")} WHERE rowid = ?`);
-        const quitarAsiento = conFts ? db.prepare("DELETE FROM mensajes_fts WHERE rowid = ?") : null;
-        const ponerAsiento = conFts ? db.prepare("INSERT INTO mensajes_fts (rowid, texto) VALUES (?, ?)") : null;
+        const poner = db.prepare(`UPDATE mensajes SET ${necesarias.map(c => `${c} = ?`).join(", ")} WHERE rowid = ?`);
         /** Una lista de direcciones guardada: JSON de lista → limpia; cabecera cruda → se parte; `""`/`NULL` → como estaba. */
         const direcciones = valor => {
             if (typeof valor !== "string" || !valor.trim()) return valor;
@@ -523,10 +571,58 @@ const MIGRACIONES = [
                     const cambia = Object.keys(nueva).some(c => nueva[c] !== f[c]);
                     if (cambia) poner.run(nueva.asunto, nueva.de_nombre, nueva.de_correo, nueva.para, nueva.cc, nueva.cco, nueva.responder_a, nueva.adjuntos, f.fila);
                 }
-                if (conFts) {
-                    const v = nueva ?? f;
-                    quitarAsiento.run(f.fila);
-                    ponerAsiento.run(f.fila, normalizar([v.asunto, v.de_nombre, v.de_correo, v.para, v.cc, f.extracto, f.cuerpo_texto].filter(Boolean).join("\n")));
+            }
+        }
+    },
+    // 11 → 12: el cuerpo sale de `mensajes` a `mensajes_cuerpo` (comprimido con gzip) y el índice pasa de trigram a un FTS5 de
+    // palabras (`unicode61 remove_diacritics 2`, contentless). Así la tabla que se lista y se filtra se queda sin los cuerpos (que
+    // no se leen al listar) y la búsqueda de palabras encuentra «IA», «CV» o «PR» —de una a dos letras—, varias palabras en
+    // cualquier orden, frases entre comillas y prefijos (`factur*`).
+    //
+    // - Una base nueva nace ya sin las columnas de cuerpo (`ESQUEMA`) y con su `mensajes_cuerpo` vacío: este paso no tiene nada que
+    //   mover, y su índice FTS5 se crea después, en `abrirAlmacen`, ya con el tokenizer nuevo.
+    // - Una base vieja tiene `cuerpo_texto`/`cuerpo_html` en `mensajes` y un FTS5 de trigram: se copian los cuerpos (comprimiéndolos),
+    //   se quitan las columnas y se rehace el índice de palabras, con el cuerpo ya leído de `mensajes_cuerpo`.
+    db => {
+        db.exec(`CREATE TABLE IF NOT EXISTS mensajes_cuerpo (
+            id TEXT PRIMARY KEY, texto BLOB, html BLOB
+        )`);
+        const columnas = new Set(db.prepare("PRAGMA table_info(mensajes)").all().map(c => c.name));
+        const tieneCuerpo = columnas.has("cuerpo_texto") || columnas.has("cuerpo_html");
+        if (tieneCuerpo) {
+            const leer = db.prepare("SELECT rowid AS fila, id, cuerpo_texto, cuerpo_html FROM mensajes WHERE rowid > ? ORDER BY rowid LIMIT 500");
+            const poner = db.prepare("INSERT OR IGNORE INTO mensajes_cuerpo (id, texto, html) VALUES (?, ?, ?)");
+            let desde = 0;
+            for (;;) {
+                const filas = leer.all(desde);
+                if (!filas.length) break;
+                for (const f of filas) {
+                    desde = f.fila;
+                    if (f.cuerpo_texto == null && f.cuerpo_html == null) continue;
+                    poner.run(f.id, comprimirCuerpo(f.cuerpo_texto), comprimirCuerpo(f.cuerpo_html));
+                }
+            }
+            // Sin los cuerpos, la tabla solo guarda lo que se lista y se filtra. (SQLite 3.35+, la que trae Node 22.5+.)
+            if (columnas.has("cuerpo_texto")) db.exec("ALTER TABLE mensajes DROP COLUMN cuerpo_texto");
+            if (columnas.has("cuerpo_html")) db.exec("ALTER TABLE mensajes DROP COLUMN cuerpo_html");
+        }
+        // El índice FTS5: si la base vieja traía el de trigram, se tira y se rehace con el tokenizer de palabras. Si no lo traía
+        // (base nueva), no hay nada que rehacer: lo crea `abrirAlmacen`.
+        const hayFts = db.prepare("SELECT 1 AS hay FROM sqlite_master WHERE name = 'mensajes_fts'").get() !== undefined;
+        if (hayFts) {
+            db.exec("DROP TABLE mensajes_fts");
+            db.exec(`CREATE VIRTUAL TABLE mensajes_fts USING fts5(texto, tokenize="unicode61 remove_diacritics 2", content="", contentless_delete=1)`);
+            const leer = db.prepare("SELECT rowid AS fila, id, asunto, de_nombre, de_correo, para, cc, extracto FROM mensajes WHERE rowid > ? ORDER BY rowid LIMIT 500");
+            const cuerpoDe = db.prepare("SELECT texto FROM mensajes_cuerpo WHERE id = ?");
+            const ponerAsiento = db.prepare("INSERT INTO mensajes_fts (rowid, texto) VALUES (?, ?)");
+            let desde = 0;
+            for (;;) {
+                const filas = leer.all(desde);
+                if (!filas.length) break;
+                for (const f of filas) {
+                    desde = f.fila;
+                    const cuerpo = descomprimirCuerpo(cuerpoDe.get(f.id)?.texto);
+                    ponerAsiento.run(f.fila, textoDeIndice(f.asunto, f.de_nombre, f.de_correo, f.para, f.cc, f.extracto, cuerpo));
                 }
             }
         }
@@ -559,6 +655,9 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         log("la base ya existía sin auto_vacuum: se aplicará tras un VACUUM (o se borra y se vuelve a sincronizar)", { ruta });
     }
     db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON");
+    // Mantener el fichero a raya (más allá del `auto_vacuum`): el WAL no crece sin límite y la caché de páginas no se come toda la
+    // memoria del servicio.
+    db.exec("PRAGMA journal_size_limit = 33554432; PRAGMA cache_size = -16000");
     // La base y sus ficheros del WAL, del usuario del servicio y de nadie más (0600): ahí va la copia de todo el correo. En NixOS lo
     // tapa `UMask`, pero en Docker y a mano nacía 0644 (auditoría del PR #2, punto 3.5).
     soloElDueno(ruta);
@@ -567,7 +666,9 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
 
     let fts = true;
     try {
-        db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS mensajes_fts USING fts5(texto, tokenize='trigram')");
+        // Índice de **palabras** (no trigram): `unicode61` con `remove_diacritics 2` (acentos fuera) y contentless, para no
+        // guardar el texto dos veces. La búsqueda estricta usa esto; la de subcadena, no (lee los cuerpos al vuelo).
+        db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS mensajes_fts USING fts5(texto, tokenize="unicode61 remove_diacritics 2", content="", contentless_delete=1)`);
     } catch (e) {
         fts = false;
         log("SQLite sin FTS5: la búsqueda va por LIKE", { error: e.message });
@@ -669,6 +770,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     const borrarCuenta = id =>
         enTransaccion(() => {
             for (const m of sql("SELECT rowid AS fila FROM mensajes WHERE cuenta = ?").all(id)) borrarIndice(m.fila);
+            sql("DELETE FROM mensajes_cuerpo WHERE id IN (SELECT id FROM mensajes WHERE cuenta = ?)").run(id);
             sql("DELETE FROM mensajes WHERE cuenta = ?").run(id);
             sql("DELETE FROM carpetas WHERE cuenta = ?").run(id);
             sql("DELETE FROM cuentas WHERE id = ?").run(id);
@@ -751,14 +853,15 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         sql("DELETE FROM mensajes_fts WHERE rowid = ?").run(rowid);
     }
 
-    /** Escribe el asiento del índice con todo lo que se busca de un mensaje, normalizado. */
+    /** Escribe el asiento del índice con todo lo que se busca de un mensaje, normalizado (el cuerpo se lee de `mensajes_cuerpo`). */
     function indexar(rowid, m) {
         if (!fts || rowid === undefined || rowid === null) return;
         // El asiento es uno por mensaje: al actualizar hay que quitar el de antes (SQLite no reemplaza en FTS5).
         sql("DELETE FROM mensajes_fts WHERE rowid = ?").run(rowid);
+        const cuerpo = descomprimirCuerpo(sql("SELECT texto FROM mensajes_cuerpo WHERE id = ?").get(m.id)?.texto);
         sql("INSERT INTO mensajes_fts (rowid, texto) VALUES (?, ?)").run(
             rowid,
-            normalizar([m.asunto, m.de_nombre, m.de_correo, m.para, m.cc, m.extracto, m.cuerpo_texto].filter(Boolean).join("\n"))
+            textoDeIndice(m.asunto, m.de_nombre, m.de_correo, m.para, m.cc, m.extracto, cuerpo)
         );
     }
 
@@ -786,6 +889,19 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     }
 
     /**
+     * Guarda (o actualiza) el cuerpo comprimido de un mensaje en `mensajes_cuerpo`. `texto`/`html` `undefined` conservan lo que
+     * ya había (un cambio de metadatos no borra el cuerpo bajado); un valor `null` lo quita.
+     */
+    const guardarCuerpo = (id, { texto = undefined, html = undefined } = {}) => {
+        const previo = sql("SELECT texto, html FROM mensajes_cuerpo WHERE id = ?").get(id);
+        const textoFinal = texto === undefined ? (previo?.texto ?? null) : comprimirCuerpo(texto);
+        const htmlFinal = html === undefined ? (previo?.html ?? null) : comprimirCuerpo(html);
+        sql(
+            "INSERT INTO mensajes_cuerpo (id, texto, html) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET texto = excluded.texto, html = excluded.html"
+        ).run(id, textoFinal, htmlFinal);
+    };
+
+    /**
      * Guarda un mensaje (nuevo o actualizado: el id manda). Devuelve `{ nuevo, cambiado }` para que el sincronizador sepa si hay
      * que avisar de correo nuevo y el motor si tiene que escribir en el proveedor.
      */
@@ -797,6 +913,10 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         const idSustituto = bruto.id_c || idCDe(bruto);
         const m = { ...normalizarCabeceras(bruto), id_c: idSustituto };
         const fila = DB_VALORES(valoresDe(m));
+        // El cuerpo se guarda aparte (partición vertical): solo si viene en esta escritura, para no pisar el ya bajado con `null`.
+        const cuerpo = {};
+        if ("cuerpo_texto" in m) cuerpo.texto = m.cuerpo_texto;
+        if ("cuerpo_html" in m) cuerpo.html = m.cuerpo_html;
         return enTransaccion(() => {
             const previa = sql("SELECT rowid AS fila, * FROM mensajes WHERE id = ?").get(m.id);
             if (previa) {
@@ -814,6 +934,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
                 sql(
                     `UPDATE mensajes SET ${CAMPOS.filter(c => c !== "id").map(c => `${c} = ?`).join(", ")} WHERE id = ?`
                 ).run(...CAMPOS.filter(c => c !== "id").map(c => fila[c]), m.id);
+                if (Object.keys(cuerpo).length) guardarCuerpo(m.id, cuerpo);
                 indexar(previa.fila, fila);
                 return { nuevo: false, cambiado: true, rowid: previa.fila };
             }
@@ -834,9 +955,11 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
                 .all(fila.id_c, fila.cuenta, m.id)) {
                 if (!mismoCorreo(igual, { ...fila, id: m.id })) continue;
                 borrarIndice(igual.fila);
+                sql("DELETE FROM mensajes_cuerpo WHERE id = ?").run(igual.id);
                 sql("DELETE FROM mensajes WHERE id = ?").run(igual.id);
             }
             const r = sql(`INSERT INTO mensajes (${CAMPOS.join(", ")}) VALUES (${CAMPOS.map(() => "?").join(", ")})`).run(...CAMPOS.map(c => fila[c]));
+            if (Object.keys(cuerpo).length) guardarCuerpo(m.id, cuerpo);
             indexar(r.lastInsertRowid, fila);
             return { nuevo: true, cambiado: true, rowid: r.lastInsertRowid };
         });
@@ -888,22 +1011,31 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             : sql("SELECT id, cuenta, id_c, fecha, asunto FROM mensajes WHERE id_c = ? ORDER BY fecha, id").all(String(idC ?? "")))
 
     /**
-     * La fila entera de un mensaje, con lo que va en JSON ya leído. `null` si no está. Acepta el id de siempre o el `c_`; con
-     * `{ cuenta }`, el de esa cuenta (el mismo `Message-ID` puede estar en dos).
+     * Carga el cuerpo de un mensaje ya leído (de `mensajes_cuerpo`, descomprimido) y lo deja en `cuerpo_texto`/`cuerpo_html`. Solo
+     * lo usan las rutas que devuelven un mensaje entero (`leer`, `hilo`): las listas no leen esta tabla.
+     */
+    const conCuerpo = m => {
+        const cuerpo = sql("SELECT texto, html FROM mensajes_cuerpo WHERE id = ?").get(m.id);
+        return { ...m, cuerpo_texto: descomprimirCuerpo(cuerpo?.texto), cuerpo_html: descomprimirCuerpo(cuerpo?.html) };
+    };
+
+    /**
+     * La fila entera de un mensaje, con lo que va en JSON ya leído y su cuerpo. `null` si no está. Acepta el id de siempre o el `c_`;
+     * con `{ cuenta }`, el de esa cuenta (el mismo `Message-ID` puede estar en dos).
      */
     const mensaje = (id, opciones = {}) => {
         const interno = internoDe(id, opciones);
         if (!interno) return null;
         const f = sql("SELECT * FROM mensajes WHERE id = ?").get(interno);
-        return f ? leerMensaje(f) : null;
+        return f ? conCuerpo(leerMensaje(f)) : null;
     };
 
-    /** La fila por su `c_` (el id del contrato); con `{ cuenta }`, la de esa cuenta. */
+    /** La fila por su `c_` (el id del contrato), con su cuerpo; con `{ cuenta }`, la de esa cuenta. */
     const mensajePorC = (idC, { cuenta = null } = {}) => {
         const f = cuenta
             ? sql("SELECT * FROM mensajes WHERE id_c = ? AND cuenta = ? ORDER BY fecha, id LIMIT 1").get(String(idC ?? ""), cuenta)
             : sql("SELECT * FROM mensajes WHERE id_c = ? ORDER BY fecha, id LIMIT 1").get(String(idC ?? ""));
-        return f ? leerMensaje(f) : null;
+        return f ? conCuerpo(leerMensaje(f)) : null;
     };
 
     /** Cambia campos sueltos de un mensaje (leído, destacado, carpetas, adjuntos, cuerpo…). Acepta el id de siempre o el `c_`. */
@@ -911,26 +1043,33 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         const cambios = normalizarCabeceras(cambiosBrutos);
         const id = internoDe(idPedido);
         if (!id) return;
+        // El cuerpo va a `mensajes_cuerpo`, no a la tabla: se saca de los cambios antes de filtrar por CAMPOS.
+        const cuerpo = {};
+        if ("cuerpo_texto" in cambios) cuerpo.texto = cambios.cuerpo_texto;
+        if ("cuerpo_html" in cambios) cuerpo.html = cambios.cuerpo_html;
         const claves = Object.keys(cambios).filter(k => CAMPOS.includes(k) && k !== "id" && k !== "id_c");
         // Si cambian las carpetas, cambian las banderas que se sacan de ellas (Recibidos, papelera…).
         if (cambios.carpetas !== undefined) {
             for (const d of ["en_bandeja", "en_enviados", "en_borradores", "en_papelera", "en_spam"]) if (!claves.includes(d)) claves.push(d);
         }
-        if (!claves.length) return;
+        if (!claves.length && !Object.keys(cuerpo).length) return;
         enTransaccion(() => {
             const previa = sql("SELECT rowid AS fila, * FROM mensajes WHERE id = ?").get(id);
             if (!previa) return;
             const fila = { ...previa, ...valoresDe({ ...leerMensaje(previa), ...cambios }), actualizado: Date.now() };
-            sql(`UPDATE mensajes SET ${claves.map(c => `${c} = ?`).join(", ")}, actualizado = ? WHERE id = ?`).run(
-                ...claves.map(c => fila[c]), fila.actualizado, id
-            );
+            if (claves.length) {
+                sql(`UPDATE mensajes SET ${claves.map(c => `${c} = ?`).join(", ")}, actualizado = ? WHERE id = ?`).run(
+                    ...claves.map(c => fila[c]), fila.actualizado, id
+                );
+            }
+            if (Object.keys(cuerpo).length) guardarCuerpo(id, cuerpo);
             // El índice lleva la fila **como se guarda** (los destinatarios en su JSON), no la leída (listas de objetos, que no se
             // pueden pasar a texto: el índice se quedaba sin ellos al bajar el cuerpo y «Mamá» en un `Para` no se encontraba).
             indexar(previa.fila, fila);
         });
     };
 
-    /** Quita un mensaje de la copia local (y de su índice). Acepta el id de siempre o el `c_`. */
+    /** Quita un mensaje de la copia local (y de su índice y su cuerpo). Acepta el id de siempre o el `c_`. */
     const borrarMensaje = idPedido =>
         enTransaccion(() => {
             const id = internoDe(idPedido);
@@ -938,6 +1077,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             const f = sql("SELECT rowid AS fila FROM mensajes WHERE id = ?").get(id);
             if (!f) return false;
             borrarIndice(f.fila);
+            sql("DELETE FROM mensajes_cuerpo WHERE id = ?").run(id);
             sql("DELETE FROM mensajes WHERE id = ?").run(id);
             return true;
         });
@@ -948,7 +1088,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      * hilo de Gmail pedía `/messages/undefined` y uno de IMAP volvía a abrir el buzón para nada (revisión del PR #82, punto 4).
      */
     const hilo = hilo =>
-        sql("SELECT * FROM mensajes WHERE hilo = ? ORDER BY fecha").all(hilo).map(leerMensaje);
+        sql("SELECT * FROM mensajes WHERE hilo = ? ORDER BY fecha").all(hilo).map(f => conCuerpo(leerMensaje(f)));
 
     /** Cuántos mensajes hay en una conversación. */
     const enHilo = hilo => sql("SELECT COUNT(*) AS n FROM mensajes WHERE hilo = ?").get(hilo).n;
@@ -964,7 +1104,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
     };
 
     /** WHERE y parámetros de una lista. */
-    function condicion({ cuenta, carpeta = "", q, noLeidos, extra = {} }) {
+    function condicion({ cuenta, carpeta = "", q, noLeidos, subcadena = false, extra = {} }) {
         if (typeof carpeta === "string" && carpeta.startsWith("r:")) carpeta = carpeta.slice(2);
         const p = interpretarConsulta(q);
         if (p.carpeta) carpeta = p.carpeta;
@@ -991,15 +1131,23 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             // Sin carpeta: todo menos la papelera y el spam, como la búsqueda de siempre (los borradores y lo enviado sí salen).
             conds.push("en_papelera = 0 AND en_spam = 0");
         }
-        // El texto: FTS5 (subcadenas, sin acentos) si el término llega a tres letras; si no, LIKE como siempre.
+        // El texto libre, en dos modos:
+        //   - **estricta de palabras** (por defecto): FTS5 `unicode61` —palabras de 1–2 letras (IA, CV, PR), varias en cualquier
+        //     orden, frases entre comillas y prefijos (`factur*`)—;
+        //   - **general / subcadena**: se filtra aquí por metadatos (cuenta, carpeta, fechas, remitente…) y el texto se busca al
+        //     vuelo, en JS, sobre las cabeceras y el cuerpo descomprimido de `mensajes_cuerpo` (`textoAScanear` lo apunta).
         const termino = normalizar(p.texto);
-        if (termino && fts && termino.length >= 3) {
-            conds.push("rowid IN (SELECT rowid FROM mensajes_fts WHERE mensajes_fts MATCH ?)");
-            params.push(`"${termino.replace(/"/g, '""')}"`);
-        } else if (termino) {
-            const t = patronLike(p.texto);
-            conds.push("(asunto LIKE ? ESCAPE '\\' OR de_nombre LIKE ? ESCAPE '\\' OR de_correo LIKE ? ESCAPE '\\' OR para LIKE ? ESCAPE '\\' OR extracto LIKE ? ESCAPE '\\' OR cuerpo_texto LIKE ? ESCAPE '\\')");
-            params.push(t, t, t, t, t, t);
+        let textoAScanear = null;
+        if (termino) {
+            if (!subcadena && fts) {
+                const consulta = consultaFts(termino);
+                if (consulta) {
+                    conds.push("rowid IN (SELECT rowid FROM mensajes_fts WHERE mensajes_fts MATCH ?)");
+                    params.push(consulta);
+                }
+            } else {
+                textoAScanear = termino;
+            }
         }
         const y = (consulta, ...valores) => {
             conds.push(consulta);
@@ -1017,22 +1165,44 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         const hasta = extra.hasta ?? p.hasta;
         if (Number.isFinite(desde)) y("fecha >= ?", desde);
         if (Number.isFinite(hasta)) y("fecha < ?", hasta);
-        return { where: conds.length ? conds.join(" AND ") : "1", params };
+        return { where: conds.length ? conds.join(" AND ") : "1", params, textoAScanear };
+    }
+
+    /** ¿El cuerpo (texto o html, descomprimidos) de un mensaje contiene la subcadena (ya normalizada)? */
+    function cuerpoContiene(id, subcadena) {
+        const c = sql("SELECT texto, html FROM mensajes_cuerpo WHERE id = ?").get(id);
+        const texto = descomprimirCuerpo(c?.texto);
+        if (texto && normalizar(texto).includes(subcadena)) return true;
+        const html = descomprimirCuerpo(c?.html);
+        return !!(html && normalizar(html).includes(subcadena));
+    }
+
+    /** ¿La fila (en crudo) cumple la subcadena? Mira las cabeceras y el extracto, y si no, el cuerpo descomprimido. */
+    function cumpleSubcadena(f, subcadena) {
+        const cabeceras = normalizar([f.asunto, f.de_nombre, f.de_correo, f.para, f.cc, f.extracto].filter(Boolean).join("\n"));
+        return cabeceras.includes(subcadena) || cuerpoContiene(f.id, subcadena);
     }
 
     /** Los mensajes de una lista (sin cuerpos), de lo más nuevo a lo más viejo. */
     const listar = ({ n = 20, desde = 0, ...o } = {}) => {
-        const { where, params } = condicion(o);
+        const { where, params, textoAScanear } = condicion(o);
         const limite = Math.min(Number(n) || 20, 500);
         const salto = Math.max(0, Number(desde) || 0);
-        return sql(`SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE ${where} ORDER BY fecha DESC, id DESC LIMIT ? OFFSET ?`)
-            .all(...params, limite, salto).map(leerMensaje);
+        if (!textoAScanear) {
+            return sql(`SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE ${where} ORDER BY fecha DESC, id DESC LIMIT ? OFFSET ?`)
+                .all(...params, limite, salto).map(leerMensaje);
+        }
+        // Subcadena: no hay índice que la resuelva, así que el corte y el salto van después de barrer cabeceras + cuerpos.
+        const filas = sql(`SELECT ${CAMPOS_BARRIDO.join(", ")} FROM mensajes WHERE ${where} ORDER BY fecha DESC, id DESC`).all(...params);
+        return filas.filter(f => cumpleSubcadena(f, textoAScanear)).slice(salto, salto + limite).map(leerMensaje);
     };
 
     /** Cuántos mensajes cumplen una lista (no cuántos se enseñan). */
     const contar = o => {
-        const { where, params } = condicion(o);
-        return sql(`SELECT COUNT(*) AS n FROM mensajes WHERE ${where}`).get(...params).n;
+        const { where, params, textoAScanear } = condicion(o);
+        if (!textoAScanear) return sql(`SELECT COUNT(*) AS n FROM mensajes WHERE ${where}`).get(...params).n;
+        const filas = sql(`SELECT ${CAMPOS_BARRIDO.join(", ")} FROM mensajes WHERE ${where}`).all(...params);
+        return filas.filter(f => cumpleSubcadena(f, textoAScanear)).length;
     };
 
     /**
@@ -1229,7 +1399,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
      * correos nuevos mientras tanto (un OFFSET sí).
      */
     const listarPagina = ({ n = 50, despues = null, ...o } = {}) => {
-        const { where, params } = condicion(o);
+        const { where, params, textoAScanear } = condicion(o);
         const limite = Math.min(Math.max(Number(n) || 50, 1), 200);
         const condiciones = [where];
         const valores = [...params];
@@ -1237,11 +1407,19 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
             condiciones.push("(fecha < ? OR (fecha = ? AND id < ?))");
             valores.push(Number(despues.fecha), Number(despues.fecha), String(despues.id));
         }
-        const filas = sql(
-            `SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE ${condiciones.join(" AND ")} ORDER BY fecha DESC, id DESC LIMIT ?`
-        ).all(...valores, limite + 1).map(leerMensaje);
+        const orden = "ORDER BY fecha DESC, id DESC";
+        let filas;
+        if (!textoAScanear) {
+            filas = sql(
+                `SELECT ${CAMPOS_LISTA.join(", ")} FROM mensajes WHERE ${condiciones.join(" AND ")} ${orden} LIMIT ?`
+            ).all(...valores, limite + 1);
+        } else {
+            // Subcadena: se barre todo lo que cumple los metadatos y se corta aquí (el cursor sigue valiendo: el orden no cambia).
+            filas = sql(`SELECT ${CAMPOS_BARRIDO.join(", ")} FROM mensajes WHERE ${condiciones.join(" AND ")} ${orden}`).all(...valores);
+            filas = filas.filter(f => cumpleSubcadena(f, textoAScanear)).slice(0, limite + 1);
+        }
+        const correos = filas.slice(0, limite).map(leerMensaje);
         const hayMas = filas.length > limite;
-        const correos = filas.slice(0, limite);
         const ultimo = correos.at(-1);
         return { correos, siguiente: hayMas && ultimo ? { fecha: ultimo.fecha, id: ultimo.id } : null };
     };
@@ -1646,6 +1824,22 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         soloElDueno(ruta);
     };
 
+    /**
+     * El mantenimiento periódico del espacio: poda lo que ya no hace falta (eventos viejos, la cola completada y la idempotencia
+     * caducada) y devuelve al fichero el sitio de lo borrado (`incremental_vacuum`, que es lo que pide el `auto_vacuum`). No toca
+     * los mensajes ni los envíos: solo lo que caduca.
+     */
+    const mantenimiento = ({ antesEventos = Date.now() - 7 * DIA_MS, antesIdempotencia = Date.now() - 24 * 60 * 60_000 } = {}) => {
+        const podado = enTransaccion(() => {
+            const eventos = sql("DELETE FROM eventos WHERE hora < ?").run(antesEventos).changes;
+            const cola = sql("DELETE FROM cola WHERE hecha IS NOT NULL").run().changes;
+            const idempotencia = sql("DELETE FROM idempotencia WHERE creada < ?").run(antesIdempotencia).changes;
+            return { eventos, cola, idempotencia };
+        });
+        db.exec("PRAGMA incremental_vacuum(500)");
+        return podado;
+    };
+
     return {
         db, ruta, hayFts: fts,
         cuentas, guardarCuenta, borrarCuenta,
@@ -1659,7 +1853,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
         guardarEnvio, guardarEnvioConClave, guardarEnvioSi, envio, enviosDe, enviosQueTocan, enviosDudososQueTocan,
         enviosSinLatido, tocarEnvio, reservarEnvio, deshacerEnvio, guardarMimeEnvio, leerMimeEnvio, borrarMimeEnvio,
         borrador, guardarBorradorVersion, reservarVersionBorrador, soltarVersionBorrador, marcarBorrador,
-        anotarEvento, escuchar, eventos, limpiarEventos,
+        anotarEvento, escuchar, eventos, limpiarEventos, mantenimiento,
         estado, ponerEstado, crearEstadoOAuth, usarEstadoOAuth,
         enTransaccion, cerrar, compactar
     };
@@ -1671,7 +1865,7 @@ export function abrirAlmacen({ ruta, log = () => {} }) {
 const DEFAULTS = {
     hilo: null, message_id: null, referencias: null, en_respuesta: null, asunto: "", de_nombre: null, de_correo: null,
     para: null, cc: null, cco: null, fecha: Date.now(), extracto: "", leido: 1, destacado: 0, con_adjuntos: 0, tamano: null,
-    cuerpo_texto: null, cuerpo_html: null, adjuntos: "[]", carpetas: "[]", ruta: null, uid: null, gid: null,
+    adjuntos: "[]", carpetas: "[]", ruta: null, uid: null, gid: null,
     en_bandeja: 0, en_enviados: 0, en_borradores: 0, en_papelera: 0, en_spam: 0, cuerpo_ok: 0, actualizado: Date.now(),
     id_c: null, version: 0, responder_a: null
 };

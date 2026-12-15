@@ -305,15 +305,18 @@ function idDeBusqueda(resultado) {
     return /([0-9a-f]{4,16}(?:\.[^\s·]+)+)$/.exec(linea)?.[1] ?? /([0-9a-f]{4,16}\.[0-9a-f]{10}\.\d+)/.exec(linea)?.[1];
 }
 
-test("la búsqueda por FTS5 y la de respaldo dan lo mismo", async () => {
+test("la búsqueda de palabras y la de subcadena", async () => {
     const s = await montar();
     try {
         await s.sincronizador.sincronizar("aaaa111122");
-        const conFts = await s.motor.llamar("buscar", { consulta: "cafetería" });
-        assert.equal(conFts.length, 1);
-        // Un término corto (menos de tres letras) va por LIKE: también encuentra.
+        // La palabra entera (con acento) la encuentra la estricta de palabras.
+        const porPalabra = await s.motor.llamar("buscar", { consulta: "cafetería" });
+        assert.equal(porPalabra.length, 1);
+        // Un trozo («ca») no es una palabra: la estricta no lo ve, la general (subcadena) sí.
         const corta = await s.motor.llamar("buscar", { consulta: "ca" });
-        assert.equal(corta.length, 1);
+        assert.equal(corta.length, 0);
+        const cortaSubcadena = await s.motor.llamar("buscar", { consulta: "ca", subcadena: true });
+        assert.equal(cortaSubcadena.length, 1);
         const nada = await s.motor.llamar("buscar", { consulta: "hipoteca" });
         assert.equal(nada.length, 0);
     } finally {

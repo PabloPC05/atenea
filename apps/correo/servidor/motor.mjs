@@ -509,13 +509,13 @@ export function crearMotor({
      *
      * `carpeta` puede ser una función de la cuenta (cada una llama a su carpeta como quiera).
      */
-    function paginaDeLaCopia({ cuentas, limite, despues = null, q = undefined, carpeta = "", extra = {} }) {
+    function paginaDeLaCopia({ cuentas, limite, despues = null, q = undefined, carpeta = "", extra = {}, subcadena = false }) {
         const filas = [];
         let algunaTieneMas = false;
         for (const c of cuentas) {
             const pagina = almacen.listarPagina({
                 cuenta: c.id, n: limite, despues,
-                q, carpeta: typeof carpeta === "function" ? carpeta(c) : carpeta, extra
+                q, carpeta: typeof carpeta === "function" ? carpeta(c) : carpeta, extra, subcadena
             });
             filas.push(...pagina.correos);
             if (pagina.siguiente) algunaTieneMas = true;
@@ -544,13 +544,13 @@ export function crearMotor({
         };
         let total = 0;
         for (const c of cuentas) {
-            total += almacen.contar({ cuenta: c.id, q: a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "", extra });
+            total += almacen.contar({ cuenta: c.id, q: a.consulta, carpeta: a.carpeta ? carpetaPedida(c, a.carpeta) : "", extra, subcadena: a.subcadena });
         }
         // Hasta `limite` de CADA cuenta, y se mezcla después: el corte se hace al mezclar, así que no se puede perder lo que va por
         // delante (auditoría del 2026-11-30, punto 4). Y el `siguiente`, como en la lista (§5).
         const pagina = paginaDeLaCopia({
             cuentas, limite, despues: a.despues ?? null, q: a.consulta,
-            carpeta: c => (a.carpeta ? carpetaPedida(c, a.carpeta) : ""), extra
+            carpeta: c => (a.carpeta ? carpetaPedida(c, a.carpeta) : ""), extra, subcadena: a.subcadena
         });
         const repetidos = new Set();
         for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
@@ -571,7 +571,8 @@ export function crearMotor({
         const pagina = paginaDeLaCopia({
             cuentas, limite, despues: a.despues ?? null, q: a.q ?? a.consulta,
             carpeta: c => (a.carpeta ? carpetaPedida(c, a.carpeta) : ""),
-            extra: { desde: fecha(a.desde), hasta: fecha(a.hasta), leido: a.no_leidos ? false : undefined }
+            extra: { desde: fecha(a.desde), hasta: fecha(a.hasta), leido: a.no_leidos ? false : undefined },
+            subcadena: a.subcadena
         });
         const repetidos = new Set();
         for (const c of cuentas) for (const id of almacen.idCsRepetidos(c.id)) repetidos.add(id);
