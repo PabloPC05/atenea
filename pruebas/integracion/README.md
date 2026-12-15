@@ -38,17 +38,21 @@ Su prueba, sola y sin piezas: `node --test pruebas/integracion/certificado-jugue
 ## Una orden
 
 ```sh
-node pruebas/integracion/integracion.mjs \
-  --puerta=https://github.com/PabloPC05/atenea.git#fase-1 \
-  --comando=…#fase-1-comando \
-  --correo=…/atenea-correo.git#fase-1-web \
-  --archivos=…/atenea-archivos.git#fase-1-web \
-  --memoria=…/atenea-memoria.git#fase-1
+node pruebas/integracion/integracion.mjs
 ```
 
-Cada pieza se puede dar como **`url#rama`** (o `url#commit`), y entonces se clona limpia en el árbol de trabajo, o
-como una **ruta local** a un clon que ya tengas, y entonces se usa tal cual (el comando y la puerta pueden venir del
-mismo clon o de dos). Sin argumentos usa las ramas de los PR de la fase 1, en GitHub.
+Sin argumentos usa las **rutas locales del monorepo** (la puerta en la raíz, y `cli/`, `apps/correo/`,
+`apps/archivos/` y `apps/memoria/`): no se clona nada. Cada pieza se puede dar también como **`url#rama`** (o
+`url#commit`), y entonces se clona limpia en el árbol de trabajo, o como una **ruta local** a un clon que ya tengas:
+
+```sh
+node pruebas/integracion/integracion.mjs \
+  --puerta=https://github.com/PabloPC05/atenea.git#fase-1 \
+  --comando=https://github.com/PabloPC05/atenea.git#fase-1-comando \
+  --correo=https://github.com/PabloPC05/atenea-correo.git#fase-1-web \
+  --archivos=https://github.com/PabloPC05/atenea-archivos.git#fase-1-web \
+  --memoria=https://github.com/PabloPC05/atenea-memoria.git#fase-1
+```
 
 Lo que hace falta en la máquina:
 
@@ -121,7 +125,7 @@ punto y los commits probados. Lo que falla es **un hallazgo de la pieza**, no de
 
 | Opción | Qué hace |
 |---|---|
-| `--puerta`, `--comando`, `--correo`, `--archivos`, `--memoria` | `url#rama`, `url#commit` o una ruta local. Por defecto, los PR de la fase 1. |
+| `--puerta`, `--comando`, `--correo`, `--archivos`, `--memoria` | `url#rama`, `url#commit` o una ruta local. Por defecto, las rutas locales del monorepo. |
 | `--trabajo=<ruta>` | El árbol de trabajo (por defecto, uno nuevo en el temporal). |
 | `--puntos=1,2,3` | Solo esos puntos, del 1 al 10 (los que no se piden no se prueban). |
 | `--puertos=contrato` | Los puertos del contrato (879x) en vez de unos libres. |

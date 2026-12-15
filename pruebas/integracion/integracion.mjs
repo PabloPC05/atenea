@@ -57,12 +57,16 @@ const REPOS = {
   memoria: 'https://github.com/PabloPC05/atenea-memoria.git',
 };
 
+// El monorepo ya trae todas las piezas: por defecto se usan las rutas locales (no se clona nada), y cada pieza
+// puede seguir dándose como `url#rama` para probar, por ejemplo, una rama que aún no está integrada.
+const RAIZ = resolve(__dirname, '..', '..');
+
 const POR_DEFECTO = {
-  puerta: `${REPOS.atenea}#fase-1`,
-  comando: `${REPOS.atenea}#fase-1-comando`,
-  correo: `${REPOS.correo}#fase-1-web`,
-  archivos: `${REPOS.archivos}#fase-1-web`,
-  memoria: `${REPOS.memoria}#fase-1`,
+  puerta: RAIZ,
+  comando: join(RAIZ, 'cli'),
+  correo: join(RAIZ, 'apps', 'correo'),
+  archivos: join(RAIZ, 'apps', 'archivos'),
+  memoria: join(RAIZ, 'apps', 'memoria'),
 };
 
 function leerArgumentos(argumentos) {
@@ -162,7 +166,7 @@ function ejecutar(programa, argumentos, { cwd, env = {}, entrada = null, plazoMs
 }
 
 async function ejecutarComando(piezas, { clave, entorno = {}, argumentos = [] }) {
-  const carpeta = join(piezas.comando.dir, 'comando');
+  const carpeta = piezas.comando.dir;
   const resultado = await ejecutar('node', [join(carpeta, 'bin', 'atenea'), ...argumentos], {
     cwd: piezas.comando.dir,
     env: {
@@ -659,7 +663,7 @@ async function conElComando({ clave, archivoClave }) {
       '',
     ].join('\n');
     const rutaNota = 'proyectos/citas-de-la-prueba.md';
-    const escribir = await ejecutar('node', [join(piezas.comando.dir, 'comando', 'bin', 'atenea'), 'memoria', 'crear', rutaNota, '--texto', '-'], {
+    const escribir = await ejecutar('node', [join(piezas.comando.dir, 'bin', 'atenea'), 'memoria', 'crear', rutaNota, '--texto', '-'], {
       cwd: piezas.comando.dir,
       env: { ATENEA_URL: `http://127.0.0.1:${PUERTOS.puerta}`, ATENEA_CLAVE_ARCHIVO: archivoClave },
       entrada: nota,
