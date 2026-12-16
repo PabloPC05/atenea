@@ -113,6 +113,7 @@ function paginaDeErrorPara(
       inicio,
       ...(app ? { app: tituloDeApp(app) } : {}),
       ...(detalleDeLaApp !== undefined ? { detalleDeLaApp } : {}),
+      permitirMarcoMismoOrigen: ctx.config.permitirMarcoMismoOrigen,
     });
   };
 }
@@ -241,7 +242,7 @@ async function manejar(
     if (zona === 'api') return alOtroOrigen(ctx, req, res, metodo, 'web', url);
     const urlPropia = new URL(url);
     urlPropia.pathname = propia;
-    if (manejarWeb(req, res, urlPropia)) return;
+    if (manejarWeb(req, res, urlPropia, ctx.config.permitirMarcoMismoOrigen)) return;
     await manejarAuth(ctx, req, res, urlPropia);
     return;
   }
@@ -380,7 +381,7 @@ function responderFallo(ctx: Contexto, req: IncomingMessage, res: ServerResponse
   const comoPagina = quierePagina(req);
   if (error instanceof ErrorHttp) {
     if (!res.headersSent) {
-      if (comoPagina) responderPaginaDeError(res, { estado: error.estado, inicio: inicioDe(ctx, req) });
+      if (comoPagina) responderPaginaDeError(res, { estado: error.estado, inicio: inicioDe(ctx, req), permitirMarcoMismoOrigen: ctx.config.permitirMarcoMismoOrigen });
       else responderError(res, error);
     } else if (!res.writableEnded) res.end();
     return;
@@ -389,7 +390,7 @@ function responderFallo(ctx: Contexto, req: IncomingMessage, res: ServerResponse
     detalle: error instanceof Error ? error.stack ?? error.message : String(error),
   });
   if (!res.headersSent) {
-    if (comoPagina) responderPaginaDeError(res, { estado: 500, inicio: inicioDe(ctx, req) });
+    if (comoPagina) responderPaginaDeError(res, { estado: 500, inicio: inicioDe(ctx, req), permitirMarcoMismoOrigen: ctx.config.permitirMarcoMismoOrigen });
     else responderErrorCrudo(res, 500, 'error_interno', 'Algo se rompió en la puerta; mira su registro.');
   } else if (!res.writableEnded) {
     res.end();

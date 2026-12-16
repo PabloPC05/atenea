@@ -44,3 +44,9 @@ test("Microsoft OAuth en la configuración: cliente, inquilino y la ruta del sec
         secreto: { fichero: "/run/credentials/atenea-correo.service/microsoft-secreto" }
     });
 });
+
+test("ATENEA_PERMITIR_MARCO_MISMO_ORIGEN: apagado por defecto y verdadero con 1", () => {
+    assert.equal(configuracion({}).permitirMarcoMismoOrigen, false);
+    assert.equal(configuracion({ ATENEA_PERMITIR_MARCO_MISMO_ORIGEN: "1" }).permitirMarcoMismoOrigen, true);
+    assert.equal(configuracion({ ATENEA_PERMITIR_MARCO_MISMO_ORIGEN: "0" }).permitirMarcoMismoOrigen, false);
+});

@@ -128,6 +128,15 @@ in
       '';
     };
 
+    permitirMarcoMismoOrigen = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Si es verdadero, la web se sirve con `frame-ancestors 'self'` en vez de `frame-ancestors 'none'`, para que otra web del
+        mismo origen pueda incrustarla en un `iframe`. Falso (por defecto) no deja enmarcarla a nadie.
+      '';
+    };
+
     google = {
       cliente = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -248,6 +257,7 @@ in
         # Vacía a propósito es «esta instalación no sirve la web»: el servidor distingue una variable sin poner (busca `web/dist`
         # junto a su código) de una puesta y vacía (no sirve la web y solo contesta la API).
         ATENEA_CORREO_WEB = if cfg.web == null then "" else toString cfg.web;
+        ATENEA_PERMITIR_MARCO_MISMO_ORIGEN = if cfg.permitirMarcoMismoOrigen then "1" else "0";
       } // lib.optionalAttrs (cfg.url != null) {
         ATENEA_URL = cfg.url;
       } // lib.optionalAttrs (cfg.clavePuertaFile != null) {

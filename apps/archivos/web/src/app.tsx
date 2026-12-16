@@ -51,6 +51,7 @@ import {
 import { alClic, alMarcar, elegidos, SELECCION_VACIA, seleccionarTodo, type Seleccion } from './seleccion';
 import { asegurarCarpetas, Cancelada, subirArchivo, TROZO_POR_DEFECTO } from './subidas';
 import { carpetaDe, conBusqueda, ir, nombreDe, parsear, prefijo, urlDeCarpeta, urlDeVista, type Vista } from './rutas';
+import { avisarSinSesionAlPadre, estaEmbebido } from './embebido';
 
 // --- el estado de la pantalla --------------------------------------------------------------------------------
 
@@ -109,6 +110,7 @@ export function portadaDeLaPuerta(): string {
 
 /** Lo que se hace con un 401: la página de entrar de la puerta, que es la del dueño. */
 function alPerderLaSesion(): boolean {
+  avisarSinSesionAlPadre();
   window.location.assign(portadaDeLaPuerta());
   return true;
 }
@@ -219,6 +221,7 @@ const CARPETAS_QUE_DICE_EL_SERVIDOR = carpetasQueDiceElServidor();
 // --- la aplicación -------------------------------------------------------------------------------------------
 
 export function App() {
+  const embebido = estaEmbebido();
   const [lugar, setLugar] = useState(() => parsear(window.location.pathname, window.location.search));
   const vista = lugar.vista;
   const consulta = lugar.consulta;
@@ -927,9 +930,11 @@ export function App() {
             <Icono tipo="menu" />
           </span>
         </button>
-        <a class="marca" href={urlDeCarpeta('')} onClick={(evento) => { evento.preventDefault(); ir(urlDeCarpeta('')); }}>
-          Archivos
-        </a>
+        {embebido ? null : (
+          <a class="marca" href={urlDeCarpeta('')} onClick={(evento) => { evento.preventDefault(); ir(urlDeCarpeta('')); }}>
+            Archivos
+          </a>
+        )}
         <form class="buscador" role="search" onSubmit={alBuscar}>
           <input
             type="search"

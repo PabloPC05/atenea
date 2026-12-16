@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 
-import { CSP, CSP_VISTA_PREVIA, crearWeb, fechaLegible, portadaValida, tamanoLegible } from "../src/web.mjs";
+import { CSP, CSP_MISMO_ORIGEN, CSP_VISTA_PREVIA, crearWeb, fechaLegible, portadaValida, tamanoLegible } from "../src/web.mjs";
 import { conServidor, pdfConTexto } from "./apoyo.mjs";
 
 /** Una carpeta temporal propia de la prueba (se borra al terminar). */
@@ -234,6 +234,39 @@ test("la vista previa y lo que se sabe de la ruta abren por el descriptor, sin s
     // La web construida de la prueba, para que el index.html exista y se le pueda poner el `<meta>`.
     { config: { web: carpetaWeb } },
   );
+});
+
+test("permitirMarcoMismoOrigen cambia la CSP de las páginas HTML a frame-ancestors self y solo con la opción", async () => {
+  // Por defecto la app no se deja enmarcar por nadie.
+  assert.match(CSP, /; frame-ancestors 'none'$/);
+  assert.match(CSP_MISMO_ORIGEN, /; frame-ancestors 'self'$/);
+  assert.equal(CSP_MISMO_ORIGEN, CSP.replace("frame-ancestors 'none'", "frame-ancestors 'self'"));
+
+  const web = crearWeb({
+    carpeta: carpetaWeb,
+    config: { raiz: raizDocumentos, permitirMarcoMismoOrigen: true },
+    indice: indiceFalso,
+    enlaces: enlacesFalsos,
+  });
+  const servidor = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    web.atender(req, res, { metodo: "GET", ruta: url.pathname, url }).then((atendida) => {
+      if (!atendida) res.writeHead(404).end();
+    });
+  });
+  await new Promise((listo) => servidor.listen(0, "127.0.0.1", listo));
+  const { port } = servidor.address();
+  try {
+    const respuesta = await fetch(`http://127.0.0.1:${port}/`, {
+      headers: { "x-atenea-ruta-original": "/archivos/", accept: "text/html" },
+    });
+    assert.equal(respuesta.status, 200);
+    assert.equal(respuesta.headers.get("content-security-policy"), CSP_MISMO_ORIGEN);
+    assert.match(respuesta.headers.get("content-security-policy"), /frame-ancestors 'self'/);
+    assert.equal(respuesta.headers.get("x-frame-options"), null);
+  } finally {
+    await new Promise((listo) => servidor.close(listo));
+  }
 });
 
 test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () => {

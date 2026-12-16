@@ -21,13 +21,18 @@ const TIPOS: Record<string, string> = {
   '/app.css': 'text/css; charset=utf-8',
 };
 
-export function manejarWeb(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
+export function manejarWeb(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  permitirMarcoMismoOrigen = false,
+): boolean {
   const metodo = (req.method ?? 'GET').toUpperCase();
   const ruta = url.pathname;
 
   if (ruta === '/' || ruta === '') {
     if (metodo !== 'GET' && metodo !== 'HEAD') throw metodoNoPermitido('La página se pide con un GET.');
-    responderHtml(res, HTML_PAGINA);
+    responderHtml(res, HTML_PAGINA, {}, { permitirMarcoMismoOrigen });
     return true;
   }
 

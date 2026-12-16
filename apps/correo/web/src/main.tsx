@@ -3,7 +3,10 @@
 
 import { render } from "preact";
 import { App } from "./app";
+import { iniciarDisposicion } from "./modelo/embebido";
 import "./estilo.css";
+
+iniciarDisposicion();
 
 const raiz = document.getElementById("app");
 if (raiz) render(<App />, raiz);

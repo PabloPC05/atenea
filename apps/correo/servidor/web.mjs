@@ -46,6 +46,18 @@ export const CABECERAS_SEGURIDAD = {
     "Referrer-Policy": "same-origin"
 };
 
+/**
+ * Las mismas cabeceras, con `frame-ancestors 'self'` cuando la instalación permite enmarcar la web en un iframe del mismo
+ * origen. Sin `X-Frame-Options`: la política de marco es la de la CSP.
+ */
+export function cabecerasDeSeguridad(permitirMarcoMismoOrigen = false) {
+    if (!permitirMarcoMismoOrigen) return CABECERAS_SEGURIDAD;
+    return {
+        ...CABECERAS_SEGURIDAD,
+        "Content-Security-Policy": CABECERAS_SEGURIDAD["Content-Security-Policy"].replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    };
+}
+
 /** El tipo de cada cosa que se sirve. Lo que no esté aquí se manda como binario. */
 const TIPOS = {
     ".html": "text/html; charset=utf-8",
@@ -134,7 +146,8 @@ export function conBase(html, prefijo = PREFIJO, portada = "/") {
  * La web de la app. `carpeta` es donde está lo construido (`web/dist`); si no hay nada, `atender` no contesta nada y la API
  * sigue como siempre (con un aviso en el registro la primera vez).
  */
-export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
+export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {}, permitirMarcoMismoOrigen = false } = {}) {
+    const cabeceras = cabecerasDeSeguridad(permitirMarcoMismoOrigen === true);
     const carpetaWeb = String(carpeta ?? "").trim();
     const raiz = carpetaWeb ? normalize(carpetaWeb) : "";
     const indice = raiz ? join(raiz, "index.html") : "";
@@ -190,8 +203,8 @@ export function crearWeb({ carpeta, prefijo = PREFIJO, log = () => {} } = {}) {
         return false;
     };
 
-    const responder = (res, codigo, cabeceras, cuerpo, metodo) => {
-        res.writeHead(codigo, { ...CABECERAS_SEGURIDAD, ...cabeceras });
+    const responder = (res, codigo, cabecerasRespuesta, cuerpo, metodo) => {
+        res.writeHead(codigo, { ...cabeceras, ...cabecerasRespuesta });
         if (metodo === "HEAD" || cuerpo === undefined) res.end();
         else res.end(cuerpo);
         return true;

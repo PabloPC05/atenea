@@ -60,6 +60,8 @@ let
       plazoAppMs = cfg.plazoAppMs;
       tamanoMaximo = cfg.tamanoMaximo;
       confiarProxy = cfg.confiarProxy;
+      sesionExterna = cfg.sesionExterna;
+      permitirMarcoMismoOrigen = cfg.permitirMarcoMismoOrigen;
       apps = lib.mapAttrsToList appATexto cfg.apps;
     }
     // lib.optionalAttrs (cfg.avisos != null) {
@@ -214,6 +216,56 @@ in
 
         El TLS lo pone ese proxy: la puerta habla HTTP plano y su cookie de sesión va con `Secure`, que solo
         vale sobre HTTPS. Sin proxy delante no hay sesión de navegador, así que no expongas el puerto.
+      '';
+    };
+
+    sesionExterna = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.submodule {
+          options = {
+            cabecera = lib.mkOption {
+              type = lib.types.str;
+              example = "x-usuario-autenticado";
+              description = ''
+                La cabecera que fija el proxy de confianza para decir que la petición ya viene autenticada por
+                otra web del mismo origen. Se normaliza a minúsculas.
+              '';
+            };
+            valor = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "1";
+              description = ''
+                Si se da, la cabecera tiene que traer exactamente este valor; si no, basta con que no venga vacía.
+              '';
+            };
+          };
+        }
+      );
+      default = null;
+      example = {
+        cabecera = "x-usuario-autenticado";
+        valor = "1";
+      };
+      description = ''
+        Sesión delegada en un proxy inverso de confianza: una web anfitriona del mismo origen gestiona sus
+        propias passkeys y su sesión, y el proxy añade esta cabecera a las peticiones que ya autenticó. Con
+        ella la puerta acepta la petición como la sesión del dueño (solo en el origen de la web, nunca en la
+        API cuando van separados), sin passkey ni cookie propias.
+
+        **Seguridad:** el proxy inverso DEBE borrar la cabecera entrante del cliente antes de fijarla él
+        mismo. Si un cliente puede enviar esa cabecera a la puerta, se autentica como el dueño. `null` (por
+        defecto) apaga la función por completo.
+      '';
+    };
+
+    permitirMarcoMismoOrigen = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Si es verdadero, las páginas HTML de la puerta se sirven con `X-Frame-Options: SAMEORIGIN` y
+        `frame-ancestors 'self'`, para que otra web del mismo origen pueda incrustarlas en un `iframe`.
+        Falso (por defecto) mantiene `X-Frame-Options: DENY` y `frame-ancestors 'none'`.
       '';
     };
 

@@ -54,6 +54,47 @@
   }
 }
 
+
+:root[data-tema="claro"] {
+  color-scheme: light;
+  --fondo: #fbfbfa;
+  --texto: #1d1d1b;
+  --suave: #5d5d58;
+  --borde: #d8d8d2;
+  --acento: #2d5f4f;
+  --aviso: #8a2d2d;
+  --estrella: #946200;
+  --tono-0: #2978db;
+  --tono-1: #1a9973;
+  --tono-2: #d1591f;
+  --tono-3: #8c40b8;
+  --tono-4: #cc2e59;
+  --tono-5: #597333;
+  --tono-6: #1f8ca6;
+  --tono-7: #73738c;
+}
+
+:root[data-tema="oscuro"] {
+  color-scheme: dark;
+  --fondo: #16161a;
+  --texto: #ecece8;
+  --suave: #a5a59f;
+  --borde: #33333a;
+  --acento: #7fc4a8;
+  --aviso: #e08c8c;
+  --estrella: #e3b341;
+  --tono-0: #6fa8f0;
+  --tono-1: #59c9a6;
+  --tono-2: #e8894b;
+  --tono-3: #bd8ce0;
+  --tono-4: #ee7c97;
+  --tono-5: #a3bf6f;
+  --tono-6: #66bdd1;
+  --tono-7: #a9a9bf;
+}
+
+:root.embebido body { margin: 0; }
+
 * { box-sizing: border-box; }
 
 body {

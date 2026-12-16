@@ -20,7 +20,7 @@ export const HTML_PAGINA = `<!DOCTYPE html>
 </head>
 <body>
 <main>
-  <header>
+  <header id="cabecera">
     <h1>Atenea</h1>
     <p class="lema">La puerta de tu instalación.</p>
   </header>
@@ -105,9 +105,11 @@ export const HTML_PAGINA = `<!DOCTYPE html>
       <p class="pista">Desde el propio aparato, abre este enlace: <a id="pareja-enlace" href="#"></a></p>
     </div>
 
-    <h2>Passkeys</h2>
-    <p class="pista">Con esto entras en la web. Si pierdes una, bórrala desde otra.</p>
-    <ul id="lista-passkeys" class="lista"></ul>
+    <section id="passkeys">
+      <h2>Passkeys</h2>
+      <p class="pista">Con esto entras en la web. Si pierdes una, bórrala desde otra.</p>
+      <ul id="lista-passkeys" class="lista"></ul>
+    </section>
   </section>
 </main>
 <script src="app.js" type="module"></script>

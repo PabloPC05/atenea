@@ -18,6 +18,41 @@ let recuperacion = parametros.get('recuperacion');
 // («auth/sesion» devuelve «volver» ya comprobado, o null), y aun así se vuelve a mirar antes de ir.
 const volverPedido = parametros.get('volver');
 let acabaDeEntrar = false;
+let esExterna = false;
+
+const embebido = parametros.get('embebido') === '1' || (function () {
+  try {
+    return window.self !== window.top;
+  } catch (error) {
+    return true;
+  }
+})();
+
+function aplicarTema(tema) {
+  if (tema !== 'claro' && tema !== 'oscuro') return;
+  const raiz = document.documentElement;
+  if (raiz && typeof raiz.setAttribute === 'function') raiz.setAttribute('data-tema', tema);
+}
+
+aplicarTema(parametros.get('tema'));
+
+function alMensajeDeTema(evento) {
+  if (!evento || evento.origin !== location.origin) return;
+  const datos = evento.data;
+  if (datos && datos.tipo === 'atenea:tema') aplicarTema(datos.tema);
+}
+
+if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+  window.addEventListener('message', alMensajeDeTema);
+}
+
+if (embebido) {
+  const raiz = document.documentElement;
+  if (raiz) {
+    if (raiz.classList && typeof raiz.classList.add === 'function') raiz.classList.add('embebido');
+    if (typeof raiz.setAttribute === 'function') raiz.setAttribute('data-embebido', '1');
+  }
+}
 
 const formatoFecha = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -172,6 +207,7 @@ async function mirar() {
   const consulta = volverPedido ? 'auth/sesion?volver=' + encodeURIComponent(volverPedido) : 'auth/sesion';
   const datos = await pedir(consulta);
   ocultarSecciones();
+  $('cabecera').hidden = embebido;
   const destino = rutaDeEsteOrigen(datos.volver) ? datos.volver : null;
   if (datos.sesion) {
     // Quien acaba de entrar sigue a donde iba; quien ya estaba dentro lo ve como un enlace, sin saltos.
@@ -179,10 +215,13 @@ async function mirar() {
       location.replace(destino + location.hash);
       return;
     }
+    esExterna = datos.externa === true;
+    $('boton-salir').hidden = esExterna;
     $('dentro').hidden = false;
     await cargarDentro(datos.apps || [], destino);
     return;
   }
+  esExterna = false;
   if (recuperacion) {
     $('recuperacion').hidden = false;
     return;
@@ -238,7 +277,7 @@ function textoDePasskey(p) {
 function pintarApps(apps, destino) {
   const lista = $('lista-apps');
   lista.textContent = '';
-  $('apps').hidden = apps.length === 0;
+  $('apps').hidden = embebido || apps.length === 0;
   for (const app of apps) {
     // Rutas de este mismo origen (el de la web): la API y sus claves viven en otro.
     if (!rutaDeEsteOrigen(app.ruta)) continue;
@@ -250,7 +289,7 @@ function pintarApps(apps, destino) {
     lista.appendChild(item);
   }
   $('seguir').hidden = true;
-  if (destino) {
+  if (!embebido && destino) {
     const app = apps.find(function (a) { return destino === a.ruta.slice(0, -1) || destino.indexOf(a.ruta) === 0; });
     $('seguir-enlace').href = destino;
     $('seguir-enlace').textContent = app ? app.titulo : 'donde estabas';
@@ -290,6 +329,12 @@ async function cargarDentro(apps, destino) {
   $('revocados').hidden = revocados.length === 0;
   $('resumen-revocados').textContent = 'Revocados (' + revocados.length + ')';
 
+  $('boton-salir').hidden = esExterna;
+  if (esExterna) {
+    $('passkeys').hidden = true;
+    return;
+  }
+  $('passkeys').hidden = false;
   const passkeys = await pedir('/api/v1/passkeys');
   const listaPasskeys = $('lista-passkeys');
   listaPasskeys.textContent = '';
