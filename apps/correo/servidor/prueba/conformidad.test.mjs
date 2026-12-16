@@ -22,8 +22,8 @@ const esperar = ms => new Promise(r => setTimeout(r, ms));
 const AQUI = dirname(fileURLToPath(import.meta.url));
 /** La forma de un id del contrato (§6): `c_` y 12 caracteres base32 en minúscula. */
 const ID_DE_CORREO = /^c_[0-9a-hjkmnp-tv-z]{12}$/;
-/** Donde se busca la batería de la puerta: `ATENEA_REPO` o un checkout hermano de este repo. */
-const REPO_ATENEA = process.env.ATENEA_REPO ?? resolve(AQUI, "../../atenea");
+/** Donde se busca la batería de la puerta: `ATENEA_REPO` o la raíz del monorepo (cuatro carpetas arriba). */
+const REPO_ATENEA = process.env.ATENEA_REPO ?? resolve(AQUI, "../../../..");
 const BATERIA = join(REPO_ATENEA, "paquetes", "contrato");
 
 /**

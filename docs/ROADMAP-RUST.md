@@ -92,8 +92,9 @@ Ningún servicio se cambia en la instalación de `servidor` hasta pasar **todas*
 
 1. **Suite de conformidad** (`paquetes/contrato`): la batería de pruebas que ya hoy comprueba IDs, firmas, SSE, citas y
    comportamiento de la API. La pieza en Rust la pasa contra los mismos juguetes que la pieza en Node.
-2. **Verificación diferencial** con [`erkamyaman/rust-anything`](https://github.com/erkamyaman/rust-anything): la pieza en Rust
-   como `app capture` (guarda lo que responde), la de Node como `app shadow` (misma entrada, y sus respuestas se comparan),
+2. **Verificación diferencial** con [`erkamyaman/rust-anything`](https://github.com/erkamyaman/rust-anything): el servicio de
+   referencia en Node es sobre el que se capturan las trazas (`app capture`, guarda lo que responde); la pieza nueva en Rust
+   recibe el tráfico en sombra (`app shadow`, misma entrada, y sus respuestas se comparan con las de Node) y se verifica con
    `app replay` (se repiten escenarios guardados) y `gate` (solo pasa si las dos coinciden). Con esto, «igual que antes» deja de ser
    una opinión y pasa a ser una comprobación automática.
 3. **`cargo clippy -- -D warnings`** limpio: ningún aviso se cuela en una pieza que va a sustituir a otra que ya funciona.

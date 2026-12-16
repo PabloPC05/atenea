@@ -82,6 +82,22 @@ test("la búsqueda estricta de palabras: 1–2 letras, varias palabras, frases, 
     cerrar();
 });
 
+test("la búsqueda estricta no rompe con operadores de FTS5 en la consulta", () => {
+    const { almacen, cerrar } = almacenTemporal();
+    almacen.guardarMensaje(mensajeConCuerpo({ id: "aaaa.g.1", asunto: "Factura de noviembre", texto: "el inicio del cuerpo" }));
+    almacen.guardarMensaje(mensajeConCuerpo({ id: "aaaa.g.2", asunto: "otro", texto: "sin nada que ver" }));
+
+    // Ninguna de estas consultas lanza un error de sintaxis de FTS5.
+    for (const q of ["*factura", "^inicio", "*", "foo*bar", "AND", "OR", "NOT", "NEAR"]) {
+        assert.doesNotThrow(() => almacen.listar({ q }), `la consulta «${q}» no debe romper FTS5`);
+    }
+    assert.deepEqual(almacen.listar({ q: "*factura" }).map(m => m.asunto), ["Factura de noviembre"], "*factura sin prefijo busca la palabra");
+    assert.deepEqual(almacen.listar({ q: "^inicio" }).map(m => m.asunto), ["Factura de noviembre"], "^inicio sin operador de columna busca la palabra");
+    assert.deepEqual(almacen.listar({ q: "factur*" }).map(m => m.asunto), ["Factura de noviembre"], "factur* sigue siendo búsqueda por prefijo");
+    assert.equal(almacen.listar({ q: "inexistent*" }).length, 0, "el prefijo que no casa no devuelve nada");
+    cerrar();
+});
+
 test("la búsqueda por subcadena encuentra por dentro del cuerpo", () => {
     const { almacen, cerrar } = almacenTemporal();
     almacen.guardarMensaje(mensajeConCuerpo({ id: "aaaa.g.1", asunto: "uno", texto: "cafetería y desayuno" }));

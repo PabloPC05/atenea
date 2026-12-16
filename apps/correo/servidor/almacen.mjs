@@ -87,6 +87,9 @@ const descomprimirCuerpo = blob => {
 const textoDeIndice = (asunto, de_nombre, de_correo, para, cc, extracto, cuerpo) =>
     normalizar([asunto, de_nombre, de_correo, para, cc, extracto, cuerpo].filter(Boolean).join("\n"));
 
+/** Palabras que FTS5 trata como operadores (en mayúsculas): se entrecomillan si llegan como texto. */
+const PALABRAS_FTS = new Set(["AND", "OR", "NOT", "NEAR"]);
+
 /**
  * De un texto ya normalizado a una consulta de FTS5 de **palabras**: las frases entre comillas se respetan, `palabra*` es un
  * prefijo y el resto van sueltas (FTS5 las une con AND, en cualquier orden). Los caracteres que FTS5 entiende como operadores se
@@ -98,8 +101,17 @@ const consultaFts = texto => {
         if (m[1] !== undefined) {
             trozos.push(`"${m[1].replace(/"/g, '""')}"`);
         } else if (m[2] !== undefined) {
-            const palabra = m[2].replace(/["'()+:\-]/g, " ").trim();
-            if (palabra) trozos.push(palabra);
+            // `^` (operador de columna) y los signos de sintaxis no son texto: se quitan. El `*` solo es válido al final
+            // de una palabra (`factur*`): uno suelto (`*`), al principio (`*factura`) o en medio (`foo*bar`) se descarta,
+            // y los operadores en mayúsculas (`AND`, `OR`, `NOT`, `NEAR`) van entrecomillados para que no rompan la consulta.
+            let crudo = m[2].replace(/["'()+:\-^{}[\]]/g, " ");
+            const prefijo = crudo.endsWith("*");
+            crudo = crudo.replace(/\*/g, " ");
+            const palabras = crudo.split(/\s+/).filter(Boolean);
+            palabras.forEach((palabra, i) => {
+                const segura = PALABRAS_FTS.has(palabra) ? `"${palabra}"` : palabra;
+                trozos.push(prefijo && i === palabras.length - 1 ? `${segura}*` : segura);
+            });
         }
     }
     return trozos.join(" ");
