@@ -10,7 +10,7 @@ untyped_folders = ["skills"]
 [rules.obsolete]
 patterns = [
   { pattern = '\bmemoria_[a-z_]+', fix = "use this server's own tools (search, read, write…)" },
-  { pattern = '\bAsistente IA\b', except = ["projects/historia-de-servidor.md"] },
+  { pattern = '\bAsistente IA\b', except = ["projects/historia-de-la-ia.md"] },
 ]
 
 [rules.append_only]
@@ -20,7 +20,7 @@ sections = ["Fuentes"]
 sections = ["Historia"]
 
 [rules.templates]
-People = ["Quién es", "Relación con Pablo", "Contacto", "Trato", "Asuntos", "Pendiente", "Fuentes"]
+People = ["Quién es", "Relación con Alex", "Contacto", "Trato", "Asuntos", "Pendiente", "Fuentes"]
 
 [rules.size]
 max_chars = 1500

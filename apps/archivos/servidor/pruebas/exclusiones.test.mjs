@@ -24,11 +24,11 @@ test("sin ruta no hay exclusiones de más", () => {
 });
 
 test("lee las seis listas y se queda solo con las que dice", () => {
-  conJson(JSON.stringify({ carpetas: ["Universidad/Apuntes"], archivosSueltos: ["Universidad"], prefijos: [".servidor-"], nombres: [".venv"], patrones: ["*.aux"], conflictos: ["*.sync-conflict-*"] }), (ruta) => {
+  conJson(JSON.stringify({ carpetas: ["Proyectos/Borradores"], archivosSueltos: ["Proyectos"], prefijos: [".oculto-"], nombres: [".venv"], patrones: ["*.aux"], conflictos: ["*.sync-conflict-*"] }), (ruta) => {
     assert.deepEqual(leerExclusiones(ruta), {
-      carpetas: ["Universidad/Apuntes"],
-      archivosSueltos: ["Universidad"],
-      prefijos: [".servidor-"],
+      carpetas: ["Proyectos/Borradores"],
+      archivosSueltos: ["Proyectos"],
+      prefijos: [".oculto-"],
       nombres: [".venv"],
       patrones: ["*.aux"],
       conflictos: ["*.sync-conflict-*"],
@@ -43,6 +43,6 @@ test("un JSON que falta, que está roto o que no es lo que se espera para el arr
   assert.throws(() => leerExclusiones("/no/existe/exclusiones.json"), /no pude leer las exclusiones/);
   conJson("{ esto no es json", (ruta) => assert.throws(() => leerExclusiones(ruta), /no pude leer las exclusiones/));
   conJson("[]", (ruta) => assert.throws(() => leerExclusiones(ruta), /tienen que ser un objeto/));
-  conJson(JSON.stringify({ carpetas: "Universidad" }), (ruta) => assert.throws(() => leerExclusiones(ruta), /«carpetas» tiene que ser una lista de textos/));
+  conJson(JSON.stringify({ carpetas: "Proyectos" }), (ruta) => assert.throws(() => leerExclusiones(ruta), /«carpetas» tiene que ser una lista de textos/));
   conJson(JSON.stringify({ nombres: [1, 2] }), (ruta) => assert.throws(() => leerExclusiones(ruta), /«nombres» tiene que ser una lista de textos/));
 });

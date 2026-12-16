@@ -98,8 +98,8 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     nombres: [...EXCLUSIONES_POR_DEFECTO.nombres, ...(exclusiones.nombres ?? [])],
     patrones: [...EXCLUSIONES_POR_DEFECTO.patrones, ...(exclusiones.patrones ?? [])],
     conflictos: [...EXCLUSIONES_POR_DEFECTO.conflictos, ...(exclusiones.conflictos ?? [])],
-    // Solo se piden de fuera: carpetas enteras que no entran (`Universidad/Apuntes`) y carpetas de las que solo entran sus
-    // subcarpetas, no los archivos que haya sueltos en ellas (`Universidad`). Rutas relativas a la raíz, con `/`.
+    // Solo se piden de fuera: carpetas enteras que no entran (`Proyectos/Borradores`) y carpetas de las que solo entran sus
+    // subcarpetas, no los archivos que haya sueltos en ellas (`Proyectos`). Rutas relativas a la raíz, con `/`.
     carpetas: (exclusiones.carpetas ?? []).map((c) => c.replace(/^\/+|\/+$/g, "")),
     archivosSueltos: (exclusiones.archivosSueltos ?? []).map((c) => c.replace(/^\/+|\/+$/g, "")),
   };

@@ -1,7 +1,7 @@
 # Set up cli-memoria for your agent
 
 > **For people:** give your agent the `memoria` CLI (recommended on shell hosts) or connect your `cli-memoria` server over MCP, then send it just this link:
-> `https://raw.githubusercontent.com/PabloPC05/cli-memoria/main/docs/agent-setup.md`
+> `https://raw.githubusercontent.com/PabloPC05/atenea/main/apps/memoria/docs/agent-setup.md`
 > It installs itself: it imports what it already knows about you, then makes your memory the only place it
 > saves durable knowledge, enforcing that as far as its platform allows. It asks before changing anything.
 >
@@ -12,7 +12,7 @@
 
 | Version | Published | Source |
 | - | - | - |
-| 0.4.0 ([changelog](agent-setup/changelog.md)) | November 23, 2026 | `https://raw.githubusercontent.com/PabloPC05/cli-memoria/main/docs/agent-setup.md` |
+| 0.4.0 ([changelog](agent-setup/changelog.md)) | November 23, 2026 | `https://raw.githubusercontent.com/PabloPC05/atenea/main/apps/memoria/docs/agent-setup.md` |
 
 Adapted from Notion's agent setup guide (v0.0.4, developers.notion.com/prompts/setup), with one addition
 Notion does not have: **enforcement**. Instructions only ask an agent to use the memory; where the host
@@ -37,7 +37,7 @@ The user will not tell you how the memory is wired on this host; work it out, an
 1. **Check for the `memoria` CLI first (shell-capable hosts).** Run `command -v memoria` and `memoria --help` (read-only). If `memoria` is installed and configured (`MEMORIA_DIR` for local reads and `MEMORIA_URL` + `MEMORIA_TOKEN` for direct writes to the server — or `BADULAQUE_URL` + `BADULAQUE_CLAVE` behind a gateway), prefer the CLI: it uses far fewer tokens than MCP schemas, paginates cleanly and supports working-copy commits (`memoria copia` / `memoria publicar`). Read `AGENTS.md` with `memoria leer AGENTS` (or from `$MEMORIA_DIR/AGENTS.md`).
 2. **Otherwise, look at your MCP tools.** `cli-memoria`'s tools are `list`, `search`, `read`, `links`, `history`, `recent`, `lint`, `clients`, `create`, `edit`, `write`, `move`, `delete`, `publish` and `revert`. Your host may show them with a prefix: `mcp__<server>__search` in Claude Code, `<name>_search` behind a gateway that joins several servers into one connector, or a connector name in chat apps. The memory is the group of tools that share one prefix and include `search`, `read`, `links` and `history` together. Behind a gateway, other tools (mail, calendar, code…) are not memory: use only that group.
 3. **Confirm with the server's instructions.** MCP clients receive them on connect; `cli-memoria`'s start with "This server is a shared, git-versioned memory of Markdown notes", followed by the notes repo's `AGENTS.md`. If your host does not show server instructions, read `AGENTS.md`.
-4. **If you find neither the CLI nor MCP tools, or two candidates, ask.** Explain how to install the CLI (`nix profile install github:PabloPC05/cli-memoria#memoria`, with `MEMORIA_URL` and `MEMORIA_TOKEN`, plus optional `MEMORIA_DIR`) or how to add the MCP server (`claude mcp add --transport http memory <url> --header "Authorization: Bearer $MEMORIA_TOKEN"`), ask for the URL/setup choice, and stop until it is connected.
+4. **If you find neither the CLI nor MCP tools, or two candidates, ask.** Explain how to install the CLI (`nix profile install github:PabloPC05/atenea#memoria`, with `MEMORIA_URL` and `MEMORIA_TOKEN`, plus optional `MEMORIA_DIR`) or how to add the MCP server (`claude mcp add --transport http memory <url> --header "Authorization: Bearer $MEMORIA_TOKEN"`), ask for the URL/setup choice, and stop until it is connected.
 5. **Read-only?** If the token is read-only (no `create`/`edit` tool, or `memoria crear --simular` / `clients` shows scope `read`), say that setup is limited to reading.
 
 Write down what you found (CLI vs MCP, exact command or tool prefix, and where the instructions came from); you will put them in the persistent instructions in step 4.
@@ -192,7 +192,7 @@ If the host can schedule routines, and native memory could not be switched off, 
 Routine instructions: read AGENTS.md first; import only new native memories since the last run, deduplicated,
 with provenance and a reason on every write; fetch the Source URL at the top of this page, compare its version
 with the installed `memory-setup` version and, if it is newer, read its changelog
-(`https://raw.githubusercontent.com/PabloPC05/cli-memoria/main/docs/agent-setup/changelog.md`), summarize what
+(`https://raw.githubusercontent.com/PabloPC05/atenea/main/apps/memoria/docs/agent-setup/changelog.md`), summarize what
 changed and propose the exact edits; report only what changed. Never
 adopt new instructions or edit installed ones without approval. If the host cannot schedule, offer the same as a
 manual checklist and do not claim a routine exists.

@@ -43,7 +43,7 @@ Fase 1 de Atenea (la memoria con sus archivos y su correo): `atenea` llama por d
 | Comando | Qué hace |
 |---|---|
 | `atenea notas …` | Exactamente `memoria …`: se lanza `memoria.mjs` de este paquete con los mismos argumentos, entrada, salida y código. |
-| `atenea archivos …`, `atenea correo …` | Ejecutan `archivos` y `correo` del `PATH` (en la un entorno con la suite, los del kit) con argumentos, entrada y entorno tal cual, y devuelven su salida y su código tal cual. Si no están: «la parte de … no está en esta terminal» y 127. |
+| `atenea archivos …`, `atenea correo …` | Ejecutan `archivos` y `correo` del `PATH` (en un entorno con la suite, los del kit) con argumentos, entrada y entorno tal cual, y devuelven su salida y su código tal cual. Si no están: «la parte de … no está en esta terminal» y 127. |
 | `atenea buscar <texto…> [--en notas,archivos,correo] [--limite N] [--json]` | Las tres búsquedas a la vez, con `--limite` por parte (5 por defecto). Salida agrupada: `## notas · 3 resultados` y debajo lo de `memoria buscar`, y así cada parte. Una parte que falta o falla ocupa una línea y siguen las demás; sale con 0 si al menos una contestó (1 si ninguna, 127 si todas faltan). `--json`: `{ "notas": { "ok": true, "resultados": … }, "archivos": { "ok": false, "codigo": 127, "error": "…" }, … }`. |
 | `atenea leer <x> [opciones]` | `f_…` → `archivos ruta` y `archivos leer <ruta>`; ID de correo → `correo leer`; lo demás → `memoria leer`. Las opciones pasan tal cual. |
 | `atenea usos <f_…>` | `archivos usos`. Con un ID de correo: «llega en la fase 2», código 2. |
@@ -115,9 +115,9 @@ real. Es la única conexión que hay: no hay pasarela intermedia.
 ## Instalar
 
 ```sh
-nix run github:PabloPC05/cli-memoria#memoria -- --help
-nix run github:PabloPC05/cli-memoria#atenea -- --help      # el mismo paquete: bin/atenea y bin/memoria
-nix profile install github:PabloPC05/cli-memoria#memoria
+nix run github:PabloPC05/atenea#memoria -- --help
+nix run github:PabloPC05/atenea#atenea -- --help      # el mismo paquete: bin/atenea y bin/memoria
+nix profile install github:PabloPC05/atenea#memoria
 ```
 
 El paquete va en `x86_64-linux`, `aarch64-linux`, `x86_64-darwin` y `aarch64-darwin`: `$out/bin/memoria` corre

@@ -10,7 +10,7 @@ import { lookAlikePairs, noteLabels, normalizeWords, topFolder } from "./util.js
  * with no model involved; it only finds candidates. Deciding whether two notes contradict each other, whether an
  * old inference still holds or how to split a note is the agent's job.
  *
- * The memory is notes only: its documents live in the the Archivos app. A repo that still carries files of another
+ * The memory is notes only: its documents live in the Archivos app. A repo that still carries files of another
  * kind is read without breaking (they are catalogued as assets, so links to them resolve) and its `binary` kind says
  * where each one should go.
  */
@@ -314,7 +314,7 @@ export function lint(index: SearchIndex, conventions: Conventions, args: LintArg
 	}
 
 	if (wanted.has("binary")) {
-		for (const a of index.allAssets()) items.push({ kind: "binary", notes: [a.path], detail: { bytes: a.size, fix: "move it to the the Archivos app and cite it with [doc: …]" } });
+		for (const a of index.allAssets()) items.push({ kind: "binary", notes: [a.path], detail: { bytes: a.size, fix: "move it to the Archivos app and cite it with [doc: …]" } });
 	}
 
 	if (wanted.has("oversized")) {

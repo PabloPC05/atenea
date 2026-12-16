@@ -81,7 +81,7 @@ describe("lint", () => {
 		expect(r.counts).toEqual({ problems: 2, broken_link: 1, duplicate_candidates: 1, old_inference: 1, missing_page: 1, unlinked_mention: 1, orphan: 3, stale: 0, binary: 0, oversized: 0 });
 	});
 
-	it("points at the files that are not notes, which belong in the the Archivos app", async () => {
+	it("points at the files that are not notes, which belong in the Archivos app", async () => {
 		env = await makeMemory(SEED);
 		const repo = join(env.root, "data/repo");
 		// An old repo may still carry one: the server indexes it as an asset, never reads it, and lint says where it
@@ -91,7 +91,7 @@ describe("lint", () => {
 		await env.memory.git.run(["commit", "-q", "-m", "una factura"]);
 		await env.memory.rebuildIndex();
 		expect(env.memory.lint({ kinds: ["binary"] }).items).toEqual([
-			{ kind: "binary", notes: ["temas/factura.pdf"], detail: { bytes: 9, fix: expect.stringContaining("the Archivos app") } },
+			{ kind: "binary", notes: ["temas/factura.pdf"], detail: { bytes: 9, fix: expect.stringContaining("Archivos app") } },
 		]);
 	});
 

@@ -92,7 +92,7 @@ Cambios de varias notas a la vez (copia de trabajo + git; requiere MEMORIA_DIR):
       comprueba las reglas de la memoria. Con --razon hace antes un commit con todo lo pendiente. --simular no envía nada: lo enseña.
       --aplanar publica el resultado final de todos los commits (no uno a uno) con la razón hecha de sus asuntos: sirve si un
       commit intermedio no se puede publicar y otro posterior lo arregla.
-      Al acabar, tu copia queda igual que el servidor. Solo notas .md: los documentos viven en los la app Archivos.
+      Al acabar, tu copia queda igual que el servidor. Solo notas .md: los documentos viven en la app Archivos.
   memoria actualizar
       Trae los cambios nuevos del servidor a tu copia (rebase de tus commits sin publicar; si choca, lo deja como estaba).
 
@@ -1230,7 +1230,7 @@ function comprobar(commits) {
       for (const ruta of x.estado === "R" ? [x.de, x.ruta] : [x.ruta]) {
         const mal = porque => problemas.push(`${donde}: ${ruta}: ${porque}`);
         const partes = ruta.split("/");
-        if (!/\.md$/i.test(ruta)) mal("no es una nota .md: la memoria solo lleva notas, los documentos van a los la app Archivos");
+        if (!/\.md$/i.test(ruta)) mal("no es una nota .md: la memoria solo lleva notas, los documentos van a la app Archivos");
         else if (partes.some(p => p.startsWith("."))) mal("las rutas ocultas no valen");
         else if (partes.length === 1 && !reglas.raiz.includes(ruta)) mal(`en la raíz solo puede haber ${reglas.raiz.join(", ")}; ponla en una carpeta`);
         else if (partes.length > 1 && reglas.carpetas && !reglas.carpetas.includes(partes[0])) {

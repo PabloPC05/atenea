@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// atenea: la memoria de Pablo con sus notas, sus archivos y su correo, en un solo comando.
+// atenea: la memoria con sus notas, sus archivos y su correo, en un solo comando.
 //
 // Fase 1: no se mueve código. `atenea` es la entrada única que llama por dentro a las tres CLIs de hoy:
 //   notas     = memoria (cli/memoria.mjs, de este mismo paquete: misma salida, mismos códigos)
@@ -16,7 +16,7 @@ const VERSION = "0.1.0";
 /** Resultados por parte en `atenea buscar` si no se dice otra cosa: tres listas juntas tienen que caber. */
 const LIMITE_BUSCAR = 5;
 
-const AYUDA = `atenea: la memoria de Pablo, con sus notas, sus archivos y su correo, en un solo comando (versión ${VERSION}, fase 1).
+const AYUDA = `atenea: la memoria, con sus notas, sus archivos y su correo, en un solo comando (versión ${VERSION}, fase 1).
 
   atenea buscar <texto…> [--en notas,archivos,correo] [--limite N] [--json]
       Busca en las tres partes a la vez (memoria buscar, archivos buscar, correo buscar) y las saca agrupadas, con una

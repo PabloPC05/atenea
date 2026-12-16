@@ -195,7 +195,7 @@ describe("atenea archivos y atenea correo pasan todo tal cual", () => {
 
 describe("atenea buscar", () => {
 	const respuestas = {
-		archivos: { salida: "2026-01-02 · 3 KB · Universidad/Apuntes/alfa.pdf\n1 resultado\n" },
+		archivos: { salida: "2026-01-02 · 3 KB · Proyectos/Borradores/alfa.pdf\n1 resultado\n" },
 		correo: { salida: "2 correos (mostrando 2) · cuenta: gmail 2\n2026-03-01 · de ana · Alfa · 331da2e3c4.g.18c2ab\n2026-03-02 · de beto · Re: Alfa · 331da2e3c5.g.18c2ac\n" },
 	};
 
@@ -209,7 +209,7 @@ describe("atenea buscar", () => {
 		expect(cabeceras[1]).toBe("## archivos · 1 resultado");
 		expect(cabeceras[2]).toBe("## correo · 2 correos");
 		expect(r.salida).toContain("proyectos/alfa.md");
-		expect(r.salida).toContain("Universidad/Apuntes/alfa.pdf");
+		expect(r.salida).toContain("Proyectos/Borradores/alfa.pdf");
 		expect(r.salida).toContain("331da2e3c5.g.18c2ac");
 		// el límite por parte (5 por defecto) y el texto llegan a cada CLI
 		const l = await llamadas();
@@ -297,12 +297,12 @@ describe("atenea buscar", () => {
 });
 
 describe("el reconocimiento de IDs en leer", () => {
-	const rutaFalsa = { "archivos:ruta": { salida: "Universidad/Apuntes/tema 1.pdf\n" }, "archivos:leer": { salida: "TEXTO DEL PDF\n" }, "correo:leer": { salida: "CORREO LEÍDO\n" } };
+	const rutaFalsa = { "archivos:ruta": { salida: "Proyectos/Borradores/tema 1.pdf\n" }, "archivos:leer": { salida: "TEXTO DEL PDF\n" }, "correo:leer": { salida: "CORREO LEÍDO\n" } };
 
 	it("f_ + minúsculas y dígitos = un documento: archivos ruta y luego archivos leer con la ruta y las opciones", async () => {
 		const r = await atenea(["leer", "f_a1b2c3", "--pagina", "2"], { respuestas: rutaFalsa });
 		expect(r).toEqual({ codigo: 0, salida: "TEXTO DEL PDF\n", error: "" });
-		expect((await llamadas()).map((l) => [l.parte, ...l.argv])).toEqual([["archivos", "ruta", "f_a1b2c3"], ["archivos", "leer", "Universidad/Apuntes/tema 1.pdf", "--pagina", "2"]]);
+		expect((await llamadas()).map((l) => [l.parte, ...l.argv])).toEqual([["archivos", "ruta", "f_a1b2c3"], ["archivos", "leer", "Proyectos/Borradores/tema 1.pdf", "--pagina", "2"]]);
 	});
 
 	it("los dos formatos de ID de correo van a correo leer, con sus opciones y su código", async () => {
@@ -363,14 +363,14 @@ describe("atenea usos", () => {
 
 describe("atenea citar", () => {
 	it("un documento por su ID: [doc: f_… · ruta]", async () => {
-		const r = await atenea(["citar", "f_a1b2c3"], { respuestas: { "archivos:ruta": { salida: "Universidad/Apuntes/tema 1.pdf\n" } } });
-		expect(r).toEqual({ codigo: 0, salida: "[doc: f_a1b2c3 · Universidad/Apuntes/tema 1.pdf]\n", error: "" });
+		const r = await atenea(["citar", "f_a1b2c3"], { respuestas: { "archivos:ruta": { salida: "Proyectos/Borradores/tema 1.pdf\n" } } });
+		expect(r).toEqual({ codigo: 0, salida: "[doc: f_a1b2c3 · Proyectos/Borradores/tema 1.pdf]\n", error: "" });
 	});
 
 	it("la ruta de un archivo (con archivos id): [doc: f_… · ruta]", async () => {
-		const r = await atenea(["citar", "Universidad/Apuntes/tema 1.pdf"], { respuestas: { "archivos:id": { salida: "f_z9y8x7\n" } } });
-		expect(r).toEqual({ codigo: 0, salida: "[doc: f_z9y8x7 · Universidad/Apuntes/tema 1.pdf]\n", error: "" });
-		expect((await llamadas()).map((l) => l.argv)).toEqual([["id", "Universidad/Apuntes/tema 1.pdf"]]);
+		const r = await atenea(["citar", "Proyectos/Borradores/tema 1.pdf"], { respuestas: { "archivos:id": { salida: "f_z9y8x7\n" } } });
+		expect(r).toEqual({ codigo: 0, salida: "[doc: f_z9y8x7 · Proyectos/Borradores/tema 1.pdf]\n", error: "" });
+		expect((await llamadas()).map((l) => l.argv)).toEqual([["id", "Proyectos/Borradores/tema 1.pdf"]]);
 	});
 
 	it("un correo: [correo: cuenta, fecha, «asunto»], sacado de correo leer --json", async () => {
@@ -379,8 +379,8 @@ describe("atenea citar", () => {
 		expect(r).toEqual({ codigo: 0, salida: "[correo: gmail, 2026-03-02, «Re: Reunión de alfa»]\n", error: "" });
 		expect((await llamadas())[0]?.argv).toEqual(["leer", "331da2e3c4.g.18c2ab9f", "--json"]);
 		// una fecha que no es ISO también vale
-		const otra = await atenea(["citar", "a1b2c3d4e5.f6a7b8c9d0.77"], { respuestas: { "correo:leer": { salida: JSON.stringify({ ...correo, cuenta: "usc", fecha: "Tue, 03 Mar 2026 09:00:00 +0000" }) } } });
-		expect(otra.salida).toBe("[correo: usc, 2026-03-03, «Re: Reunión de alfa»]\n");
+		const otra = await atenea(["citar", "a1b2c3d4e5.f6a7b8c9d0.77"], { respuestas: { "correo:leer": { salida: JSON.stringify({ ...correo, cuenta: "trabajo", fecha: "Tue, 03 Mar 2026 09:00:00 +0000" }) } } });
+		expect(otra.salida).toBe("[correo: trabajo, 2026-03-03, «Re: Reunión de alfa»]\n");
 		// un correo que no existe (el error de correo leer) no da cita
 		const mal = await atenea(["citar", "331da2e3c4.g.18c2ab9f"], { respuestas: { "correo:leer": { salida: JSON.stringify({ id: "331da2e3c4.g.18c2ab9f", error: "no existe" }) } } });
 		expect(mal.codigo).toBe(1);

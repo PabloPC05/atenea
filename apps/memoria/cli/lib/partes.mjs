@@ -1,5 +1,5 @@
 // Las tres partes de Atenea y cómo se lanzan. `notas` es el programa de este mismo paquete (cli/memoria.mjs, con el Node que
-// corre atenea); `archivos` y `correo` son los del PATH (en la un entorno con la suite, los del kit). Sin dependencias.
+// corre atenea); `archivos` y `correo` son los del PATH (en un entorno con la suite, los del kit). Sin dependencias.
 
 import { spawn } from "node:child_process";
 import { constants } from "node:os";

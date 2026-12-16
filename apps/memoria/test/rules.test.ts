@@ -7,10 +7,10 @@ import { RULES } from "./rules-config.js";
 const rules = parseConventions(RULES).rules as Rules;
 
 function person(body: string, type = "People"): string {
-	return `---\nname: Ana\ndescription: Ana, prima de Pablo\naliases: []\ntype: ${type}\n---\n# Ana\n\nAna es prima de Pablo.\n\n${body}`;
+	return `---\nname: Ana\ndescription: Ana, prima de Alex\naliases: []\ntype: ${type}\n---\n# Ana\n\nAna es prima de Alex.\n\n${body}`;
 }
 
-const FUENTES = "## Fuentes\n\n- Pablo, 2026-10-21: «Ana es mi prima»\n- Pablo, 2026-11-02: «vive en Vigo»\n";
+const FUENTES = "## Fuentes\n\n- Alex, 2026-10-21: «Ana es mi prima»\n- Alex, 2026-11-02: «vive en Vigo»\n";
 
 function check(path: string, after: string, before: string | null, opts = {}): WriteCheck {
 	return checkWrite(rules, { path, text: after }, before === null ? null : { path, text: before }, opts);
@@ -55,7 +55,7 @@ describe("configuration", () => {
 		const text = describeRules(rules) as string;
 		expect(text).toContain("«type» is one of Profile, Preference, Work, People, Notes (except notes in skills/)");
 		expect(text).toContain("«## Fuentes» are never changed or removed");
-		expect(text).toContain("People notes use the sections Quién es · Relación con Pablo");
+		expect(text).toContain("People notes use the sections Quién es · Relación con Alex");
 		expect(text).toContain("RULES_VIOLATED");
 		expect(text).not.toContain("memoria_");
 	});
@@ -103,8 +103,8 @@ describe("retired names", () => {
 		const c = check("people/ana.md", person("Busca con memoria_read.\n"), null);
 		expect(c.blocking).toHaveLength(1);
 		expect(formatViolation(c.blocking[0]!)).toBe("obsolete, line 11: «memoria_read» is a retired name this memory no longer uses. Fix: use this server's own tools (search, read, write…).");
-		const servidor = check("topics/x.md", person("Lo dijo Asistente IA.\n"), null);
-		expect(servidor.blocking[0]?.fix).toBe("remove it or write the name of what replaced it");
+		const asistente = check("topics/x.md", person("Lo dijo Asistente IA.\n"), null);
+		expect(asistente.blocking[0]?.fix).toBe("remove it or write the name of what replaced it");
 	});
 
 	it("keeps an old mention editable, even on the same line, but not a second one", () => {
@@ -123,13 +123,13 @@ describe("retired names", () => {
 	});
 
 	it("is case-sensitive unless the pattern asks otherwise", () => {
-		expect(check("topics/x.md", person("Ver Memoria_2025.pdf y servidor ia.\n", "Notes"), null).blocking).toEqual([]);
+		expect(check("topics/x.md", person("Ver Memoria_2025.pdf y asistente ia.\n", "Notes"), null).blocking).toEqual([]);
 		const loose = parseConventions(RULES.replace("{ pattern = '\\bAsistente IA\\b',", "{ pattern = '\\bAsistente IA\\b', ignore_case = true,")).rules as Rules;
-		expect(checkWrite(loose, { path: "topics/x.md", text: person("Y servidor ia.\n", "Notes") }, null).blocking.map((v) => v.rule)).toEqual(["obsolete"]);
+		expect(checkWrite(loose, { path: "topics/x.md", text: person("Y asistente ia.\n", "Notes") }, null).blocking.map((v) => v.rule)).toEqual(["obsolete"]);
 	});
 
 	it("takes a mention on a line that dates it as history, not as an instruction", () => {
-		for (const line of ["Se usaba memoria_search hasta el 2026-11-22.", "`memoria_read` quitado el 2026-11-22 [Pablo, 2026-11-22].", "Del 2026-10-18 al 2026-11-15, Asistente IA respondía en la web."]) {
+		for (const line of ["Se usaba memoria_search hasta el 2026-11-22.", "`memoria_read` quitado el 2026-11-22 [Alex, 2026-11-22].", "Del 2026-10-18 al 2026-11-15, Asistente IA respondía en la web."]) {
 			expect(datesThePast(line)).toBe(true);
 			expect(check("topics/x.md", person(`${line}\n`, "Notes"), null)).toEqual({ blocking: [], warnings: [], existing: [] });
 		}
@@ -145,8 +145,8 @@ describe("retired names", () => {
 	});
 
 	it("leaves alone the notes a pattern excepts", () => {
-		expect(check("projects/historia-de-servidor.md", person("Antes se llamaba Asistente IA.\n", "Work"), null).blocking).toEqual([]);
-		expect(rulesOf(check("projects/historia-de-servidor.md", person("Usa memoria_read.\n", "Work"), null), "blocking")).toEqual(["obsolete"]);
+		expect(check("projects/historia-de-la-ia.md", person("Antes se llamaba Asistente IA.\n", "Work"), null).blocking).toEqual([]);
+		expect(rulesOf(check("projects/historia-de-la-ia.md", person("Usa memoria_read.\n", "Work"), null), "blocking")).toEqual(["obsolete"]);
 	});
 });
 
@@ -154,8 +154,8 @@ describe("append-only sections", () => {
 	const old = person(`## Quién es\n\nPrima.\n\n${FUENTES}`);
 
 	it("take new lines anywhere, and ignore reordering and blank or trailing space changes", () => {
-		expect(check("people/ana.md", person(`## Quién es\n\nPrima.\n\n${FUENTES}- Pablo, 2026-11-20: «trabaja en Vigo»\n`), old).blocking).toEqual([]);
-		const reordered = "## Fuentes\n\n- Pablo, 2026-11-02: «vive en Vigo»   \n\n- Pablo, 2026-10-21: «Ana es mi prima»\n";
+		expect(check("people/ana.md", person(`## Quién es\n\nPrima.\n\n${FUENTES}- Alex, 2026-11-20: «trabaja en Vigo»\n`), old).blocking).toEqual([]);
+		const reordered = "## Fuentes\n\n- Alex, 2026-11-02: «vive en Vigo»   \n\n- Alex, 2026-10-21: «Ana es mi prima»\n";
 		expect(check("people/ana.md", person(`## Quién es\n\nPrima.\n\n${reordered}`), old).blocking).toEqual([]);
 	});
 
@@ -163,18 +163,18 @@ describe("append-only sections", () => {
 		const changed = check("people/ana.md", person(`## Quién es\n\nPrima.\n\n${FUENTES.replace("vive en Vigo", "vive en Ourense")}`), old);
 		expect(changed.blocking).toHaveLength(1);
 		expect(formatViolation(changed.blocking[0]!)).toBe(
-			"append_only, line 15: the line «- Pablo, 2026-11-02: «vive en Vigo»» of «## Fuentes» was changed or removed. Fix: put it back exactly as it was; this section only takes new lines. To split the note, do it in one submission (the publish tool, or one memoria publicar): a line may then leave «## Fuentes» here if it enters, unchanged, the «## Fuentes» of another note of the same submission.",
+			"append_only, line 15: the line «- Alex, 2026-11-02: «vive en Vigo»» of «## Fuentes» was changed or removed. Fix: put it back exactly as it was; this section only takes new lines. To split the note, do it in one submission (the publish tool, or one memoria publicar): a line may then leave «## Fuentes» here if it enters, unchanged, the «## Fuentes» of another note of the same submission.",
 		);
 		const gone = check("people/ana.md", person("## Quién es\n\nPrima.\n"), old);
 		expect(gone.blocking).toHaveLength(2);
-		expect(gone.blocking[0]?.message).toBe("the section «## Fuentes» was removed with its line «- Pablo, 2026-10-21: «Ana es mi prima»»");
+		expect(gone.blocking[0]?.message).toBe("the section «## Fuentes» was removed with its line «- Alex, 2026-10-21: «Ana es mi prima»»");
 		expect(gone.blocking[0]?.line).toBeNull();
 	});
 
 	it("let a revert take back exactly the lines the reverted commit added", () => {
-		const added = person(`## Quién es\n\nPrima.\n\n${FUENTES}- Pablo, 2026-11-20: «inventado»\n`);
+		const added = person(`## Quién es\n\nPrima.\n\n${FUENTES}- Alex, 2026-11-20: «inventado»\n`);
 		const allowRemoved = appendOnlyAdded(rules, old, added);
-		expect(allowRemoved).toEqual(["- Pablo, 2026-11-20: «inventado»"]);
+		expect(allowRemoved).toEqual(["- Alex, 2026-11-20: «inventado»"]);
 		expect(check("people/ana.md", old, added, { allowRemoved }).blocking).toEqual([]);
 		expect(check("people/ana.md", person("## Quién es\n\nPrima.\n"), added, { allowRemoved }).blocking).toHaveLength(2);
 	});
@@ -182,14 +182,14 @@ describe("append-only sections", () => {
 
 describe("append-only sections across the notes of one submission", () => {
 	const old = person(`## Quién es\n\nPrima.\n\n## Trabajo\n\nEn Vigo.\n\n${FUENTES}`);
-	const shortened = person(`## Quién es\n\nPrima.\n\n## Fuentes\n\n- Pablo, 2026-10-21: «Ana es mi prima»\n`);
+	const shortened = person(`## Quién es\n\nPrima.\n\n## Fuentes\n\n- Alex, 2026-10-21: «Ana es mi prima»\n`);
 	const sub = (fuentes: string) => `${person(`Ana trabaja en Vigo.\n\n## Fuentes\n\n${fuentes}`, "Work")}`;
 	const at = (path: string, text: string) => ({ path, text });
 
 	it("let a line leave a note's Fuentes when it enters, unchanged, another note's Fuentes (splitting a note)", () => {
 		const [a, b] = checkBatch(rules, [
 			{ after: at("people/ana.md", shortened), before: at("people/ana.md", old) },
-			{ after: at("people/ana/trabajo-de-ana.md", sub("- Pablo, 2026-11-02: «vive en Vigo»\n")), before: null },
+			{ after: at("people/ana/trabajo-de-ana.md", sub("- Alex, 2026-11-02: «vive en Vigo»\n")), before: null },
 		]);
 		expect(a?.blocking).toEqual([]);
 		expect(b?.blocking).toEqual([]);
@@ -198,25 +198,25 @@ describe("append-only sections across the notes of one submission", () => {
 	it("still block a line that goes nowhere, or arrives changed, and say so for a submission", () => {
 		const [nowhere] = checkBatch(rules, [
 			{ after: at("people/ana.md", shortened), before: at("people/ana.md", old) },
-			{ after: at("people/ana/trabajo-de-ana.md", sub("- Pablo, 2026-11-23: «otra cosa»\n")), before: null },
+			{ after: at("people/ana/trabajo-de-ana.md", sub("- Alex, 2026-11-23: «otra cosa»\n")), before: null },
 		]);
 		expect(nowhere?.blocking.map((v) => v.rule)).toEqual(["append_only"]);
 		expect(nowhere?.blocking[0]?.fix).toBe("put it back exactly as it was; this section only takes new lines, unless it moves unchanged into the «## Fuentes» of another note of this same submission");
 		const [changed] = checkBatch(rules, [
 			{ after: at("people/ana.md", shortened), before: at("people/ana.md", old) },
-			{ after: at("people/ana/trabajo-de-ana.md", sub("- Pablo, 2026-11-02: «vive en Vigo, en el centro»\n")), before: null },
+			{ after: at("people/ana/trabajo-de-ana.md", sub("- Alex, 2026-11-02: «vive en Vigo, en el centro»\n")), before: null },
 		]);
 		expect(changed?.blocking.map((v) => v.rule)).toEqual(["append_only"]);
 		// Outside Fuentes it does not count, and one line that enters covers only one that leaves.
 		const [outside] = checkBatch(rules, [
 			{ after: at("people/ana.md", shortened), before: at("people/ana.md", old) },
-			{ after: at("topics/vigo.md", person("- Pablo, 2026-11-02: «vive en Vigo»\n", "Notes")), before: null },
+			{ after: at("topics/vigo.md", person("- Alex, 2026-11-02: «vive en Vigo»\n", "Notes")), before: null },
 		]);
 		expect(outside?.blocking.map((v) => v.rule)).toEqual(["append_only"]);
 		const twice = checkBatch(rules, [
 			{ after: at("people/ana.md", shortened), before: at("people/ana.md", old) },
 			{ after: at("people/eva.md", shortened.replace("Ana", "Eva")), before: at("people/eva.md", old.replace("Ana", "Eva")) },
-			{ after: at("people/ana/trabajo-de-ana.md", sub("- Pablo, 2026-11-02: «vive en Vigo»\n")), before: null },
+			{ after: at("people/ana/trabajo-de-ana.md", sub("- Alex, 2026-11-02: «vive en Vigo»\n")), before: null },
 		]);
 		expect(twice.map((c) => c.blocking.length)).toEqual([0, 1, 0]);
 	});
@@ -260,12 +260,12 @@ describe("retired names across the notes of one submission", () => {
 
 describe("forbidden sections", () => {
 	it("block a new one, keep an old one editable, and ignore code", () => {
-		const c = check("topics/x.md", person("## Historia\n\nAntes vivía en Lugo.\n", "Notes"), null);
+		const c = check("topics/x.md", person("## Historia\n\nAntes vivía en Palencia.\n", "Notes"), null);
 		expect(formatViolation(c.blocking[0]!)).toBe(
 			"forbidden_section, line 11: «## Historia» is a section this memory does not allow. Fix: remove the section and correct the note so it says what is true now (git keeps the earlier versions).",
 		);
-		const old = person("## Historia\n\nAntes vivía en Lugo.\n", "Notes");
-		const edited = check("topics/x.md", person("## Historia\n\nAntes vivía en Lugo y en León.\n", "Notes"), old);
+		const old = person("## Historia\n\nAntes vivía en Palencia.\n", "Notes");
+		const edited = check("topics/x.md", person("## Historia\n\nAntes vivía en Palencia y en León.\n", "Notes"), old);
 		expect(edited.blocking).toEqual([]);
 		expect(rulesOf(edited, "existing")).toEqual(["forbidden_section"]);
 		expect(check("topics/x.md", person("```\n## Historia\n```\n", "Notes"), null).blocking).toEqual([]);
@@ -278,11 +278,11 @@ describe("templates", () => {
 		const c = check("people/ana.md", person("## Trato\n\nx\n\n## Contacto\n\ny\n\n## Aficiones\n\nz\n\n### Libre\n\nw\n"), null);
 		expect(c.blocking).toEqual([]);
 		expect(c.warnings.map(formatViolation)).toEqual([
-			"template, line 15: «## Contacto» comes after «## Trato». Fix: put the sections in the template's order: Quién es · Relación con Pablo · Contacto · Trato · Asuntos · Pendiente · Fuentes.",
-			"template, line 19: «## Aficiones» is not a section of the People template. Fix: move its content into one of the template's sections: Quién es · Relación con Pablo · Contacto · Trato · Asuntos · Pendiente · Fuentes.",
+			"template, line 15: «## Contacto» comes after «## Trato». Fix: put the sections in the template's order: Quién es · Relación con Alex · Contacto · Trato · Asuntos · Pendiente · Fuentes.",
+			"template, line 19: «## Aficiones» is not a section of the People template. Fix: move its content into one of the template's sections: Quién es · Relación con Alex · Contacto · Trato · Asuntos · Pendiente · Fuentes.",
 		]);
 		// Accents and case do not matter; other types have no template.
-		expect(check("people/ana.md", person("## Quien es\n\nx\n\n## RELACIÓN CON PABLO\n\ny\n"), null).warnings).toEqual([]);
+		expect(check("people/ana.md", person("## Quien es\n\nx\n\n## RELACIÓN CON ALEX\n\ny\n"), null).warnings).toEqual([]);
 		expect(check("topics/x.md", person("## Aficiones\n\nz\n", "Notes"), null).warnings).toEqual([]);
 	});
 

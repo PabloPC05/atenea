@@ -12,7 +12,7 @@ A self-hosted, git-backed memory for AI agents: a compact **CLI (`memoria`)** fo
 - **Safe for several agents at once.** One writer queue, optimistic concurrency (`hash` from `read`) and atomic multi-commit `publish`. The server is the only writer: there is no git remote to push to or fetch from.
 - **Your conventions, not ours.** The notes repo declares its folders, required frontmatter, write rules and filename pattern in `memory.toml`; its `AGENTS.md` is sent to every client as MCP instructions, with a short index.
 - **Per-agent static tokens.** One Bearer token per agent (`read` or `write` scope), stored as SHA-256 hashes and reloaded on `SIGHUP`. Read-only tokens only see read tools.
-- **Notes only.** The memory is Markdown and nothing else: no attached files, no OCR, no git-lfs. The documents themselves live in the the Archivos app, and a note points at them in its text. A repo that still carries a binary is read without breaking (it is catalogued so links to it keep resolving) and `lint` reports it as `binary` until it moves out.
+- **Notes only.** The memory is Markdown and nothing else: no attached files, no OCR, no git-lfs. The documents themselves live in the Archivos app, and a note points at them in its text. A repo that still carries a binary is read without breaking (it is catalogued so links to it keep resolving) and `lint` reports it as `binary` until it moves out.
 - **Typed links.** `works_at:: [[acme]]` says what a link means, and `links` can filter by it.
 
 How it works inside (index, write flow, concurrency, auth): [docs/design.md](docs/design.md). Write-rules design and evaluation (Spanish): [docs/normas-al-escribir.md](docs/normas-al-escribir.md).
@@ -22,7 +22,7 @@ How it works inside (index, write flow, concurrency, auth): [docs/design.md](doc
 `memoria` turns the memory into shell commands for agents: one line per result with the total and how to go on, `--json` for `jq`, and dry runs with `--simular` on every write. Commands are in Spanish (`buscar`, `leer`, `lista`, `recientes`…) with English aliases (`search`, `read`, `list`, `recent`…). No npm dependencies: Node 22 or later and a few `.mjs` files.
 
 ```sh
-nix run github:PabloPC05/cli-memoria#memoria -- --help
+nix run github:PabloPC05/atenea#memoria -- --help
 memoria buscar kitchen --carpeta projects --limite 5
 ```
 
@@ -34,7 +34,7 @@ Layout, configuration, packaging and tests: [cli/README.md](cli/README.md) (in S
 
 ## The `atenea` command (phase 1)
 
-The memory is called **Atenea**, and its notes, its files and its mail go under one command. `atenea` is the single entry point that, for now, calls the three CLIs we have by name: `memoria`, `archivos` and `correo` (the last two live in the servidor kit, not in this repo). No code moves in this phase.
+The memory is called **Atenea**, and its notes, its files and its mail go under one command. `atenea` is the single entry point that, for now, calls the three CLIs we have by name: `memoria`, `archivos` and `correo` (the last two live in the Atenea suite, not in this package). No code moves in this phase.
 
 ```sh
 atenea buscar kitchen --limite 3        # the three searches at once, grouped, with a header and a total per part
@@ -59,7 +59,7 @@ Details in [cli/README.md](cli/README.md#atenea-la-entrada-única).
 Once the `memoria` CLI or MCP server is available to an agent (see [Connecting clients](#connecting-clients)), send it this link and nothing else:
 
 ```text
-https://raw.githubusercontent.com/PabloPC05/cli-memoria/main/docs/agent-setup.md
+https://raw.githubusercontent.com/PabloPC05/atenea/main/apps/memoria/docs/agent-setup.md
 ```
 
 The agent reads [the setup guide](docs/agent-setup.md) and installs your memory on its own host: it discovers the CLI or MCP tools, proposes importing what it already knows about you, installs standing instructions and, where the host allows it (Claude Code, your own agents), blocks it from saving anywhere else. It asks for one approval before changing anything. Inspired by Notion's agent setup page.
@@ -189,9 +189,9 @@ The server keeps the notes repo in `data_dir/repo` and is its only writer: no gi
 
 ```nix
 {
-  inputs.cli-memoria.url = "github:PabloPC05/cli-memoria";
+  inputs.cli-memoria.url = "github:PabloPC05/atenea";
   # in your configuration:
-  imports = [ inputs.cli-memoria.nixosModules.default ];
+  imports = [ inputs.cli-memoria.nixosModules.memoria ];
   services.cli-memoria = {
     enable = true;
     listen = { address = "127.0.0.1"; port = 8782; };
@@ -241,7 +241,7 @@ Then give the agent the setup link ([Give your agent one link](#give-your-agent-
 
 - **`type` and `status`.** `type` says what a note is (a person, a project, a reference…, see `[rules.type]`); `status` says where it stands: `idea`, `active`, `waiting` or `paused`. Both are optional and only enforced if `memory.toml` asks for it; `search` can filter by them.
 - **`type: record`.** A list or a log, meant to be long and to stay as it is: `lint` does not report it as `stale` or `oversized`, and the size rule of `[rules]` leaves it alone.
-- **No attached files.** The memory is Markdown; documents live in the the Archivos app and a note cites them in its text. `lint --kind binary` lists whatever is still a file of another kind, and it never stops the server: such files are catalogued (so `[[a-link]]` to one still resolves) and never read. Removing them is a commit in git, since the tools only write notes (`revert` can undo the commit that added one, but never bring its content back: `NOT_RESTORABLE`).
+- **No attached files.** The memory is Markdown; documents live in the Archivos app and a note cites them in its text. `lint --kind binary` lists whatever is still a file of another kind, and it never stops the server: such files are catalogued (so `[[a-link]]` to one still resolves) and never read. Removing them is a commit in git, since the tools only write notes (`revert` can undo the commit that added one, but never bring its content back: `NOT_RESTORABLE`).
 - **Pending lines.** A `## Pendiente` section holds one item per line, `- [ ] what · who · 2026-03-14 [origin]` (`- [x]` when done; the date may be `2026-03` or `sin plazo`). The `deadlines` tool reads them; `[rules.pending]` checks their shape on every write.
 
 ## Development

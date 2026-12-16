@@ -404,7 +404,7 @@ describe("recent and revert", () => {
 	it("removes a binary when undoing the commit that added it, but never restores one from history", { timeout: 60_000 }, async () => {
 		env = await makeMemory(SEED);
 		const m = env.memory;
-		// A file that is not a note, committed by hand: its place is the the Archivos app, but an old repo may still
+		// A file that is not a note, committed by hand: its place is the Archivos app, but an old repo may still
 		// carry one and nothing here may break on it.
 		await writeFile(join(env.root, "data/repo/temas/foto.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 3]));
 		await repoGit().run(["add", "--", "temas/foto.png"]);

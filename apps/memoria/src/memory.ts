@@ -251,7 +251,7 @@ export class MemoryService {
 
 	/** Reads and parses a file for the index. Async part only: the index itself is then updated synchronously. */
 	private async prepareFile(path: string): Promise<() => void> {
-		// A file that is not a note (a binary, which belongs in the the Archivos app) is only catalogued so links to it
+		// A file that is not a note (a binary, which belongs in the Archivos app) is only catalogued so links to it
 		// still resolve and `lint` can point at it; its content is never read.
 		if (!path.toLowerCase().endsWith(".md")) {
 			const size = await lstat(this.abs(path)).then((info) => info.size).catch(() => null);
@@ -1391,7 +1391,7 @@ export class MemoryService {
 	 * Undoes a commit, or only what it did to one note: every file it touched goes back to its state before it,
 	 * as one new commit. Later changes to the same files are kept when they do not overlap (three-way merge);
 	 * otherwise nothing is changed and it fails with REVERT_CONFLICT. A file that is not a note (a binary, which belongs
-	 * in the the Archivos app, not here) is never rewritten from history: it can be removed or moved back, but not
+	 * in the Archivos app, not here) is never rewritten from history: it can be removed or moved back, but not
 	 * restored. `.gitattributes` is left alone.
 	 */
 	revert(client: ClientIdentity, args: NoteRef & { commit: string; reason: string }): Promise<WriteResult> {

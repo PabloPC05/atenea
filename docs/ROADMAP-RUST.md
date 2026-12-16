@@ -88,7 +88,7 @@ esquema resultante sea directamente el que `rusqlite` leerá; ver `apps/correo/s
 
 ## Puertas obligatorias antes de sustituir cada servicio en NixOS
 
-Ningún servicio se cambia en la instalación de `servidor` hasta pasar **todas** estas puertas, en este orden:
+Ningún servicio se cambia en una instalación existente hasta pasar **todas** estas puertas, en este orden:
 
 1. **Suite de conformidad** (`paquetes/contrato`): la batería de pruebas que ya hoy comprueba IDs, firmas, SSE, citas y
    comportamiento de la API. La pieza en Rust la pasa contra los mismos juguetes que la pieza en Node.
@@ -101,19 +101,19 @@ Ningún servicio se cambia en la instalación de `servidor` hasta pasar **todas*
 4. **Skills de idioma**: [`rewrite-rs/skills`](https://github.com/rewrite-rs/skills) (o `BeautifulRust`) para que el código siga las
    convenciones del idioma, como hoy sigue las de Node.
 
-Solo cuando las cuatro están en verde se toca el `nixosModules.<pieza>` y el servicio que apunta a `servidor`. La pieza en Node no se
+Solo cuando las cuatro están en verde se toca el `nixosModules.<pieza>` y el servicio que apunta a la pieza. La pieza en Node no se
 borra al sustituirla: queda hasta que la de Rust lleva un tiempo en producción sin sorpresas (los binarios viejos no estorban).
 
-## Build en Nix para `servidor` (servidor casero modesto x86_64)
+## Build en Nix para un servidor casero modesto x86_64
 
-`servidor` es un servidor casero modesto x86_64 con disco limitado: compilar Rust ahí (en especial la puerta y correo, con `ring`, `rustls` y el
+Un servidor casero modesto x86_64 (CPU y disco limitados): compilar Rust ahí (en especial la puerta y correo, con `ring`, `rustls` y el
 ecosistema de `axum`/`tokio`) satura la CPU y el disco sin necesidad.
 
 - **`crane`** para la caché incremental: cada crate es una derivación de `crane` y la caché de Nix evita recompilar lo que no cambió.
   Con `nix develop`, el desarrollo local aprovecha la misma caché.
 - **Binarios precompilados en CI/Mac**: lo normal es compilar en un runner (GitHub Actions con caché de `sccache`/`crane`) o en el
-  Mac, y que `servidor` solo **sustituya binarios** (`nix build` contra una caché, o descargando el artefacto de la release). `servidor`
-  nunca compila Rust si no es estrictamente necesario.
+  Mac, y que el servidor solo **sustituya binarios** (`nix build` contra una caché, o descargando el artefacto de la release). El
+  servidor nunca compila Rust si no es estrictamente necesario.
 - **Un solo flake, dos caminos**: `nix build .#correo` usa la caché si existe; el `nixosModules` sigue siendo el mismo. El paquete
   de Rust es transparente para la instalación: cambia el binario, no la configuración.
 

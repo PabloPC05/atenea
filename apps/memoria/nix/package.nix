@@ -30,7 +30,7 @@ buildNpmPackage {
   nativeBuildInputs = [ makeWrapper ];
 
   # git is called as a program; the wrapper puts the pinned one first. Nothing else is needed: the memory is Markdown
-  # notes, and the documents it cites live in the the Archivos app (no attachments, no OCR, no git-lfs).
+  # notes, and the documents it cites live in the Archivos app (no attachments, no OCR, no git-lfs).
   postInstall = ''
     wrapProgram $out/bin/cli-memoria \
       --prefix PATH : ${lib.makeBinPath [ git ]}

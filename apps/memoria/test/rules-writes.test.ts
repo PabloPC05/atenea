@@ -23,14 +23,14 @@ function fm(name: string, type: string | null, extra = ""): string {
 	return `---\nname: ${name}\ndescription: ${name}, nota de prueba\naliases: []\n${type ? `type: ${type}\n` : ""}${extra}---\n# ${name}\n\n`;
 }
 
-const ANA = `${fm("Ana", "People")}Ana es prima de Pablo.\n\n## Quién es\n\nPrima de Pablo.\n\n## Fuentes\n\n- Pablo, 2026-10-21: «Ana es mi prima»\n`;
+const ANA = `${fm("Ana", "People")}Ana es prima de Alex.\n\n## Quién es\n\nPrima de Alex.\n\n## Fuentes\n\n- Alex, 2026-10-21: «Ana es mi prima»\n`;
 /** An old note with every kind of old problem: an invalid type, a retired tool, a forbidden section. */
-const VIEJA = `${fm("Vieja", "Topic")}Usa \`memoria_search\` para buscar.\n\nOtra línea.\n\n## Historia\n\nAntes vivía en Lugo.\n\n## Fuentes\n\n- Pablo, 2026-10-01: «esto es viejo»\n`;
+const VIEJA = `${fm("Vieja", "Topic")}Usa \`memoria_search\` para buscar.\n\nOtra línea.\n\n## Historia\n\nAntes vivía en Palencia.\n\n## Fuentes\n\n- Alex, 2026-10-01: «esto es viejo»\n`;
 
 const SEED = {
 	"memory.toml": WITH_RULES,
 	"AGENTS.md": "# Normas\n\nUsa memoria_search si quieres: los archivos de la raíz no siguen las reglas.\n",
-	"me/nucleo.md": `${fm("Núcleo", "Profile")}Pablo. Ver [[ana]] y [[vieja]].\n`,
+	"me/nucleo.md": `${fm("Núcleo", "Profile")}Alex. Ver [[ana]] y [[vieja]].\n`,
 	"people/ana.md": ANA,
 	"topics/vieja.md": VIEJA,
 	"skills/revision.md": `${fm("Revisión", null)}Un procedimiento sin tipo.\n`,
@@ -91,7 +91,7 @@ describe("rules on every write path", () => {
 		const head = await m.git.head();
 		await refused(m.edit(writer, { path: "topics/vieja.md", edits: [{ old_string: "Otra línea, corregida.", new_string: "Otra línea, y memoria_write para escribir." }], reason: "Añade" }));
 		const e = await refused(m.edit(writer, { path: "topics/vieja.md", edits: [{ old_string: "«esto es viejo»", new_string: "«esto es nuevo»" }], reason: "Cambia la fuente" }));
-		expect(e.details.violations).toEqual([{ rule: "append_only", line: 17, message: "the line «- Pablo, 2026-10-01: «esto es viejo»» of «## Fuentes» was changed or removed", fix: expect.stringMatching(/^put it back exactly as it was; this section only takes new lines\. To split the note, do it in one submission \(the publish tool, or one memoria publicar\)/) }]);
+		expect(e.details.violations).toEqual([{ rule: "append_only", line: 17, message: "the line «- Alex, 2026-10-01: «esto es viejo»» of «## Fuentes» was changed or removed", fix: expect.stringMatching(/^put it back exactly as it was; this section only takes new lines\. To split the note, do it in one submission \(the publish tool, or one memoria publicar\)/) }]);
 		expect(await m.git.head()).toBe(head);
 		// Fixing an old problem is a plain edit.
 		const fixed = await m.edit(writer, { path: "topics/vieja.md", edits: [{ old_string: "type: Topic", new_string: "type: Notes" }], reason: "Tipo" });
@@ -104,8 +104,8 @@ describe("rules on every write path", () => {
 		const more = ANA.replace("## Fuentes", "## Aficiones\n\nLe gusta el mar.\n\n## Fuentes");
 		const r = await m.write(writer, { path: "people/ana.md", content: more, hash: await hashOf("people/ana.md"), reason: "Aficiones" });
 		expect(codes(r)).toEqual(["RULES_WARNINGS"]);
-		expect(r.warnings[0]?.message).toContain("- template, line 15: «## Aficiones» is not a section of the People template. Fix: move its content into one of the template's sections: Quién es · Relación con Pablo");
-		await refused(m.write(writer, { path: "people/ana.md", content: more.replace(/## Fuentes[\s\S]*$/, "## Fuentes\n\n- Pablo, 2026-11-23: «otra cosa»\n"), hash: await hashOf("people/ana.md"), reason: "Pisa la fuente" }));
+		expect(r.warnings[0]?.message).toContain("- template, line 15: «## Aficiones» is not a section of the People template. Fix: move its content into one of the template's sections: Quién es · Relación con Alex");
+		await refused(m.write(writer, { path: "people/ana.md", content: more.replace(/## Fuentes[\s\S]*$/, "## Fuentes\n\n- Alex, 2026-11-23: «otra cosa»\n"), hash: await hashOf("people/ana.md"), reason: "Pisa la fuente" }));
 		await refused(m.write(writer, { path: "people/ana.md", content: more.replace("type: People\n", ""), hash: await hashOf("people/ana.md"), reason: "Sin tipo" }));
 	});
 
@@ -129,8 +129,8 @@ describe("rules on every write path", () => {
 	it("revert: may take back the lines a commit added to Fuentes, but not bring back a retired name", async () => {
 		env = await makeMemory(SEED);
 		const m = env.memory;
-		const added = await m.edit(writer, { path: "people/ana.md", edits: [{ old_string: "«Ana es mi prima»\n", new_string: "«Ana es mi prima»\n- Pablo, 2026-11-23: «inventado por un agente»\n" }], reason: "Añade fuente" });
-		const undone = await m.revert(writer, { commit: added.commit as string, reason: "Esa fuente no la dijo Pablo" });
+		const added = await m.edit(writer, { path: "people/ana.md", edits: [{ old_string: "«Ana es mi prima»\n", new_string: "«Ana es mi prima»\n- Alex, 2026-11-23: «inventado por un agente»\n" }], reason: "Añade fuente" });
+		const undone = await m.revert(writer, { commit: added.commit as string, reason: "Esa fuente no la dijo Alex" });
 		expect(undone.changes).toEqual([{ path: "people/ana.md", change: "reverted" }]);
 		expect(await readFile(join(m.opts.repoDir, "people/ana.md"), "utf8")).toBe(ANA);
 		const cleanup = await m.edit(writer, { path: "topics/vieja.md", edits: [{ old_string: "Usa `memoria_search` para buscar.", new_string: "Busca en la memoria." }], reason: "Limpia" });
@@ -140,7 +140,7 @@ describe("rules on every write path", () => {
 	});
 
 	it("revert: a deleted note comes back as it was, old problems and all", async () => {
-		env = await makeMemory({ ...SEED, "me/nucleo.md": `${fm("Núcleo", "Profile")}Pablo. Ver [[ana]].\n` });
+		env = await makeMemory({ ...SEED, "me/nucleo.md": `${fm("Núcleo", "Profile")}Alex. Ver [[ana]].\n` });
 		const m = env.memory;
 		const gone = await m.delete(writer, { path: "topics/vieja.md", hash: await hashOf("topics/vieja.md"), reason: "Borra" });
 		const back = await m.revert(writer, { commit: gone.commit as string, reason: "No había que borrarla" });
@@ -163,7 +163,7 @@ describe("rules on every write path", () => {
 			await writeFile(file, change(await readFile(file, "utf8")));
 			await git.run(["commit", "-q", "-am", subject]);
 		};
-		await commit("Ana vive en Vigo", "people/ana.md", (t) => t.replace("Prima de Pablo.\n", "Prima de Pablo. Vive en Vigo.\n"));
+		await commit("Ana vive en Vigo", "people/ana.md", (t) => t.replace("Prima de Alex.\n", "Prima de Alex. Vive en Vigo.\n"));
 		await commit("Cómo buscar", "people/ana.md", (t) => t.replace("Vive en Vigo.", "Vive en Vigo. Se busca con memoria_search."));
 		await commit("Quita la herramienta vieja", "people/ana.md", (t) => t.replace(" Se busca con memoria_search.", ""));
 		// What `memoria publicar` sends for each commit: a `write` of every note it changed, with the server's hash.
@@ -184,7 +184,7 @@ describe("rules on every write path", () => {
 
 describe("publish: several commits as one submission", () => {
 	/** Ana with a second section and its own source, ready to be split. */
-	const BIG = ANA.replace("## Fuentes", "## Trabajo\n\nTrabaja en Vigo.\n\n## Fuentes").replace("«Ana es mi prima»\n", "«Ana es mi prima»\n- Pablo, 2026-11-02: «trabaja en Vigo»\n");
+	const BIG = ANA.replace("## Fuentes", "## Trabajo\n\nTrabaja en Vigo.\n\n## Fuentes").replace("«Ana es mi prima»\n", "«Ana es mi prima»\n- Alex, 2026-11-02: «trabaja en Vigo»\n");
 	const SHORT = ANA;
 	const sub = (fuente: string) => `${fm("Trabajo de Ana", "Work")}Ana trabaja en Vigo. Ver [[ana]].\n\n## Fuentes\n\n${fuente}\n`;
 
@@ -202,7 +202,7 @@ describe("publish: several commits as one submission", () => {
 		const r = await m.publish(writer, {
 			commits: [
 				{ reason: "Acorta la nota de Ana", changes: [{ op: "write", path: "people/ana.md", content: SHORT, hash: await hashOf("people/ana.md") }] },
-				{ reason: "El trabajo de Ana, en su nota", changes: [{ op: "create", path: "people/trabajo-de-ana.md", content: sub("- Pablo, 2026-11-02: «trabaja en Vigo»") }] },
+				{ reason: "El trabajo de Ana, en su nota", changes: [{ op: "create", path: "people/trabajo-de-ana.md", content: sub("- Alex, 2026-11-02: «trabaja en Vigo»") }] },
 			],
 		});
 		expect(r.commits.map((c) => c.reason)).toEqual(["Acorta la nota de Ana", "El trabajo de Ana, en su nota"]);
@@ -224,12 +224,12 @@ describe("publish: several commits as one submission", () => {
 					{ reason: "Acorta", changes: [{ op: "write", path: "people/ana.md", content: SHORT, hash: await hashOf("people/ana.md") }] },
 				],
 			});
-		const nowhere = await refused(send("- Pablo, 2026-11-23: «otra cosa»"));
+		const nowhere = await refused(send("- Alex, 2026-11-23: «otra cosa»"));
 		expect(nowhere.message.split("\n")[0]).toBe(
 			"Not saved: this submission would add 1 problem that the memory's rules forbid in «people/ana.md» (memory.toml [rules]). Nothing was saved; fix each one and send it again.",
 		);
-		expect(nowhere.message).toContain("- people/ana.md: append_only, line 15: the line «- Pablo, 2026-11-02: «trabaja en Vigo»» of «## Fuentes» was changed or removed. Fix: put it back exactly as it was; this section only takes new lines, unless it moves unchanged into the «## Fuentes» of another note of this same submission.");
-		await refused(send("- Pablo, 2026-11-02: «trabaja en Vigo, en el puerto»"));
+		expect(nowhere.message).toContain("- people/ana.md: append_only, line 15: the line «- Alex, 2026-11-02: «trabaja en Vigo»» of «## Fuentes» was changed or removed. Fix: put it back exactly as it was; this section only takes new lines, unless it moves unchanged into the «## Fuentes» of another note of this same submission.");
+		await refused(send("- Alex, 2026-11-02: «trabaja en Vigo, en el puerto»"));
 		expect(await m.git.head()).toBe(head);
 		expect(await m.git.isClean()).toBe(true);
 		await expect(m.read({ path: "people/trabajo-de-ana.md" })).rejects.toMatchObject({ code: "NOT_FOUND" });
@@ -259,7 +259,7 @@ describe("publish: several commits as one submission", () => {
 		const r = await send("Usa `memoria_search` para buscar.");
 		expect(r.commits).toHaveLength(1);
 		// Written as history, with its cut-off date on the line, it is not a violation anywhere.
-		const dated = await m.edit(writer, { path: "people/ana.md", edits: [{ old_string: "Prima de Pablo.", new_string: "Prima de Pablo. Antes se buscaba con memoria_search (hasta el 2026-11-22)." }], reason: "Historia" });
+		const dated = await m.edit(writer, { path: "people/ana.md", edits: [{ old_string: "Prima de Alex.", new_string: "Prima de Alex. Antes se buscaba con memoria_search (hasta el 2026-11-22)." }], reason: "Historia" });
 		expect(dated.commit).not.toBe(r.commits[0]?.commit);
 		expect(JSON.stringify(dated.warnings)).not.toContain("obsolete");
 	});
@@ -295,7 +295,7 @@ describe("publish: several commits as one submission", () => {
 		const base = (await git.head()) as string;
 		// One commit that splits the note: what `memoria publicar` turns into one publish.
 		await writeFile(join(copy, "people/ana.md"), SHORT);
-		await writeFile(join(copy, "people/trabajo-de-ana.md"), sub("- Pablo, 2026-11-02: «trabaja en Vigo»"));
+		await writeFile(join(copy, "people/trabajo-de-ana.md"), sub("- Alex, 2026-11-02: «trabaja en Vigo»"));
 		await git.run(["add", "-A"]);
 		await git.run(["commit", "-q", "-m", "Parte la nota de Ana"]);
 		const changes = [];

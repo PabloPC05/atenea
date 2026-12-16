@@ -41,7 +41,7 @@ Diseño, principios y evaluación empírica de las reglas de escritura en códig
 | `template` | Las secciones del nivel indicado de un tipo con plantilla coinciden con las de la plantilla y van en orden. | `warn` | Por encabezado fuera de plantilla o fuera de orden. |
 | `size` | Caracteres de la nota por encima de `max_chars` (quedan fuera las de `type: record`). | `warn` | Si cruza el límite o si ya lo superaba y crece. |
 
-Quedan fuera de todas las reglas los archivos de la raíz (`AGENTS.md`, `README.md`), la carpeta de archivo (`archive/`) y las carpetas de `[rules] exclude`. Las reglas solo miran notas `.md`: un archivo de otro tipo no se escribe desde aquí (la memoria es Markdown y los documentos viven en los la app Archivos), así que `lint` lo señala como `binary` y las reglas no lo juzgan.
+Quedan fuera de todas las reglas los archivos de la raíz (`AGENTS.md`, `README.md`), la carpeta de archivo (`archive/`) y las carpetas de `[rules] exclude`. Las reglas solo miran notas `.md`: un archivo de otro tipo no se escribe desde aquí (la memoria es Markdown y los documentos viven en la app Archivos), así que `lint` lo señala como `binary` y las reglas no lo juzgan.
 
 ### Respuestas del servidor
 

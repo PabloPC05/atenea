@@ -236,29 +236,29 @@ test("las exclusiones de más: carpetas enteras, archivos sueltos de una carpeta
     raiz,
     esperaHashS: 0,
     exclusiones: {
-      carpetas: ["Universidad/Apuntes", "/Otra/"],
-      archivosSueltos: ["Universidad"],
-      prefijos: [".servidor-"],
+      carpetas: ["Proyectos/Borradores", "/Otra/"],
+      archivosSueltos: ["Proyectos"],
+      prefijos: [".oculto-"],
       nombres: [".venv.nosync"],
       patrones: ["*.aux"],
     },
   });
   try {
     escribir(raiz, "documento.txt", "entra");
-    escribir(raiz, "Universidad/Matricula/tasa.pdf", "entra: una subcarpeta de Universidad");
-    escribir(raiz, "Universidad/suelto.pdf", "no entra: suelto en Universidad");
-    escribir(raiz, "Universidad/Apuntes/Algebra/tema1.pdf", "no entra: carpeta fuera");
-    escribir(raiz, "Universidad/ApuntesViejos/nota.txt", "entra: otro nombre que empieza igual");
+    escribir(raiz, "Proyectos/Matricula/tasa.pdf", "entra: una subcarpeta de Proyectos");
+    escribir(raiz, "Proyectos/suelto.pdf", "no entra: suelto en Proyectos");
+    escribir(raiz, "Proyectos/Borradores/Algebra/tema1.pdf", "no entra: carpeta fuera");
+    escribir(raiz, "Proyectos/BorradoresViejos/nota.txt", "entra: otro nombre que empieza igual");
     escribir(raiz, "Otra/cosa.txt", "no entra: carpeta fuera, escrita con barras");
-    escribir(raiz, ".servidor-papelera/viejo.txt", "no entra: prefijo");
+    escribir(raiz, ".oculto-papelera/viejo.txt", "no entra: prefijo");
     escribir(raiz, "tesis/.venv.nosync/x.py", "no entra: nombre");
     escribir(raiz, "tesis/informe.aux", "no entra: patrón");
-    escribir(raiz, "sueltos.txt", "entra: la regla es solo de Universidad");
+    escribir(raiz, "sueltos.txt", "entra: la regla es solo de Proyectos");
 
     await indice.escanear();
     assert.deepEqual(
       [...idsPorRuta(indice).keys()].sort(),
-      ["Universidad/ApuntesViejos/nota.txt", "Universidad/Matricula/tasa.pdf", "documento.txt", "sueltos.txt"],
+      ["Proyectos/BorradoresViejos/nota.txt", "Proyectos/Matricula/tasa.pdf", "documento.txt", "sueltos.txt"],
     );
   } finally {
     indice.cerrar();

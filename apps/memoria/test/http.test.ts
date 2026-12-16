@@ -94,7 +94,7 @@ describe("HTTP server", () => {
 		expect(r2.status).toBe(401);
 	});
 
-	it("no longer accepts uploads: binaries live in the the Archivos app", async () => {
+	it("no longer accepts uploads: binaries live in the Archivos app", async () => {
 		const r = await fetch(`${srv.url}/uploads/escritura.pdf`, { method: "PUT", headers: { authorization: `Bearer ${writeToken}` }, body: "x" });
 		expect(r.status).toBe(404);
 		expect(await r.json()).toEqual({ error: "not_found" });

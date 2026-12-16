@@ -12,7 +12,7 @@ Una memoria autoalojada en git para agentes de IA: una **CLI compacta (`memoria`
 - **Seguro con varios agentes a la vez.** Una sola cola de escritura, concurrencia optimista (el `hash` de `read`) y `publish` atómico de varios commits. El servidor es el único que escribe: no hay remoto git al que empujar ni del que traer.
 - **Tus convenciones, no las nuestras.** El repo de notas declara sus carpetas, su frontmatter obligatorio, sus reglas de escritura y sus reglas de nombres en `memory.toml`; su `AGENTS.md` llega a todos los clientes como instrucciones MCP, junto con un índice corto.
 - **Tokens fijos por agente.** Un token Bearer por agente (permiso `read` o `write`), guardado solo como hash SHA-256 y recargable con `SIGHUP`. Los tokens de solo lectura solo ven herramientas de lectura.
-- **Solo notas.** La memoria es Markdown y nada más: ni archivos adjuntos, ni OCR, ni git-lfs. Los documentos viven en los la app Archivos y la nota los cita en su texto. Un repo que aún lleve un binario se lee sin romper nada (se cataloga para que los enlaces a él sigan resolviéndose) y `lint` lo señala como `binary` hasta que se vaya.
+- **Solo notas.** La memoria es Markdown y nada más: ni archivos adjuntos, ni OCR, ni git-lfs. Los documentos viven en la app Archivos y la nota los cita en su texto. Un repo que aún lleve un binario se lee sin romper nada (se cataloga para que los enlaces a él sigan resolviéndose) y `lint` lo señala como `binary` hasta que se vaya.
 - **Enlaces con tipo.** `works_at:: [[acme]]` dice qué significa un enlace, y `links` puede filtrar por él.
 
 Cómo funciona por dentro (índice, flujo de escritura, concurrencia, autenticación): [docs/design.md](docs/design.md). Diseño y evaluación de las reglas de escritura: [docs/normas-al-escribir.md](docs/normas-al-escribir.md).
@@ -22,7 +22,7 @@ Cómo funciona por dentro (índice, flujo de escritura, concurrencia, autenticac
 `memoria` convierte la memoria en comandos de terminal para agentes: una línea por resultado con el total y cómo seguir, `--json` para filtrar con `jq` y `--simular` en todo lo que escribe. Los comandos están en español (`buscar`, `leer`, `lista`, `recientes`…) con alias en inglés (`search`, `read`, `list`, `recent`…). Sin dependencias de npm: Node 22 o más y unos `.mjs`.
 
 ```sh
-nix run github:PabloPC05/cli-memoria#memoria -- --help
+nix run github:PabloPC05/atenea#memoria -- --help
 memoria buscar cocina --carpeta projects --limite 5
 ```
 
@@ -34,7 +34,7 @@ Estructura, configuración, empaquetado y pruebas: [cli/README.md](cli/README.md
 
 ## El comando `atenea` (fase 1)
 
-La memoria se llama **Atenea**, y sus notas, sus archivos y su correo van bajo un solo comando. `atenea` es la entrada única que, de momento, llama por dentro a las tres CLIs de hoy: `memoria`, `archivos` y `correo` (las dos últimas viven en el suite de Atenea, no en este repo). En esta fase no se mueve código.
+La memoria se llama **Atenea**, y sus notas, sus archivos y su correo van bajo un solo comando. `atenea` es la entrada única que, de momento, llama por dentro a las tres CLIs de hoy: `memoria`, `archivos` y `correo` (las dos últimas viven en la suite de Atenea, no en este paquete). En esta fase no se mueve código.
 
 ```sh
 atenea buscar cocina --limite 3         # las tres búsquedas a la vez, agrupadas, con cabecera y total por parte
@@ -59,7 +59,7 @@ Los detalles, en [cli/README.md](cli/README.md#atenea-la-entrada-única).
 Una vez que la CLI `memoria` o el servidor MCP están disponibles para un agente (mira [Conectar clientes](#conectar-clientes)), mándale este enlace y nada más:
 
 ```text
-https://raw.githubusercontent.com/PabloPC05/cli-memoria/main/docs/agent-setup.md
+https://raw.githubusercontent.com/PabloPC05/atenea/main/apps/memoria/docs/agent-setup.md
 ```
 
 El agente lee [la guía de instalación](docs/agent-setup.md) y se instala tu memoria él solo en su plataforma: detecta la CLI o las herramientas MCP, te propone importar lo que ya sabe de ti, instala sus instrucciones permanentes y, donde la plataforma lo permite (Claude Code, tus propios agentes), le impide guardar en cualquier otro sitio. Te pide un único permiso antes de cambiar nada. Inspirado en la página de instalación para agentes de Notion.
@@ -206,9 +206,9 @@ escucha —rutas, firma, permisos, paginación, idempotencia y eventos— está 
 
 ```nix
 {
-  inputs.cli-memoria.url = "github:PabloPC05/cli-memoria";
+  inputs.cli-memoria.url = "github:PabloPC05/atenea";
   # en tu configuración:
-  imports = [ inputs.cli-memoria.nixosModules.default ];
+  imports = [ inputs.cli-memoria.nixosModules.memoria ];
   services.cli-memoria = {
     enable = true;
     listen = { address = "127.0.0.1"; port = 8782; };
@@ -258,7 +258,7 @@ Después dale al agente el enlace de instalación ([Dale a tu agente un enlace](
 
 - **`type` y `status`.** `type` dice qué es una nota (una persona, un proyecto, una referencia…, ver `[rules.type]`); `status` dice en qué punto está: `idea`, `active`, `waiting` o `paused`. Los dos son opcionales y solo se exigen si `memory.toml` lo pide; `search` puede filtrar por ellos.
 - **`type: record`.** Una lista o un registro, pensados para ser largos y quedarse como están: `lint` no los marca como `stale` ni `oversized`, y la regla de tamaño de `[rules]` los deja en paz.
-- **Sin archivos adjuntos.** La memoria es Markdown; los documentos viven en los la app Archivos y la nota los cita en su texto. `lint --kind binary` lista lo que siga siendo un archivo de otro tipo, y nunca tumba al servidor: esos archivos se catalogan (así un `[[enlace]]` a uno sigue resolviéndose) y no se leen nunca. Quitarlos es un commit en git, porque las herramientas solo escriben notas (`revert` puede deshacer el commit que añadió uno, pero nunca recuperar su contenido: `NOT_RESTORABLE`).
+- **Sin archivos adjuntos.** La memoria es Markdown; los documentos viven en la app Archivos y la nota los cita en su texto. `lint --kind binary` lista lo que siga siendo un archivo de otro tipo, y nunca tumba al servidor: esos archivos se catalogan (así un `[[enlace]]` a uno sigue resolviéndose) y no se leen nunca. Quitarlos es un commit en git, porque las herramientas solo escriben notas (`revert` puede deshacer el commit que añadió uno, pero nunca recuperar su contenido: `NOT_RESTORABLE`).
 - **Líneas pendientes.** Una sección `## Pendiente` lleva un item por línea, `- [ ] qué · quién · 2026-03-14 [origen]` (`- [x]` si está hecho; la fecha puede ser `2026-03` o `sin plazo`). Las lee la herramienta `deadlines`; `[rules.pending]` comprueba su forma en cada escritura.
 
 ## Desarrollo
