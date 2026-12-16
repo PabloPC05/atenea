@@ -68,9 +68,9 @@ memoria: el navegador no puede quitarse la cabecera de encima.
 | `atenea_correo_listar`, `atenea_correo_leer` | leer | Bandeja y mensajes. |
 | `atenea_correo_enviar`, `atenea_correo_responder`, `atenea_correo_reenviar` | enviar | Mandar correo. Hace falta **`confirmar: true`** (el resultado dice su `estado`: `enviado`, `retenido` o `dudoso`). |
 | `atenea_correo_marcar`, `atenea_correo_mover`, `atenea_correo_borrar` | gestionar | Marcar, mover, borrar (`borrar` pide **`confirmar: true`**). |
-| `atenea_archivos_listar`, `atenea_archivos_leer`, `atenea_archivos_id`, `atenea_archivos_ruta`, `atenea_archivos_carpetas` | leer | Documentos y carpetas. |
+| `atenea_archivos_listar`, `atenea_archivos_recientes`, `atenea_archivos_leer`, `atenea_archivos_id`, `atenea_archivos_ruta`, `atenea_archivos_carpetas` | leer | Documentos y carpetas (`recientes`, lo último tocado en cualquier carpeta). |
 | `atenea_archivos_bajar` | leer | Baja un documento a un archivo **de la máquina del servidor MCP**, según llega (sin tope de tamaño). Solo por stdio, o por HTTP con `ATENEA_MCP_ARCHIVOS_LOCALES=1`. |
-| `atenea_archivos_subir`, `atenea_archivos_mover`, `atenea_archivos_borrar`, `atenea_archivos_carpeta` | gestionar | Cambiar archivos (`borrar` pide **`confirmar: true`**). `subir` lee un archivo del disco del servidor MCP: mismas condiciones que `bajar`. |
+| `atenea_archivos_subir`, `atenea_archivos_mover`, `atenea_archivos_borrar`, `atenea_archivos_vaciar_papelera`, `atenea_archivos_carpeta` | gestionar | Cambiar archivos (`borrar` y `vaciar_papelera` piden **`confirmar: true`**). `subir` lee un archivo del disco del servidor MCP: mismas condiciones que `bajar`. |
 | `atenea_archivos_compartir` | enviar | Enlace público. **`confirmar: true`** obligatorio. |
 | `atenea_memoria_listar`, `atenea_memoria_leer`, `atenea_memoria_buscar` | leer | Notas de la memoria. |
 | `atenea_memoria_crear`, `atenea_memoria_escribir`, `atenea_memoria_anexar`, `atenea_memoria_editar`, `atenea_memoria_mover`, `atenea_memoria_borrar` | gestionar | Escribir la memoria (`crear` para una nota nueva, `escribir` sobre la que ya está — pide su `hash`—, `editar` para trozos exactos; `borrar` pide **`confirmar: true`**). |

@@ -65,7 +65,7 @@ atenea permisos                      quién es esta clave y qué puede
 atenea salud                         si la puerta está en pie (no hace falta clave)
 
 atenea correo   listar · leer · enviar · responder · reenviar · marcar · mover · borrar
-atenea archivos listar · leer · id · ruta · subir · bajar · mover · borrar · compartir · carpetas · carpeta
+atenea archivos listar · recientes · leer · id · ruta · subir · bajar · mover · borrar · vaciar-papelera · compartir · carpetas · carpeta
 atenea memoria  listar · leer · buscar · crear · escribir · anexar · editar · mover · borrar
 ```
 
@@ -153,15 +153,15 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
 | Permiso | Órdenes |
 |---|---|
 | ninguno | `salud` (no hace falta clave) y `permisos` (contesta a cualquier clave válida). |
-| `leer` | `buscar`, `leer`, `usos`, `citar`, todos los `listar` y `buscar` de cada grupo, `archivos id`, `archivos ruta`, `archivos carpetas`, `archivos bajar`. |
+| `leer` | `buscar`, `leer`, `usos`, `citar`, todos los `listar` y `buscar` de cada grupo, `archivos recientes`, `archivos id`, `archivos ruta`, `archivos carpetas`, `archivos bajar`. |
 | `enviar` | `correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`. |
-| `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
+| `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos vaciar-papelera`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
 
 El comando pregunta a la puerta quién llama (`GET /api/v1/dispositivos/quien`, contrato §4.3, que devuelve
 `{sujeto, tipo, nombre, permisos}` con los permisos en una cadena separada por comas) y, si no los tiene, falla con 5 **sin
 mandar la petición**. Si la puerta no da `sujeto` (una anterior a la v0.6), se compone con el `tipo` y el `id`. Si la puerta no sabe decirlo, manda la petición y decide el 403 de la puerta.
 
-`--si` hace falta en lo destructivo (`correo borrar`, `archivos borrar`, `memoria borrar`) y en lo que sale fuera
+`--si` hace falta en lo destructivo (`correo borrar`, `archivos borrar`, `archivos vaciar-papelera`, `memoria borrar`) y en lo que sale fuera
 (`correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`). `--simular` no manda nada y enseña la
 petición.
 
@@ -185,11 +185,13 @@ comando no inventa ninguna:
 | Correo: marcar / mover | `POST /api/v1/correo/marcar` `{ "ids": […], "leido"?, "destacado"? }`, `POST /api/v1/correo/mover` `{ "ids": […], "destino" }` | `{ "hechos": […], "errores": [] }`. |
 | Correo: borrar | `POST /api/v1/correo/mover` `{ "ids": [<id>], "destino": "papelera" }` | Borrar es mover a la Papelera: la API no tiene `DELETE` de un correo. |
 | Archivos: listar | `GET /api/v1/archivos/archivos?carpeta=&limite=&despues=` | `{ "carpeta", "total", "truncado", "elementos", "siguiente" }`, con carpetas (`tipo: "carpeta"`) y archivos (`tipo: "archivo"`). |
+| Archivos: recientes | `GET /api/v1/archivos/recientes?limite=&despues=` | `{ "total", "elementos", "siguiente" }`: los documentos vivos por fecha de modificación, el más reciente primero. |
 | Archivos: leer | `GET /api/v1/archivos/leer?id=` | `{ "id", "ruta", "texto", "total", "desde", "siguiente" }`; 422 si no hay texto que sacar. |
 | Archivos: id / ruta | `GET /api/v1/archivos/id?ruta=`, `GET /api/v1/archivos/ruta?id=` | el documento del §6. |
 | Archivos: subir | Hasta 8 MiB, `POST /api/v1/archivos/subir?carpeta=&nombre=` con los **bytes crudos**; más, por trozos de 8 MiB: `POST /subidas` `{carpeta, nombre, bytes?}`, `PUT /subidas/<id>/trozos?desde=N`, `POST /subidas/<id>/cerrar` (y `DELETE /subidas/<id>` si se cancela) | `{ "id", "ruta", "tamano" }`. Nada de JSON con base64. 413 si la app tiene un tope menor. |
 | Archivos: bajar | `GET /api/v1/archivos/descargar?id=` | los **bytes**, con `Content-Length` y `Content-Disposition` (de ahí el nombre). |
 | Archivos: mover / borrar | `POST /api/v1/archivos/mover` `{ "id", "carpeta"?, "nombre"? }`, `POST /api/v1/archivos/papelera` `{ "id" }` | `{ "de", "a", "ruta", "id" }` y `{ "ruta", "id", "caduca" }`. |
+| Archivos: vaciar papelera | `DELETE /api/v1/archivos/papelera` | `{ "eliminados" }`: borra definitivamente lo que hay en la papelera (pide `gestionar`). |
 | Archivos: compartir | `POST /api/v1/archivos/compartir` `{ "id", "caduca"?, "usos"? }` | `{ "id", "tipo", "documento", "ruta", "caduca", "usos", "usos_hechos", "vivo", "url" }`; `caduca` son **segundos** (7 días por defecto, máximo 30). |
 | Archivos: carpetas | `GET /api/v1/archivos/archivos?carpeta=`, `POST /api/v1/archivos/carpetas` `{ "carpeta", "nombre" }` | las carpetas se sacan de los `tipo: "carpeta"` del listado; crear devuelve `{ "ruta" }`. |
 | Memoria: listar | `GET /api/v1/memoria/notas?carpeta=&limite=&despues=` | `{ "carpeta", "total", "notas", "siguiente" }`. |
@@ -209,7 +211,7 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ```sh
 cd cli
 npm install          # solo para comprobar tipos y lanzar las pruebas
-npm test             # 103 pruebas, caja negra, contra la puerta de juguete (más 5 contra las de verdad, si se pueden)
+npm test             # 112 pruebas, caja negra, contra la puerta de juguete (más las de verdad, si se pueden)
 npm run comprobar    # tsc: los tipos
 ```
 

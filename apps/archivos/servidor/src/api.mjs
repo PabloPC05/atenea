@@ -390,6 +390,47 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     return operaciones.recuperar({ id: cuerpo.id });
   }
 
+  /**
+   * GET /recientes: los documentos vivos, el que se tocó más recientemente primero. Respeta las exclusiones del índice
+   * (solo salen documentos indexados y vivos) y pagina con el cursor opaco del contrato.
+   */
+  async function recientes({ url }) {
+    const limite = limiteDe(url);
+    const despues = descodificarCursor(url.searchParams.get("despues"));
+    await indice.escanearSiHaceFalta({ maxAntiguedadMs: Math.max(config.escaneoMs, 30_000) });
+    const nsDe = (fila) => (fila.mtimeNs === null ? BigInt(Date.parse(fila.visto) || 0) * 1_000_000n : BigInt(fila.mtimeNs));
+    // El mismo orden por ruta que usa el cursor: comparación por código Unicode, no `localeCompare`, para que el
+    // desempate del `sort` y el filtro de «después» digan exactamente lo mismo con mayúsculas, tildes o NFD.
+    const porRuta = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    const todos = indice
+      .vivos()
+      .map((fila) => ({ fila, ns: nsDe(fila) }))
+      .sort((a, b) => {
+        if (a.ns !== b.ns) return a.ns > b.ns ? -1 : 1;
+        return porRuta(a.fila.ruta, b.fila.ruta);
+      });
+    let cursor = null;
+    if (despues !== null && despues !== undefined) {
+      if (typeof despues.n !== "string" || typeof despues.r !== "string" || !/^\d+$/.test(despues.n)) {
+        throw malPeticion("El cursor «despues» no se entiende: usa el «siguiente» de la respuesta anterior.");
+      }
+      cursor = { n: BigInt(despues.n), r: despues.r };
+    }
+    const restantes = cursor === null ? todos : todos.filter(({ fila, ns }) => ns < cursor.n || (ns === cursor.n && porRuta(fila.ruta, cursor.r) > 0));
+    const pagina = restantes.slice(0, limite);
+    const ultimo = pagina[pagina.length - 1];
+    return {
+      total: todos.length,
+      elementos: pagina.map(({ fila }) => documento(fila)),
+      siguiente: pagina.length < restantes.length && ultimo ? codificarCursor({ n: String(ultimo.ns), r: ultimo.fila.ruta }) : null,
+    };
+  }
+
+  /** DELETE /papelera: vacía la papelera de una vez (borrado definitivo de todo lo que hay en ella). */
+  function vaciarPapelera() {
+    return { eliminados: indice.vaciarPapelera() };
+  }
+
   /** GET /papelera: lo que hay en la papelera, con cuándo se purga cada cosa. */
   function verPapelera({ url }) {
     const limite = limiteDe(url);
@@ -639,6 +680,7 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   }));
 
   ruta("GET", /^\/archivos\/?$/, "leer", listar);
+  ruta("GET", /^\/recientes$/, "leer", recientes);
   ruta("GET", /^\/buscar$/, "leer", buscar);
   ruta("GET", /^\/leer$/, "leer", leer);
   ruta("GET", /^\/descargar$/, "leer", descargar);
@@ -653,6 +695,7 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   ruta("POST", /^\/copiar$/, "gestionar", copiar);
   ruta("POST", /^\/papelera$/, "gestionar", tirar);
   ruta("GET", /^\/papelera$/, "leer", verPapelera);
+  ruta("DELETE", /^\/papelera$/, "gestionar", vaciarPapelera);
   ruta("POST", /^\/recuperar$/, "gestionar", recuperar);
 
   ruta("POST", /^\/subir$/, "gestionar", terminarSubida, { flujo: true, maximo: () => config.maxSubida });

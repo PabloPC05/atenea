@@ -163,7 +163,7 @@ describe("las herramientas", () => {
 		const manejador = await manejadorCon();
 		const herramientas = herramientasDe(await manejador.manejar(pedir("tools/list")));
 		const nombres = herramientas.map((herramienta) => herramienta.name);
-		for (const esperada of ["atenea_buscar", "atenea_leer", "atenea_correo_enviar", "atenea_archivos_borrar", "atenea_memoria_escribir", "atenea_salud"]) {
+		for (const esperada of ["atenea_buscar", "atenea_leer", "atenea_correo_enviar", "atenea_archivos_recientes", "atenea_archivos_borrar", "atenea_archivos_vaciar_papelera", "atenea_memoria_escribir", "atenea_salud"]) {
 			assert.ok(nombres.includes(esperada), `falta ${esperada}`);
 		}
 		const enviar = herramientas.find((herramienta) => herramienta.name === "atenea_correo_enviar");
@@ -220,6 +220,27 @@ describe("las herramientas", () => {
 		const manejador = await manejadorCon(CLAVE_LEER);
 		const nombres = herramientasDe(await manejador.manejar(pedir("tools/list"))).map((herramienta) => herramienta.name);
 		assert.ok(nombres.includes("atenea_correo_borrar"));
+	});
+
+	it("archivos recientes y vaciar-papelera salen de la misma tabla, con confirmación la destructiva", async () => {
+		const manejador = await manejadorCon();
+		const recientes = await manejador.manejar(llamar("atenea_archivos_recientes", { limite: 2 }));
+		const datos = recientes?.result as { content: { text: string }[]; isError?: boolean; structuredContent?: { elementos: { id: string }[] } };
+		assert.equal(datos.isError, false);
+		assert.equal(datos.structuredContent?.elementos.length, 2);
+		assert.match(datos.content[0]?.text ?? "", /f_7k2m9xqa/);
+
+		const sinConfirmar = await manejador.manejar(llamar("atenea_archivos_vaciar_papelera"));
+		assert.equal(contenido(sinConfirmar).isError, true);
+		assert.match(contenido(sinConfirmar).text, /confirmar/);
+		const confirmado = await manejador.manejar(llamar("atenea_archivos_vaciar_papelera", { confirmar: true }));
+		assert.equal(contenido(confirmado).isError, false, contenido(confirmado).text);
+		assert.match(contenido(confirmado).text, /vaciada/);
+
+		const herramientas = herramientasDe(await manejador.manejar(pedir("tools/list")));
+		const vaciar = herramientas.find((herramienta) => herramienta.name === "atenea_archivos_vaciar_papelera");
+		assert.ok(vaciar?.inputSchema.properties.confirmar);
+		assert.ok(!vaciar?.inputSchema.required.includes("confirmar"));
 	});
 
 	it("buscar devuelve el mismo texto compacto que el comando", async () => {

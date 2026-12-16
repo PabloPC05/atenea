@@ -65,10 +65,13 @@ export function normalizarCuenta(entrada, { orden = 0 } = {}) {
     if (!ID_VALIDO.test(id)) throw new Error(`la cuenta tiene un id que no vale: ${JSON.stringify(entrada?.id)}`);
     const correo = String(entrada?.correo ?? "").trim();
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(correo)) throw new Error(`la cuenta ${id} no tiene una dirección de correo: ${JSON.stringify(entrada?.correo)}`);
-    const tipo = String(entrada?.tipo ?? "imap").toLowerCase();
-    if (!TIPOS.includes(tipo)) throw new Error(`la cuenta ${correo} es de tipo «${tipo}»: aquí solo hay ${TIPOS.join(" e ")}`);
+    const tipoPedido = String(entrada?.tipo ?? "imap").toLowerCase();
+    // `microsoft` es un alias de la web para una cuenta IMAP con el preset de Microsoft 365.
+    const tipo = tipoPedido === "microsoft" ? "imap" : tipoPedido;
+    if (!TIPOS.includes(tipo)) throw new Error(`la cuenta ${correo} es de tipo «${tipoPedido}»: aquí solo hay ${TIPOS.join(" e ")}`);
     const config = { ...(entrada?.config ?? {}) };
     if (entrada?.preset && !config.preset) config.preset = entrada.preset;
+    if (tipoPedido === "microsoft" && !config.preset) config.preset = "microsoft";
     const oauth = config.oauth;
     if (tipo === "gmail" && !oauth) {
         avisos.push(`la cuenta ${correo} es de Gmail sin permiso OAuth (config.oauth): no se podrá sincronizar hasta que se autorice`);

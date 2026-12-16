@@ -90,6 +90,9 @@ export type ElementoDePapelera = {
 
 export type Papelera = { total: number; elementos: ElementoDePapelera[]; siguiente: string | null };
 
+/** Lo último que se ha tocado en cualquier carpeta: solo documentos vivos, del más reciente al más antiguo. */
+export type Recientes = { total: number; elementos: Documento[]; siguiente: string | null };
+
 /** La ruta de la memoria (§3): la puerta la reparte como las demás apps, y sin ella no hay usos que mirar. */
 export const MEMORIA = '/api/v1/memoria';
 
@@ -268,6 +271,18 @@ export function verPapelera(despues: string | null = null): Promise<Papelera> {
   const consulta = new URLSearchParams({ limite: '200' });
   if (despues !== null) consulta.set('despues', despues);
   return pedir<Papelera>(`/papelera?${consulta.toString()}`);
+}
+
+/** Los documentos vivos por fecha de modificación, el más reciente primero. */
+export function listarRecientes(despues: string | null = null): Promise<Recientes> {
+  const consulta = new URLSearchParams({ limite: '200' });
+  if (despues !== null) consulta.set('despues', despues);
+  return pedir<Recientes>(`/recientes?${consulta.toString()}`);
+}
+
+/** Vacía la papelera de una vez: borrado definitivo de todo lo que hay en ella. */
+export function vaciarPapelera(): Promise<{ eliminados: number }> {
+  return pedir<{ eliminados: number }>('/papelera', { metodo: 'DELETE' });
 }
 
 /** Lo que se puede hacer con archivos y carpetas (§5.2). Todas piden el permiso `gestionar`. */

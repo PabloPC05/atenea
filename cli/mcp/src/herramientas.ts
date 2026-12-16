@@ -51,6 +51,7 @@ const AYUDAS: Record<string, string> = {
 		"«archivo» es una ruta de un archivo de la máquina donde corre este servidor MCP (no el contenido). Lo grande se sube por trozos solo.",
 	atenea_archivos_carpeta: "La carpeta de arriba tiene que existir: para Facturas/2026 hay que crear antes Facturas.",
 	atenea_archivos_compartir: "Devuelve la URL pública (campo «url»): quien la tenga puede bajar el documento hasta que caduque o se agoten los usos.",
+	atenea_archivos_vaciar_papelera: "No se puede deshacer: borra para siempre todo lo que hay en la papelera y sus copias.",
 	atenea_memoria_crear:
 		"El texto es la nota entera y **tiene que empezar por un frontmatter** con name y description (---\\nname: Título\\ndescription: una línea\\n---\\n# Título…); sin él la memoria la rechaza. La ruta es de la forma carpeta/nombre.md y la carpeta tiene que estar permitida por la memoria. Para citar un documento o correo, pega la cita que da atenea_citar.",
 	atenea_memoria_escribir: "Reemplaza el texto entero (frontmatter incluido). Si la nota cambió desde que la leíste, falla con «conflicto»: léela otra vez y reintenta.",
@@ -84,7 +85,7 @@ const PARAMETROS: Record<string, string> = {
 };
 
 /** Qué cambia una herramienta de escritura sin poder deshacerse (a efectos de las anotaciones). */
-const DESTRUCTIVAS = new Set(["atenea_correo_borrar", "atenea_archivos_borrar", "atenea_memoria_borrar", "atenea_memoria_escribir", "atenea_memoria_editar"]);
+const DESTRUCTIVAS = new Set(["atenea_correo_borrar", "atenea_archivos_borrar", "atenea_archivos_vaciar_papelera", "atenea_memoria_borrar", "atenea_memoria_escribir", "atenea_memoria_editar"]);
 /** Las que dejan algo fuera de la instalación: correo que sale, un enlace público. */
 const HACIA_FUERA = new Set(["atenea_correo_enviar", "atenea_correo_responder", "atenea_correo_reenviar", "atenea_archivos_compartir"]);
 

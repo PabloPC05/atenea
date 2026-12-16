@@ -14,10 +14,10 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
   cambia el ID**, y lo borrado se queda 30 días en la papelera, recuperable.
 - **Adopción** del índice del sistema anterior (su `index.sqlite`, con sus tablas `files` y `doc_refs`) sin cambiar
   ni un ID, con un informe de lo que se adoptó y lo que no.
-- La **API** del contrato: listar, buscar (por nombre y **dentro del texto** de los documentos), leer (PDF, Word,
-  PowerPoint, Excel, OpenDocument y texto), descargar, subir en flujo y **por trozos** con reanudación, carpetas, mover,
-  copiar, papelera, recuperar, `id`, `ruta`, `resolver`, `usos` y compartir con **enlaces de un solo uso, con caducidad
-  y revocables**, servidos por una ruta pública.
+- La **API** del contrato: listar, ver **recientes**, buscar (por nombre y **dentro del texto** de los documentos), leer
+  (PDF, Word, PowerPoint, Excel, OpenDocument y texto), descargar, subir en flujo y **por trozos** con reanudación,
+  carpetas, mover, copiar, papelera (también **vaciar la papelera** de una vez), recuperar, `id`, `ruta`, `resolver`,
+  `usos` y compartir con **enlaces de un solo uso, con caducidad y revocables**, servidos por una ruta pública.
 - La **firma de la puerta** (§4.4), de un solo uso dentro de su ventana (una petición capturada no se repite), y los
   permisos `leer` / `enviar` / `gestionar`.
 - **Eventos** en flujo (SSE) con `Last-Event-ID`, **búsqueda** del §7, idempotencia, paginación y errores con la forma
@@ -28,8 +28,10 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
 
 **La web** (en `web/`, servida por el mismo servidor, en el mismo puerto):
 
-- **Navegar** como en un Drive: barra lateral (raíz, Recientes, Compartidos, Papelera), migas de pan, lista y cuadrícula
-  con icono por tipo, y un enlace directo y recargable para cada carpeta y cada archivo. En el móvil, lo mismo.
+- **Navegar** como en un Drive: barra lateral (raíz, **Recientes**, Compartidos, Papelera), migas de pan, lista y
+  cuadrícula con icono por tipo, y un enlace directo y recargable para cada carpeta y cada archivo. En el móvil, lo
+  mismo. **Recientes** enseña lo último tocado en todas las carpetas, con paginación, y la **Papelera** se puede vaciar
+  entera con confirmación.
 - **Buscar** por nombre y por el texto de los documentos, con los resultados en la misma vista.
 - **Subir** con el botón o arrastrando, varios a la vez y carpetas enteras, con progreso, cancelar y **por trozos
   reanudables**: si se corta la red, sigue donde lo dejó.
@@ -45,8 +47,7 @@ Cumple el [contrato común de Atenea](https://github.com/PabloPC05/atenea/blob/m
 Cómo se construye y se prueba, en [`web/README.md`](web/README.md). Todo lo del servidor está contado en
 [`docs/API.md`](docs/API.md).
 
-Lo que **no** hay todavía: la app de iPhone y la de Mac. En la web faltan dos cosas que la API aún no tiene (Recientes y
-vaciar la papelera), y se dicen en la propia pantalla en vez de inventarlas.
+Lo que **no** hay todavía: la app de iPhone y la de Mac.
 
 ## Probarlo
 
@@ -56,8 +57,8 @@ npm run pruebas
 ```
 
 Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro: el servidor no tiene dependencias de
-npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 166 pruebas (una se salta sola si no hay `pdftotext`,
-y lo dice).
+npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 174 pruebas (las de PDF se saltan solas si no hay
+`pdftotext`, y lo dicen).
 
 La web:
 

@@ -15,12 +15,14 @@ import {
   FalloApi,
   listarCarpeta,
   listarEnlaces,
+  listarRecientes,
   pedir,
   revocarEnlace,
   textoDeDocumento,
   usosDeDocumento,
   urlDeDescarga,
   urlDeVistaPrevia,
+  vaciarPapelera,
   verPapelera,
   type Documento,
   type Elemento,
@@ -40,6 +42,7 @@ import {
   Detalles,
   Dialogo,
   ListaDePapelera,
+  ListaDeRecientes,
   Migas,
   VistaDeCuadricula,
   VistaDeLista,
@@ -57,7 +60,7 @@ type Estado =
   | { clase: 'carpeta'; carpeta: string; elementos: Elemento[]; siguiente: string | null }
   | { clase: 'archivo'; documento: Documento; usos: Usos | null; enlaces: Enlace[]; texto: string | null; errorTexto: string | null }
   | { clase: 'busqueda'; consulta: string; resultados: Resultado[]; total: number }
-  | { clase: 'recientes' }
+  | { clase: 'recientes'; elementos: Documento[]; siguiente: string | null }
   | { clase: 'compartidos'; enlaces: Enlace[] }
   | { clase: 'papelera'; elementos: ElementoDePapelera[] };
 
@@ -67,7 +70,7 @@ type DialogoAbierto =
   | { clase: 'mover' | 'copiar'; elementos: Elemento[] }
   | { clase: 'papelera'; elementos: Elemento[] }
   | { clase: 'compartir'; documento: Documento }
-  | { clase: 'vaciar' };
+  | { clase: 'vaciar'; cuantos: number };
 
 /** Los tipos de los que se puede enseñar el texto (el servidor los convierte): PDF no, que va en su visor. */
 const CON_TEXTO = new Set(['texto', 'codigo', 'documento', 'hoja', 'presentacion']);
@@ -308,7 +311,8 @@ export function App() {
         return;
       }
       if (vista.tipo === 'recientes') {
-        pon({ clase: 'recientes' });
+        const recientes = await listarRecientes();
+        pon({ clase: 'recientes', elementos: recientes.elementos, siguiente: recientes.siguiente });
         return;
       }
       if (vista.tipo === 'compartidos') {
@@ -495,6 +499,18 @@ export function App() {
     },
     [conLaApi, cargar],
   );
+
+  const vaciar = useCallback(async (): Promise<void> => {
+    let eliminados = 0;
+    const bien = await conLaApi(async () => {
+      eliminados = (await vaciarPapelera()).eliminados;
+    });
+    if (bien) {
+      setDialogo(null);
+      setAviso(`Papelera vaciada: ${eliminados} ${eliminados === 1 ? 'elemento eliminado' : 'elementos eliminados'} para siempre.`);
+      void cargar();
+    }
+  }, [conLaApi, cargar]);
 
   const compartir = useCallback(
     async (documento: Documento, caduca: number, usos: number): Promise<Enlace | null> => {
@@ -797,11 +813,27 @@ export function App() {
       return (
         <>
           <h1>Recientes</h1>
-          <p class="nota">
-            La API de Archivos todavía no tiene una lista de lo último que ha cambiado (lo pide el §7 del contrato para
-            buscar, pero no para ordenar por fecha en todas las carpetas). Cuando la tenga, esta pantalla la enseñará.
-            Mientras tanto, entra por «Mi unidad» o busca por nombre o por el texto.
-          </p>
+          <p class="pista">Lo último que se ha tocado en cualquier carpeta, del más reciente al más antiguo.</p>
+          {datos.elementos.length === 0 ? (
+            <p class="vacio">Todavía no hay documentos. Sube algo o entra por «Mi unidad».</p>
+          ) : (
+            <ListaDeRecientes elementos={datos.elementos} />
+          )}
+          {datos.siguiente !== null ? (
+            <p>
+              <button
+                type="button"
+                onClick={() =>
+                  void conLaApi(async () => {
+                    const mas = await listarRecientes(datos.siguiente);
+                    setDatos({ clase: 'recientes', elementos: [...datos.elementos, ...mas.elementos], siguiente: mas.siguiente });
+                  })
+                }
+              >
+                Cargar más
+              </button>
+            </p>
+          ) : null}
         </>
       );
     }
@@ -860,10 +892,14 @@ export function App() {
         <p class="pista">
           Lo que se tira se puede recuperar durante 30 días. Después se purga solo, con su copia.
         </p>
-        <p class="nota">
-          «Vaciar la papelera» de una vez todavía no está en la API: hoy se purga sola al cumplir los días. Está dicho en
-          el PR, para decidirlo en el contrato.
-        </p>
+        <div class="acciones">
+          <button type="button" class="peligro" disabled={datos.elementos.length === 0} onClick={() => setDialogo({ clase: 'vaciar', cuantos: datos.elementos.length })}>
+            <span class="icono">
+              <Icono tipo="papelera" />
+            </span>{' '}
+            Vaciar papelera
+          </button>
+        </div>
         {datos.elementos.length === 0 ? (
           <p class="vacio">La papelera está vacía.</p>
         ) : (
@@ -1074,10 +1110,16 @@ export function App() {
 
       {dialogo?.clase === 'vaciar' ? (
         <Dialogo alCerrar={() => setDialogo(null)} titulo="Vaciar la papelera">
-          <p class="pista">La API no tiene todavía una forma de vaciar la papelera de una vez: se purga sola al cumplir los 30 días.</p>
+          <p>
+            Se {dialogo.cuantos === 1 ? 'borrará definitivamente el elemento que hay' : `borrarán definitivamente los ${dialogo.cuantos} elementos que hay`} en la
+            papelera, con sus copias. Después no se {dialogo.cuantos === 1 ? 'podrá' : 'podrán'} recuperar.
+          </p>
           <div class="botones">
             <button type="button" onClick={() => setDialogo(null)}>
-              Vale
+              Cancelar
+            </button>
+            <button type="button" class="peligro" onClick={() => void vaciar()}>
+              Vaciar la papelera
             </button>
           </div>
         </Dialogo>

@@ -469,6 +469,56 @@ describe("archivos y memoria", () => {
 		assert.equal(ruta.salida.trim(), "suelto.txt");
 	});
 
+	it("recientes lista lo último tocado en cualquier carpeta y pagina con su cursor", async () => {
+		const recientes = await atenea(["archivos", "recientes"]);
+		assert.equal(recientes.codigo, 0, recientes.error);
+		const lineas = recientes.salida.trim().split("\n");
+		assert.equal(lineas.length, 3);
+		assert.match(lineas[0] as string, /^f_7k2m9xqa · 2026-11-26 · archivo · factura-noviembre\.pdf$/);
+		assert.match(lineas[1] as string, /^f_3p8n2wqz · 2026-11-20 · archivo · lista\.md$/);
+
+		const primera = await atenea(["archivos", "recientes", "--limite", "1", "--json"]);
+		const datos = JSON.parse(primera.salida) as { total: number; elementos: { id: string }[]; siguiente: string | null };
+		assert.equal(datos.total, 3);
+		assert.deepEqual(datos.elementos.map((elemento) => elemento.id), ["f_7k2m9xqa"]);
+		assert.ok(datos.siguiente, "tiene que dar por dónde seguir");
+
+		const segunda = await atenea(["archivos", "recientes", "--limite", "1", "--despues", datos.siguiente as string]);
+		assert.equal(segunda.codigo, 0, segunda.error);
+		const peticion = puerta.peticiones.filter((candidata) => candidata.ruta === "/api/v1/archivos/recientes").at(-1);
+		assert.equal(peticion?.consulta.despues, datos.siguiente);
+		assert.match(segunda.salida, /^f_3p8n2wqz/);
+	});
+
+	it("vaciar-papelera exige --si, cuenta lo eliminado y --simular no manda nada", async () => {
+		const sinSi = await atenea(["archivos", "vaciar-papelera"]);
+		assert.equal(sinSi.codigo, 8);
+		assert.equal(escrituras().filter((peticion) => peticion.metodo === "DELETE" && peticion.ruta === "/api/v1/archivos/papelera").length, 0);
+
+		assert.equal((await atenea(["archivos", "borrar", "f_8v1c4rtb", "--si"])).codigo, 0);
+		assert.equal((await atenea(["archivos", "borrar", "f_3p8n2wqz", "--si"])).codigo, 0);
+
+		const simulado = await atenea(["archivos", "vaciar-papelera", "--simular"]);
+		assert.equal(simulado.codigo, 0, simulado.error);
+		const datosSimulados = JSON.parse(simulado.salida) as { peticiones: { metodo: string; url: string }[] };
+		assert.equal(datosSimulados.peticiones[0]?.metodo, "DELETE");
+		assert.match(datosSimulados.peticiones[0]?.url ?? "", /\/api\/v1\/archivos\/papelera$/);
+		assert.equal(escrituras().filter((peticion) => peticion.metodo === "DELETE" && peticion.ruta === "/api/v1/archivos/papelera").length, 0, "--simular no borra");
+
+		const conSi = await atenea(["archivos", "vaciar-papelera", "--si"]);
+		assert.equal(conSi.codigo, 0, conSi.error);
+		assert.equal(conSi.salida.trim(), "vaciada · 2 elementos eliminados");
+		const borrado = escrituras().find((peticion) => peticion.metodo === "DELETE" && peticion.ruta === "/api/v1/archivos/papelera");
+		assert.ok(borrado?.idempotencia && borrado.idempotencia.length > 10, "tiene que llevar Idempotency-Key");
+	});
+
+	it("vaciar-papelera sin permiso gestionar sale con 5 y no manda el DELETE", async () => {
+		const { codigo, error } = await atenea(["archivos", "vaciar-papelera", "--si"], { clave: CLAVE_LEER });
+		assert.equal(codigo, 5);
+		assert.match(error, /permiso «gestionar»/);
+		assert.equal(escrituras().filter((peticion) => peticion.metodo === "DELETE").length, 0);
+	});
+
 	it("compartir exige --si y da el enlace", async () => {
 		const sinSi = await atenea(["archivos", "compartir", "f_7k2m9xqa"]);
 		assert.equal(sinSi.codigo, 8);

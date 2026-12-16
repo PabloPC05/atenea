@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -363,6 +363,115 @@ test("mover conserva el ID, copiar da uno nuevo, y la papelera lo devuelve con s
     const leido = await pedir({ ruta: `/leer?id=${id}` });
     assert.equal(leido.estado, 200);
     assert.equal(leido.datos.texto, "tema uno");
+  });
+});
+
+test("recientes: los vivos por fecha de modificación, paginados y sin lo excluido ni la papelera", async () => {
+  await conServidor(async ({ pedir, config, indice }) => {
+    const viejo = await pedir({ metodo: "POST", ruta: "/subir?nombre=viejo.txt", cuerpo: Buffer.from("viejo") });
+    const nuevo = await pedir({ metodo: "POST", ruta: "/subir?nombre=nuevo.txt", cuerpo: Buffer.from("nuevo") });
+    const borrado = await pedir({ metodo: "POST", ruta: "/subir?nombre=borrado.txt", cuerpo: Buffer.from("borrado") });
+    assert.equal(viejo.estado, 200);
+    assert.equal(nuevo.estado, 200);
+    assert.equal(borrado.estado, 200);
+    // Fechas a mano, para que el orden no dependa del reloj de la prueba.
+    utimesSync(join(config.raiz, "viejo.txt"), new Date("2026-11-01T10:00:00Z"), new Date("2026-11-01T10:00:00Z"));
+    utimesSync(join(config.raiz, "nuevo.txt"), new Date("2026-11-03T10:00:00Z"), new Date("2026-11-03T10:00:00Z"));
+    utimesSync(join(config.raiz, "borrado.txt"), new Date("2026-11-02T10:00:00Z"), new Date("2026-11-02T10:00:00Z"));
+    // Lo excluido no entra, y un enlace tampoco.
+    escribir(config.raiz, "node_modules/ignorado.txt", "no");
+    symlinkSync(join(config.raiz, "nuevo.txt"), join(config.raiz, "enlace.txt"));
+    await indice.escanear();
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: borrado.datos.id } });
+
+    const primera = await pedir({ ruta: "/recientes?limite=1" });
+    assert.equal(primera.estado, 200);
+    assert.equal(primera.datos.total, 2);
+    assert.deepEqual(primera.datos.elementos.map((e) => e.ruta), ["nuevo.txt"]);
+    assert.match(primera.datos.elementos[0].id, /^f_[0-9a-hjkmnp-tv-z]{8}$/);
+    assert.equal(primera.datos.elementos[0].ruta_web, "/archivos/nuevo.txt");
+    assert.ok(primera.datos.siguiente, "debe decir por dónde seguir");
+
+    const segunda = await pedir({ ruta: `/recientes?limite=1&despues=${encodeURIComponent(primera.datos.siguiente)}` });
+    assert.equal(segunda.estado, 200);
+    assert.deepEqual(segunda.datos.elementos.map((e) => e.ruta), ["viejo.txt"]);
+    assert.equal(segunda.datos.siguiente, null);
+
+    const soloLeer = await pedir({ ruta: "/recientes", permisos: "leer" });
+    assert.equal(soloLeer.estado, 200);
+    const sinPermiso = await pedir({ ruta: "/recientes", permisos: "otro" });
+    assert.equal(sinPermiso.estado, 403);
+  });
+});
+
+test("recientes: con el mismo mtimeNs desempata por ruta en un orden estable al paginar", async () => {
+  await conServidor(async ({ pedir, config, indice }) => {
+    // Nombres que ordenan distinto con `localeCompare("es")` que por código Unicode: mayúsculas, minúsculas y tildes.
+    const nombres = ["a.txt", "A.txt", "Á.txt", "á.txt", "Z.txt"];
+    const fecha = new Date("2026-12-01T12:00:00Z");
+    for (const nombre of nombres) {
+      escribir(config.raiz, nombre, "x");
+      utimesSync(join(config.raiz, nombre), fecha, fecha);
+    }
+    await indice.escanear();
+    assert.equal(new Set(indice.vivos().map((f) => f.mtimeNs)).size, 1, "la prueba necesita el mismo mtimeNs");
+
+    const vistos = [];
+    let despues = null;
+    for (let vueltas = 0; vueltas < 10; vueltas++) {
+      const ruta = `/recientes?limite=1${despues === null ? "" : `&despues=${encodeURIComponent(despues)}`}`;
+      const respuesta = await pedir({ ruta });
+      assert.equal(respuesta.estado, 200);
+      assert.equal(respuesta.datos.total, nombres.length);
+      assert.equal(respuesta.datos.elementos.length, 1, `la página ${vueltas} tiene que traer un solo elemento`);
+      vistos.push(respuesta.datos.elementos[0].ruta);
+      despues = respuesta.datos.siguiente;
+      if (despues === null) break;
+    }
+    assert.deepEqual(vistos, ["A.txt", "Z.txt", "a.txt", "Á.txt", "á.txt"]);
+    assert.equal(new Set(vistos).size, nombres.length, "no se repite ni se salta ninguno");
+  });
+});
+
+test("vaciar la papelera: borrado definitivo, conteo, idempotencia y sin permiso no hace nada", async () => {
+  await conServidor(async ({ pedir, config }) => {
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Vieja" } });
+    const uno = await pedir({ metodo: "POST", ruta: "/subir?nombre=uno.txt", cuerpo: Buffer.from("uno") });
+    const dos = await pedir({ metodo: "POST", ruta: "/subir?nombre=dos.txt", cuerpo: Buffer.from("dos") });
+    await pedir({ metodo: "POST", ruta: "/subir?carpeta=Vieja&nombre=dentro.txt", cuerpo: Buffer.from("dentro") });
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: uno.datos.id } });
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: dos.datos.id } });
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { ruta: "Vieja" } });
+    assert.equal((await pedir({ ruta: "/papelera" })).datos.total, 3);
+
+    const sinPermiso = await pedir({ metodo: "DELETE", ruta: "/papelera", permisos: "leer" });
+    assert.equal(sinPermiso.estado, 403);
+    assert.equal((await pedir({ ruta: "/papelera" })).datos.total, 3, "sin permiso no se borra nada");
+
+    const vaciado = await pedir({ metodo: "DELETE", ruta: "/papelera" });
+    assert.equal(vaciado.estado, 200);
+    assert.equal(vaciado.datos.eliminados, 3);
+    assert.equal((await pedir({ ruta: "/papelera" })).datos.total, 0);
+    assert.deepEqual(readdirSync(join(config.raiz, ".atenea", "papelera")), [], "la carpeta de la papelera queda vacía");
+    for (const doc of [uno, dos]) {
+      assert.equal((await pedir({ ruta: `/resolver/${doc.datos.id}` })).estado, 404, "la fila del archivo se va del índice");
+      assert.equal(existsSync(join(config.raiz, doc.datos.ruta)), false);
+    }
+    assert.equal(existsSync(join(config.raiz, "Vieja")), false, "lo de la carpeta tirada no vuelve");
+
+    // Idempotencia: la misma clave devuelve el mismo conteo y no vacía lo que se tiró después.
+    const tercero = await pedir({ metodo: "POST", ruta: "/subir?nombre=tres.txt", cuerpo: Buffer.from("tres") });
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: tercero.datos.id } });
+    const conClave = await pedir({ metodo: "DELETE", ruta: "/papelera", cabeceras: { "idempotency-key": "vaciar-1" } });
+    assert.equal(conClave.estado, 200);
+    assert.equal(conClave.datos.eliminados, 1);
+    const cuarto = await pedir({ metodo: "POST", ruta: "/subir?nombre=cuatro.txt", cuerpo: Buffer.from("cuatro") });
+    await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: cuarto.datos.id } });
+    const repetida = await pedir({ metodo: "DELETE", ruta: "/papelera", cabeceras: { "idempotency-key": "vaciar-1" } });
+    assert.equal(repetida.estado, 200);
+    assert.equal(repetida.datos.eliminados, 1);
+    assert.equal(repetida.cabeceras.get("idempotent-replayed"), "true");
+    assert.equal((await pedir({ ruta: "/papelera" })).datos.total, 1, "lo tirado después sigue en la papelera");
   });
 });
 

@@ -137,9 +137,22 @@ npm. Esa etapa necesita red al construir la imagen.
     enable = true;
     url = "https://atenea.ejemplo.com";
     # clavePuertaFile = "/run/secrets/clave-puerta";  # o deja que la ponga la puerta
+
+    # OAuth de Microsoft 365 (p. ej. una universidad u organización): el cliente, el inquilino y el archivo del secreto.
+    microsoft = {
+      cliente = "00000000-0000-0000-0000-000000000000";
+      inquilino = "organizations"; # o el Id. de directorio de la organización
+      secretoFile = "/run/secrets/microsoft-secreto";
+    };
+    # Y lo mismo para Google, si se usa:
+    # google = { cliente = "…apps.googleusercontent.com"; secretoFile = "/run/secrets/google-secreto"; };
   };
 }
 ```
+
+El módulo pasa `ATENEA_MICROSOFT_CLIENTE`, `ATENEA_MICROSOFT_INQUILINO` y el secreto como **credencial de systemd**
+(`LoadCredential`; la variable apunta a `%d/microsoft-secreto`). Con eso, en la web de Correo se puede dar de alta la
+cuenta de Microsoft dejando vacíos «Cliente OAuth» y «Secreto OAuth»: se usan los de la instalación.
 
 El módulo crea el usuario `atenea-correo`, su carpeta (`/var/lib/atenea-correo`, `0700`), el servicio con `Restart=always` y los
 secretos por archivo. No abre el puerto: escucha en `127.0.0.1:8791`. El paquete lleva dentro la web ya construida y el servicio la

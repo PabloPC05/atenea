@@ -70,7 +70,17 @@ Environment=ATENEA_MICROSOFT_INQUILINO=00000000-0000-0000-0000-000000000000
 
 - `ATENEA_MICROSOFT_INQUILINO` es el **Id. de directorio** (o `organizations`, o `consumers`). Si no se pone, `common`, que sirve
   para cuentas de cualquier organización pero no para cuentas personales de Outlook.
-- Con eso, el alta puede no decir el cliente:
+- En **NixOS** se pone en el módulo, sin variables a mano:
+
+  ```nix
+  services.atenea-correo.microsoft = {
+    cliente = "00000000-0000-0000-0000-000000000000";
+    inquilino = "organizations";
+    secretoFile = "/run/secrets/microsoft-secreto";
+  };
+  ```
+
+- Con eso, el alta puede no decir el cliente (tampoco desde la web: deja vacíos los campos de cliente y secreto):
 
   ```json
   { "correo": "ana@ejemplo.com", "tipo": "imap", "preset": "microsoft", "oauth": { "proveedor": "microsoft" } }

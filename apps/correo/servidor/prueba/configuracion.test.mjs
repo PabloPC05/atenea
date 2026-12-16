@@ -31,3 +31,16 @@ test("ATENEA_CORREO_WEB vacía a propósito es «no sirvas la web»", () => {
     assert.equal(configuracion({ ATENEA_CORREO_WEB: "" }).web, "");
     assert.equal(configuracion({ ATENEA_CORREO_WEB: "   " }).web, "");
 });
+
+test("Microsoft OAuth en la configuración: cliente, inquilino y la ruta del secreto", () => {
+    const c = configuracion({
+        ATENEA_MICROSOFT_CLIENTE: "11111111-1111-1111-1111-111111111111",
+        ATENEA_MICROSOFT_INQUILINO: "organizations",
+        ATENEA_MICROSOFT_SECRETO: "/run/credentials/atenea-correo.service/microsoft-secreto"
+    });
+    assert.deepEqual(c.oauth.microsoft, {
+        cliente: "11111111-1111-1111-1111-111111111111",
+        inquilino: "organizations",
+        secreto: { fichero: "/run/credentials/atenea-correo.service/microsoft-secreto" }
+    });
+});

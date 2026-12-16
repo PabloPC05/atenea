@@ -128,13 +128,56 @@ in
       '';
     };
 
+    google = {
+      cliente = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "1234-abc.apps.googleusercontent.com";
+        description = "El identificador del cliente OAuth de Google de la instalación (`ATENEA_GOOGLE_CLIENTE`).";
+      };
+      secretoFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = ''
+          El archivo con el secreto del cliente OAuth de Google. Se pasa como credencial de systemd y
+          `ATENEA_GOOGLE_SECRETO` apunta a la copia privada del servicio.
+        '';
+      };
+    };
+
+    microsoft = {
+      cliente = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "00000000-0000-0000-0000-000000000000";
+        description = "El identificador del cliente OAuth de Microsoft 365 de la instalación (`ATENEA_MICROSOFT_CLIENTE`).";
+      };
+      inquilino = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "organizations";
+        description = ''
+          El Id. de directorio (inquilino) de Microsoft (`ATENEA_MICROSOFT_INQUILINO`): un UUID, `organizations` o
+          `consumers`. Si no se pone, se usa `common`.
+        '';
+      };
+      secretoFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = ''
+          El archivo con el secreto del cliente OAuth de Microsoft 365. Se pasa como credencial de systemd y
+          `ATENEA_MICROSOFT_SECRETO` apunta a la copia privada del servicio.
+        '';
+      };
+    };
+
     entorno = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
-      example = { ATENEA_GOOGLE_CLIENTE = "1234-abc.apps.googleusercontent.com"; };
+      example = { ATENEA_CORREO_SILENCIO = "1"; };
       description = ''
-        Variables de entorno de más para el servicio. **Nada que sea un secreto**: para eso están los archivos. Los clientes OAuth y
-        la ruta de sus secretos, por ejemplo.
+        Variables de entorno de más para el servicio. **Nada que sea un secreto**: para eso están los archivos. Los clientes OAuth
+        y la ruta de sus secretos, por ejemplo.
       '';
     };
   };
@@ -185,8 +228,12 @@ in
       } // lib.optionalAttrs (lib.hasPrefix "/var/lib/" cfg.datos) {
         StateDirectory = lib.removePrefix "/var/lib/" cfg.datos;
         StateDirectoryMode = "0700";
-      } // lib.optionalAttrs (cfg.clavePuertaFile != null) {
-        LoadCredential = "clave-puerta:${cfg.clavePuertaFile}";
+      } // {
+        # Las credenciales de systemd: la clave de la puerta y, si están puestos, los secretos de los clientes OAuth.
+        LoadCredential =
+          lib.optional (cfg.clavePuertaFile != null) "clave-puerta:${cfg.clavePuertaFile}"
+          ++ lib.optional (cfg.google.secretoFile != null) "google-secreto:${cfg.google.secretoFile}"
+          ++ lib.optional (cfg.microsoft.secretoFile != null) "microsoft-secreto:${cfg.microsoft.secretoFile}";
       };
 
       environment = {
@@ -208,6 +255,16 @@ in
         ATENEA_CLAVE_PUERTA = "%d/clave-puerta";
       } // lib.optionalAttrs (cfg.memoria != null) {
         ATENEA_MEMORIA = toString cfg.memoria;
+      } // lib.optionalAttrs (cfg.google.cliente != null) {
+        ATENEA_GOOGLE_CLIENTE = cfg.google.cliente;
+      } // lib.optionalAttrs (cfg.google.secretoFile != null) {
+        ATENEA_GOOGLE_SECRETO = "%d/google-secreto";
+      } // lib.optionalAttrs (cfg.microsoft.cliente != null) {
+        ATENEA_MICROSOFT_CLIENTE = cfg.microsoft.cliente;
+      } // lib.optionalAttrs (cfg.microsoft.inquilino != null) {
+        ATENEA_MICROSOFT_INQUILINO = cfg.microsoft.inquilino;
+      } // lib.optionalAttrs (cfg.microsoft.secretoFile != null) {
+        ATENEA_MICROSOFT_SECRETO = "%d/microsoft-secreto";
       } // cfg.entorno;
     };
 
