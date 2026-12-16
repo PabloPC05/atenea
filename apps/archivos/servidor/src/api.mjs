@@ -399,12 +399,15 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     const despues = descodificarCursor(url.searchParams.get("despues"));
     await indice.escanearSiHaceFalta({ maxAntiguedadMs: Math.max(config.escaneoMs, 30_000) });
     const nsDe = (fila) => (fila.mtimeNs === null ? BigInt(Date.parse(fila.visto) || 0) * 1_000_000n : BigInt(fila.mtimeNs));
+    // El mismo orden por ruta que usa el cursor: comparación por código Unicode, no `localeCompare`, para que el
+    // desempate del `sort` y el filtro de «después» digan exactamente lo mismo con mayúsculas, tildes o NFD.
+    const porRuta = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
     const todos = indice
       .vivos()
       .map((fila) => ({ fila, ns: nsDe(fila) }))
       .sort((a, b) => {
         if (a.ns !== b.ns) return a.ns > b.ns ? -1 : 1;
-        return a.fila.ruta.localeCompare(b.fila.ruta, "es");
+        return porRuta(a.fila.ruta, b.fila.ruta);
       });
     let cursor = null;
     if (despues !== null && despues !== undefined) {
@@ -413,7 +416,7 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
       }
       cursor = { n: BigInt(despues.n), r: despues.r };
     }
-    const restantes = cursor === null ? todos : todos.filter(({ fila, ns }) => ns < cursor.n || (ns === cursor.n && fila.ruta > cursor.r));
+    const restantes = cursor === null ? todos : todos.filter(({ fila, ns }) => ns < cursor.n || (ns === cursor.n && porRuta(fila.ruta, cursor.r) > 0));
     const pagina = restantes.slice(0, limite);
     const ultimo = pagina[pagina.length - 1];
     return {

@@ -643,7 +643,7 @@ se habrá perdido nada, y quien quiera los usos de verdad se los pide a ella (§
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (173 pruebas)
+npm run pruebas            # node --test (174 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 

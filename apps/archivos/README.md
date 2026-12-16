@@ -57,7 +57,7 @@ npm run pruebas
 ```
 
 Hace falta Node 22.5 o más nuevo (el índice va con `node:sqlite`, que viene dentro: el servidor no tiene dependencias de
-npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 173 pruebas (las de PDF se saltan solas si no hay
+npm) y, para leer documentos, `pdftotext` (poppler) y `unzip`. Son 174 pruebas (las de PDF se saltan solas si no hay
 `pdftotext`, y lo dicen).
 
 La web:

@@ -404,6 +404,35 @@ test("recientes: los vivos por fecha de modificación, paginados y sin lo exclui
   });
 });
 
+test("recientes: con el mismo mtimeNs desempata por ruta en un orden estable al paginar", async () => {
+  await conServidor(async ({ pedir, config, indice }) => {
+    // Nombres que ordenan distinto con `localeCompare("es")` que por código Unicode: mayúsculas, minúsculas y tildes.
+    const nombres = ["a.txt", "A.txt", "Á.txt", "á.txt", "Z.txt"];
+    const fecha = new Date("2026-12-01T12:00:00Z");
+    for (const nombre of nombres) {
+      escribir(config.raiz, nombre, "x");
+      utimesSync(join(config.raiz, nombre), fecha, fecha);
+    }
+    await indice.escanear();
+    assert.equal(new Set(indice.vivos().map((f) => f.mtimeNs)).size, 1, "la prueba necesita el mismo mtimeNs");
+
+    const vistos = [];
+    let despues = null;
+    for (let vueltas = 0; vueltas < 10; vueltas++) {
+      const ruta = `/recientes?limite=1${despues === null ? "" : `&despues=${encodeURIComponent(despues)}`}`;
+      const respuesta = await pedir({ ruta });
+      assert.equal(respuesta.estado, 200);
+      assert.equal(respuesta.datos.total, nombres.length);
+      assert.equal(respuesta.datos.elementos.length, 1, `la página ${vueltas} tiene que traer un solo elemento`);
+      vistos.push(respuesta.datos.elementos[0].ruta);
+      despues = respuesta.datos.siguiente;
+      if (despues === null) break;
+    }
+    assert.deepEqual(vistos, ["A.txt", "Z.txt", "a.txt", "Á.txt", "á.txt"]);
+    assert.equal(new Set(vistos).size, nombres.length, "no se repite ni se salta ninguno");
+  });
+});
+
 test("vaciar la papelera: borrado definitivo, conteo, idempotencia y sin permiso no hace nada", async () => {
   await conServidor(async ({ pedir, config }) => {
     await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Vieja" } });
