@@ -1,0 +1,18 @@
+# La configuración de la memoria (`cli-memoria serve --config /etc/cli-memoria/config.toml`).
+#
+# `[listen]` es la escucha del MCP: se queda en el loopback del contenedor, que no se publica. La escucha de Atenea (la que
+# usa la puerta) es `[atenea]`, en el 8781, y sin esa tabla no arranca: la memoria se quedaría sin API de Atenea y la puerta
+# no tendría a quién preguntar por las notas ni por las citas.
+#
+# `key_file` es la clave compartida con la puerta (contrato §4.4): entra como secreto de Docker en `/run/secrets`.
+
+data_dir = "/var/lib/cli-memoria"
+
+[listen]
+address = "127.0.0.1"
+port = 8782
+
+[atenea]
+key_file = "/run/secrets/clave_memoria"
+address = "0.0.0.0"
+port = 8781

@@ -1,0 +1,17 @@
+# Nada de datos ni de secretos en el repo (contrato §11).
+*.db
+*.db-wal
+*.db-shm
+datos/
+secretos/
+envios/
+result
+result-*
+.direnv/
+node_modules/
+*.log
+
+# La web: lo generado no se guarda (las capturas del PR sí).
+web/dist/
+web/test-results/
+web/playwright-report/

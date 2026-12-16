@@ -1,0 +1,12 @@
+# Lo que no hace falta mandar al demonio de Docker cuando se construye la imagen (el contexto es la raíz del
+# repositorio, porque la web se compila aparte: ver servidor/Dockerfile).
+.git
+web/node_modules
+web/dist
+web/test-results
+web/playwright-report
+web/.vite
+result
+result-*
+.direnv
+*.log

@@ -1,0 +1,27 @@
+# La web de Atenea dentro de otra web que ya tienes, y la API en otro dominio (contrato v0.7). Caddy pone el TLS y pasa el
+# `Host` tal cual, que es como la puerta distingue la web de la API. Cambia los dominios por los tuyos y `127.0.0.1:3000` por
+# donde escuche la otra web.
+#
+# Va con, en el `.env`: ATENEA_DOMINIO=panel.ejemplo.com, ATENEA_DOMINIO_API=nube.ejemplo.com y ATENEA_RUTA_PUERTA=/atenea/
+# (en NixOS: `dominio`, `dominioApi` y `rutaPuerta`).
+#
+# Al compartir dominio, un fallo de XSS en la otra web puede usar la sesión de Atenea: lee el README antes.
+
+panel.ejemplo.com {
+	encode zstd gzip
+	# A la puerta, exactamente esto: su página (`/atenea`, o tu ATENEA_RUTA_PUERTA), la API y la web de cada app. Nada más.
+	@atenea path /atenea /atenea/* /api/v1/* /correo /correo/* /archivos /archivos/*
+	handle @atenea {
+		reverse_proxy 127.0.0.1:8790
+	}
+	# Todo lo demás, `/` y las `/api/<nombre>` sin versión incluidas, sigue siendo de la otra web.
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+
+# La API: apps de Apple, agentes, el comando, el MCP, emparejar y los enlaces compartidos de Archivos. Todo a la puerta.
+nube.ejemplo.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8790
+}

@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Datos de ejecucion local
+.datos/
+datos/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+pruebas-tmp/
+
+# Nada de secretos en el repo (contrato §9)
+*.clave
+*.p8
+.env

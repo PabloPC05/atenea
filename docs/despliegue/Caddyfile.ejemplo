@@ -1,0 +1,9 @@
+# Una sola dirección pública con HTTPS (contrato §3): Caddy delante de la puerta. La puerta no habla TLS: lo pone Caddy.
+# Cambia el dominio por el tuyo. Caddy pide el certificado solo, con Let's Encrypt o con su CA interna.
+
+atenea.ejemplo.com {
+	encode zstd gzip
+	# Caddy ya manda `X-Forwarded-Proto` y `X-Forwarded-For` por su cuenta (no hay que añadirlos a mano, y añadirlos da un
+	# ejemplo engañoso: la puerta confía en esa cabecera porque delante está este proxy y nadie más).
+	reverse_proxy 127.0.0.1:8790
+}

@@ -1,0 +1,9 @@
+# Lo que es de esta instalación y no se publica: el .env y todo lo que cuelgue de él (.env.local, .env.produccion…) menos
+# el de ejemplo. Y los secretos.
+.env
+.env.*
+!.env.ejemplo
+secretos/clave-correo
+secretos/clave-archivos
+secretos/clave-memoria
+secretos/apns-clave.p8
