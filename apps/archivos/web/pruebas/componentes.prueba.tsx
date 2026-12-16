@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import type { Documento, Elemento, ElementoDePapelera, Enlace, Usos } from '../src/api';
 import { DialogoCarpeta, DialogoCompartir } from '../src/app';
-import { BarraDeSubidas, BarraLateral, BotonCopiar, Detalles, Dialogo, ListaDePapelera, Migas, VistaDeCuadricula, VistaDeLista } from '../src/piezas';
+import { BarraDeSubidas, BarraLateral, BotonCopiar, Detalles, Dialogo, ListaDePapelera, ListaDeRecientes, Migas, VistaDeCuadricula, VistaDeLista } from '../src/piezas';
 
 afterEach(cleanup);
 
@@ -386,5 +386,28 @@ describe('compartir', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Revocar' }));
     expect(alRevocar).toHaveBeenCalledWith('e_uno');
+  });
+});
+
+describe('los recientes', () => {
+  test('cada documento es un enlace, con dónde está, su tamaño y cuándo cambió', () => {
+    render(
+      <ListaDeRecientes
+        elementos={[
+          { ...archivo, id: 'f_7k2m9xqa', titulo: 'tasa.pdf', ruta: 'Universidad/tasa.pdf', tamano: 18_233, fecha: '2026-11-19T18:00:00Z' },
+          { ...archivo, id: 'f_3p8n2wqz', titulo: 'lista.md', ruta: 'lista.md', tamano: 42, fecha: '2026-11-20T10:00:00Z' },
+        ]}
+      />,
+    );
+    expect(screen.getByRole('link', { name: 'tasa.pdf' }).getAttribute('href')).toBe('/archivos/Universidad/tasa.pdf');
+    expect(screen.getByText('Universidad')).toBeTruthy();
+    expect(screen.getByText('18 KB')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'lista.md' }).getAttribute('href')).toBe('/archivos/lista.md');
+    expect(screen.getByText('Mi unidad')).toBeTruthy();
+  });
+
+  test('sin documentos lo dice en vez de una tabla vacía', () => {
+    const { container } = render(<ListaDeRecientes elementos={[]} />);
+    expect(container.querySelector('tbody tr')).toBeNull();
   });
 });

@@ -9,6 +9,7 @@ export type Cuenta = {
     id: string;
     correo: string;
     tipo: string;
+    preset?: string | null;
     estado: string;
     /** El nombre que se le puso a la cuenta (si lo hay). */
     nombre?: string;

@@ -246,3 +246,78 @@ test("un catálogo con una cuenta de Gmail sin autorización avisa (y no la da p
     // Y un tipo que el servidor no sabe.
     assert.throws(() => normalizarCuenta({ id: "aa11bb22cc", correo: "ana@ejemplo.com", tipo: "exchange" }), /tipo «exchange»/);
 });
+
+test("Microsoft 365 con cliente, inquilino y secreto de la instalación: autoriza y canjea con ese secreto", async () => {
+    const s = await montar();
+    const tokens = await levantarTokens();
+    try {
+        guardarSecretoDeCuenta({ base: s.secretos, nombre: "microsoft-secreto", valor: "secreto-de-la-instalacion" });
+        const cuentas = crearCuentasApi({
+            almacen: s.almacen,
+            conectores: { imap: async () => { throw new Error("no"); }, gmail: () => { throw new Error("no"); }, smtp: async () => { throw new Error("no"); }, olvidar: () => {} },
+            secretos: s.secretos, publica: PUBLICO, log: () => {},
+            clientes: {
+                microsoft: {
+                    cliente: "11111111-1111-1111-1111-111111111111",
+                    inquilino: "organizations",
+                    secreto: { fichero: "microsoft-secreto" }
+                }
+            },
+            urls: { microsoft: tokens.url }
+        });
+        const alta = cuentas.alta({ correo: "ana@uni.ejemplo", tipo: "imap", oauth: { proveedor: "microsoft" } });
+        assert.equal(alta.cuenta.permiso.proveedor, "microsoft");
+        const guardada = s.almacen.cuentas().find(c => c.id === alta.cuenta.id);
+        assert.equal(guardada.config.oauth.cliente, "11111111-1111-1111-1111-111111111111");
+        assert.equal(guardada.config.oauth.inquilino, "organizations");
+        assert.deepEqual(guardada.config.oauth.secreto, { fichero: "microsoft-secreto" });
+
+        const autorizacion = cuentas.autorizar(alta.cuenta.id);
+        const u = new URL(autorizacion.url);
+        assert.match(u.pathname, /\/organizations\/oauth2\/v2\.0\/authorize$/);
+        assert.equal(u.searchParams.get("client_id"), "11111111-1111-1111-1111-111111111111");
+        assert.match(u.searchParams.get("scope"), /outlook\.office365\.com\/IMAP\.AccessAsUser\.All/);
+        assert.match(u.searchParams.get("scope"), /offline_access/);
+
+        const vuelta = await cuentas.volver({ code: "codigo-bueno", state: autorizacion.estado, proveedor: "microsoft" });
+        assert.equal(vuelta.autorizada, true);
+        const pedida = tokens.pedidas.at(-1);
+        const cuerpo = new URLSearchParams(pedida.cuerpo);
+        assert.equal(cuerpo.get("client_secret"), "secreto-de-la-instalacion");
+        assert.match(cuerpo.get("scope"), /outlook\.office365\.com\/IMAP\.AccessAsUser\.All/);
+        assert.match(cuerpo.get("scope"), /offline_access/);
+        assert.equal(readFileSync(join(s.secretos, `${alta.cuenta.id}.refresco`), "utf8").trim(), "refresco-de-juguete");
+    } finally {
+        await tokens.cerrar();
+        await s.cerrar();
+    }
+});
+
+test("un secreto OAuth de la petición se guarda en 0600, no queda en la base y la baja lo quita", async () => {
+    const s = await montar();
+    try {
+        const cuentas = crearCuentasApi({
+            almacen: s.almacen,
+            conectores: { imap: async () => { throw new Error("no"); }, gmail: () => { throw new Error("no"); }, smtp: async () => { throw new Error("no"); }, olvidar: () => {} },
+            secretos: s.secretos, publica: PUBLICO, log: () => {},
+            clientes: { microsoft: { cliente: "22222222-2222-2222-2222-222222222222" } }
+        });
+        // Cliente vacío: vale el de la instalación; el secreto escrito se guarda en su fichero de la cuenta.
+        const { cuenta } = cuentas.alta({
+            correo: "bea@uni.ejemplo", tipo: "imap",
+            oauth: { proveedor: "microsoft", cliente: "", secreto: "secreto-de-la-web" }
+        });
+        const guardada = s.almacen.cuentas().find(c => c.id === cuenta.id);
+        assert.equal(guardada.config.oauth.cliente, "22222222-2222-2222-2222-222222222222");
+        assert.deepEqual(guardada.config.oauth.secreto, { fichero: `${cuenta.id}.oauth-secreto` });
+        const ruta = join(s.secretos, `${cuenta.id}.oauth-secreto`);
+        assert.equal(existsSync(ruta), true);
+        assert.equal(statSync(ruta).mode & 0o777, 0o600);
+        assert.equal(readFileSync(ruta, "utf8").trim(), "secreto-de-la-web");
+        assert.equal(JSON.stringify(guardada).includes("secreto-de-la-web"), false, "el secreto no puede quedar en el catálogo");
+        cuentas.baja(cuenta.id);
+        assert.equal(existsSync(ruta), false, "la baja se lleva también ese secreto");
+    } finally {
+        await s.cerrar();
+    }
+});

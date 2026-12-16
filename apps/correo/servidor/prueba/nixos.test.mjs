@@ -89,3 +89,61 @@ in { porDefecto = evaluar "/var/lib/atenea-correo"; srv = evaluar "/srv/correo";
         rmSync(carpeta, { recursive: true, force: true });
     }
 });
+
+test("OAuth de Microsoft en el módulo: cliente, inquilino y archivo de secreto por credencial de systemd", { timeout: 180_000 }, async t => {
+    const version = await correr("nix", ["--version"], { timeout: 30_000 });
+    if (version.codigo !== 0) {
+        t.skip(`no hay un «nix» que funcione en este entorno (${version.error.trim().split("\n")[0] || "sin salida"}): no se puede evaluar el módulo`);
+        return;
+    }
+    const carpeta = mkdtempSync(join(tmpdir(), "correo-nixos-oauth-"));
+    const fichero = join(carpeta, "evaluar.nix");
+    writeFileSync(fichero, `
+let
+  nixpkgs = builtins.getFlake "github:NixOS/nixpkgs/nixos-unstable";
+  pkgs = import nixpkgs { system = builtins.currentSystem; };
+  lib = pkgs.lib;
+  esqueleto = { lib, ... }: {
+    options.users.users = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
+    options.users.groups = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
+    options.systemd.services = lib.mkOption { type = lib.types.attrsOf (lib.types.attrsOf lib.types.anything); default = { }; };
+  };
+  modulo = import ${JSON.stringify(modulo)};
+  evaluar = extra: (lib.evalModules {
+    modules = [ esqueleto modulo { services.atenea-correo = { enable = true; package = pkgs.hello; } // extra; } ];
+    specialArgs = { inherit pkgs; };
+  }).config.systemd.services.atenea-correo;
+  conOauth = evaluar {
+    google = { cliente = "1234-abc.apps.googleusercontent.com"; secretoFile = "/run/secrets/google-secreto"; };
+    microsoft = {
+      cliente = "11111111-1111-1111-1111-111111111111";
+      inquilino = "organizations";
+      secretoFile = "/run/secrets/microsoft-secreto";
+    };
+  };
+in {
+  microsoftCliente = conOauth.environment.ATENEA_MICROSOFT_CLIENTE;
+  microsoftInquilino = conOauth.environment.ATENEA_MICROSOFT_INQUILINO;
+  microsoftSecreto = conOauth.environment.ATENEA_MICROSOFT_SECRETO;
+  googleCliente = conOauth.environment.ATENEA_GOOGLE_CLIENTE;
+  googleSecreto = conOauth.environment.ATENEA_GOOGLE_SECRETO;
+  credenciales = conOauth.serviceConfig.LoadCredential;
+  sinOauth = (evaluar { }).environment ? ATENEA_MICROSOFT_CLIENTE;
+}
+`, "utf8");
+    try {
+        const r = await correr("nix", ["eval", "--impure", "--json", "-f", fichero]);
+        assert.equal(r.codigo, 0, `el módulo no se puede evaluar: ${r.error.slice(0, 2000)}`);
+        const salida = JSON.parse(r.salida);
+        assert.equal(salida.microsoftCliente, "11111111-1111-1111-1111-111111111111");
+        assert.equal(salida.microsoftInquilino, "organizations");
+        assert.equal(salida.microsoftSecreto, "%d/microsoft-secreto");
+        assert.equal(salida.googleCliente, "1234-abc.apps.googleusercontent.com");
+        assert.equal(salida.googleSecreto, "%d/google-secreto");
+        assert.ok(salida.credenciales.includes("microsoft-secreto:/run/secrets/microsoft-secreto"), JSON.stringify(salida.credenciales));
+        assert.ok(salida.credenciales.includes("google-secreto:/run/secrets/google-secreto"), JSON.stringify(salida.credenciales));
+        assert.equal(salida.sinOauth, false, "sin configurar OAuth no se ponen esas variables");
+    } finally {
+        rmSync(carpeta, { recursive: true, force: true });
+    }
+});

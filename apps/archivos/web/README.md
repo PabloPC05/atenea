@@ -43,9 +43,9 @@ Para el servidor: `ATENEA_ARCHIVOS_WEB` dice dónde está `web/dist` (por defect
 
 ```bash
 cd web
-npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (75)
+npm run pruebas   # las pruebas de las piezas, con Vitest y happy-dom (83)
 npm run tipos     # TypeScript, sin emitir nada
-npm run e2e       # de punta a punta, con Playwright (20 de escritorio y 3 de móvil: 23 en total)
+npm run e2e       # de punta a punta, con Playwright (22 de escritorio y 3 de móvil: 25 en total)
 ```
 
 Las de punta a punta levantan un servidor de verdad y una **puerta de juguete** (`e2e/puerta-juguete.mjs`, la firma del
@@ -82,6 +82,4 @@ La hoja común no se toca a la ligera: es la de `web-comun.md`. Los estilos prop
 
 ## Lo que aún no hay
 
-- **Recientes**: la API todavía no tiene una ruta de «lo último que se ha tocado»; la vista lo dice en vez de inventarlo.
-- **Vaciar la papelera**: tampoco hay ruta; se puede recuperar y borrar de uno en uno.
 - Un formulario para subir por un enlace público (los bytes van por la API, pero la página del enlace solo descarga).

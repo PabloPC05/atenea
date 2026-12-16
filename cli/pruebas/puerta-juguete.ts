@@ -346,6 +346,8 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 		string,
 		{ carpeta: string; nombre: string; bytes: number; recibido: Buffer[]; recibidos: number; hash: ReturnType<typeof createHash>; ultimo: Buffer }
 	>();
+	/** Los documentos tirados a la papelera (para que `DELETE /papelera` cuente lo que vacía). */
+	const papelera = new Map<string, Documento>();
 
 	function responderJson(respuesta: ServerResponse, estado: number, cuerpo: unknown): void {
 		const texto = JSON.stringify(cuerpo);
@@ -796,6 +798,20 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				contestar(200, { total: encontrado.total, resultados: dada.pagina, siguiente: dada.siguiente ?? null });
 				return;
 			}
+			if (resto === "/recientes" && metodo === "GET") {
+				const ordenados = [...datos.archivos].sort((a, b) => (a.fecha === b.fecha ? a.nombre.localeCompare(b.nombre) : a.fecha < b.fecha ? 1 : -1));
+				const dada = paginar(ordenados, consulta.despues, limite, "r");
+				if (!dada) {
+					responderError(respuesta, 400, "cursor_invalido", "Ese cursor no es de recientes.");
+					return;
+				}
+				contestar(200, {
+					total: ordenados.length,
+					elementos: dada.pagina.map((doc) => documento(datos, doc)),
+					siguiente: dada.siguiente ?? null
+				});
+				return;
+			}
 			if (resto === "/archivos" && metodo === "GET") {
 				const carpeta = consulta.carpeta ?? "";
 				const dentro = datos.archivos.filter((doc) => doc.carpeta === carpeta);
@@ -956,7 +972,7 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 				contador += 1;
 				const id = `s_sub${String(contador).padStart(5, "0")}`;
 				subidas.set(id, { carpeta, nombre, bytes, recibido: [], recibidos: 0, hash: createHash("sha256"), ultimo: Buffer.alloc(0) });
-				contestar(201, { id, carpeta, nombre, bytes, recibidos: 0, caduca: "2026-12-03T00:00:00Z" });
+				contestar(201, { id, carpeta, nombre, bytes, recibidos: 0, caduca: new Date(Date.now() + 24 * 3600 * 1000).toISOString() });
 				return;
 			}
 			const porTrozos = /^\/subidas\/([^/]+)(\/trozos|\/cerrar)?$/.exec(resto);
@@ -1058,7 +1074,14 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 					return;
 				}
 				const [doc] = datos.archivos.splice(indice, 1);
+				if (doc) papelera.set(doc.id, doc);
 				contestar(200, { ruta: [doc?.carpeta, doc?.nombre].filter(Boolean).join("/"), id, caduca: "2026-12-26T00:00:00Z" });
+				return;
+			}
+			if (resto === "/papelera" && metodo === "DELETE") {
+				const eliminados = papelera.size;
+				papelera.clear();
+				contestar(200, { eliminados });
 				return;
 			}
 			if (resto === "/compartir" && metodo === "POST") {

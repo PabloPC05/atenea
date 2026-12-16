@@ -307,6 +307,47 @@ test.describe('navegar', () => {
     await expect(page.getByRole('link', { name: `${nombre} renombrada` })).toBeVisible();
   });
 
+  test('Recientes enseña lo último tocado en cualquier carpeta y abre el documento', async ({ page, request }) => {
+    const nombre = `reciente-${Date.now()}.txt`;
+    const subida = await request.post(`/api/v1/archivos/subir?nombre=${encodeURIComponent(nombre)}`, { data: Buffer.from('hola reciente') });
+    expect(subida.ok()).toBeTruthy();
+
+    await page.goto('/archivos/recientes');
+    await expect(page.getByRole('heading', { name: 'Recientes', level: 1 })).toBeVisible();
+    const enlace = page.getByRole('link', { name: nombre });
+    await expect(enlace).toBeVisible();
+    await expect(enlace).toHaveAttribute('href', `/archivos/${encodeURIComponent(nombre)}`);
+    await enlace.click();
+    await expect(page.getByRole('heading', { name: nombre, level: 1 })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Detalles del archivo' })).toBeVisible();
+  });
+
+  test('vaciar la papelera pide confirmación y la deja vacía', async ({ page, request }) => {
+    const nombre = `para-vaciar-${Date.now()}.txt`;
+    const subida = await request.post(`/api/v1/archivos/subir?nombre=${encodeURIComponent(nombre)}`, { data: Buffer.from('se va a vaciar') });
+    expect(subida.ok()).toBeTruthy();
+    const { id } = (await subida.json()) as { id: string };
+    const tirado = await request.post('/api/v1/archivos/papelera', { data: { id } });
+    expect(tirado.ok()).toBeTruthy();
+
+    await page.goto('/archivos/papelera');
+    await expect(fila(page, nombre)).toBeVisible();
+    await page.getByRole('button', { name: 'Vaciar papelera' }).click();
+    const dialogo = page.getByRole('dialog', { name: 'Vaciar la papelera' });
+    await expect(dialogo).toBeVisible();
+    await expect(dialogo).toContainText('no se podrá recuperar');
+    // Cancelar no vacía nada.
+    await dialogo.getByRole('button', { name: 'Cancelar' }).click();
+    await expect(fila(page, nombre)).toBeVisible();
+
+    await page.getByRole('button', { name: 'Vaciar papelera' }).click();
+    await page.getByRole('dialog', { name: 'Vaciar la papelera' }).getByRole('button', { name: 'Vaciar la papelera' }).click();
+    await expect(page.getByText(/Papelera vaciada:/).first()).toBeVisible();
+    await expect(page.getByText('La papelera está vacía.')).toBeVisible();
+    await expect(fila(page, nombre)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Vaciar papelera' })).toBeDisabled();
+  });
+
   test('seleccionar con Mayúsculas y con ⌘/Ctrl, y ordenar la selección', async ({ page }) => {
     await page.goto('/archivos/');
     await expect(page.getByRole('heading', { name: 'Mi unidad', level: 1 })).toBeVisible();

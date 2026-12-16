@@ -135,31 +135,55 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
         if (datos.servidores) config.imap = { ...(config.imap ?? {}), ...(datos.servidores.imap ?? {}) };
         if (datos.servidores?.smtp) config.smtp = { ...(config.smtp ?? {}), ...datos.servidores.smtp };
         if (datos.usuario) config.imap = { ...(config.imap ?? {}), usuario: String(datos.usuario) };
-        // Una cuenta IMAP/SMTP sin servidores no se puede usar: o vienen en la petición, o hay un preset, o va por OAuth de un
-        // proveedor que ya los trae (Microsoft trae los suyos en el preset `microsoft`).
-        if (cuenta.tipo === "imap" && !config.imap?.host && !config.preset && !config.oauth) {
-            throw fallo("una cuenta IMAP necesita su servidor (servidores.imap.host) o un preset (icloud, gmail, microsoft…)", 400, "falta_servidor");
-        }
         // El permiso: contraseña de aplicación, o OAuth (con el cliente de la instalación si no dice otro).
         // El permiso OAuth se pide con `oauth` en el alta; una cuenta de Gmail sin él (ni sin contraseña) es un error más abajo.
         const oauthPedido = datos.oauth ?? null;
+        const proveedorPedido = oauthPedido
+            ? String(oauthPedido.proveedor ?? (cuenta.tipo === "gmail" ? "google" : "microsoft"))
+            : null;
+        // Una cuenta IMAP/SMTP sin servidores no se puede usar: o vienen en la petición, o hay un preset, o va por OAuth de un
+        // proveedor que ya los trae (Microsoft trae los suyos en el preset `microsoft`).
+        if (cuenta.tipo === "imap" && !config.imap?.host && !config.preset) {
+            if (proveedorPedido === "microsoft") config.preset = "microsoft";
+            else {
+                throw fallo("una cuenta IMAP necesita su servidor (servidores.imap.host) o un preset (icloud, gmail, microsoft…)", 400, "falta_servidor");
+            }
+        }
         if (datos.contrasena || datos.clave) {
             const valor = String(datos.contrasena ?? datos.clave);
             const declaracion = guardarSecretoDeCuenta({ base: secretos, nombre: `${cuenta.id}.clave`, valor });
             config.imap = { ...(config.imap ?? {}), clave: declaracion };
             delete config.oauth;
         } else if (oauthPedido) {
-            const proveedor = String(oauthPedido.proveedor ?? (cuenta.tipo === "gmail" ? "google" : "microsoft"));
+            const proveedor = proveedorPedido;
             const porDefecto = clientes[proveedor] ?? {};
-            const cliente = oauthPedido.cliente ?? porDefecto.cliente ?? null;
+            // La web puede mandar el cliente vacío: entonces vale el de la instalación. Si lo manda, se normaliza como
+            // cualquier declaración (un objeto no puede salirse de la carpeta de secretos).
+            const clientePedido = oauthPedido.cliente === undefined || oauthPedido.cliente === null || oauthPedido.cliente === ""
+                ? undefined
+                : declaracionDentroDeSecretos(oauthPedido.cliente, secretos);
+            const cliente = clientePedido ?? porDefecto.cliente ?? null;
             if (!cliente) {
                 throw fallo(`no hay cliente OAuth de ${proveedor}: pásalo en la petición o configúralo en la instalación (ATENEA_${proveedor.toUpperCase()}_CLIENTE)`, 400, "falta_cliente_oauth");
+            }
+            const inquilinoPedido = oauthPedido.inquilino === undefined || oauthPedido.inquilino === null || oauthPedido.inquilino === ""
+                ? undefined
+                : String(oauthPedido.inquilino);
+            const inquilino = inquilinoPedido ?? porDefecto.inquilino ?? null;
+            // El secreto puede venir en la petición (la web lo escribe en su campo): se guarda en un fichero 0600 de la
+            // cuenta, como cualquier otro secreto, y nunca queda en la base. Si no viene, vale el de la instalación.
+            let secreto = porDefecto.secreto ?? null;
+            const secretoPedido = oauthPedido.secreto;
+            if (typeof secretoPedido === "string" && secretoPedido.trim() !== "") {
+                secreto = guardarSecretoDeCuenta({ base: secretos, nombre: `${cuenta.id}.oauth-secreto`, valor: secretoPedido });
+            } else if (secretoPedido && typeof secretoPedido === "object") {
+                secreto = declaracionDentroDeSecretos(secretoPedido, secretos);
             }
             config.oauth = {
                 proveedor,
                 cliente,
-                ...(oauthPedido.inquilino ?? porDefecto.inquilino ? { inquilino: oauthPedido.inquilino ?? porDefecto.inquilino } : {}),
-                ...(porDefecto.secreto ? { secreto: porDefecto.secreto } : {}),
+                ...(inquilino ? { inquilino } : {}),
+                ...(secreto ? { secreto } : {}),
                 // La autorización llega después (`autorizar` → `oauth/volver`): el fichero se apunta ya, para saber dónde va.
                 refresco: { fichero: `${cuenta.id}.refresco` }
             };
@@ -219,7 +243,7 @@ export function crearCuentasApi({ almacen, conectores, secretos, clientes = {}, 
         // Primero se deja de sincronizar (reloj e IDLE), y después se borra: nadie vigila una cuenta que ya no está.
         sincronizador?.dejar?.(cuenta.id)?.catch?.(() => {});
         almacen.borrarCuenta(cuenta.id);
-        for (const nombre of [`${cuenta.id}.clave`, `${cuenta.id}.refresco`]) {
+        for (const nombre of [`${cuenta.id}.clave`, `${cuenta.id}.refresco`, `${cuenta.id}.oauth-secreto`]) {
             try {
                 rmSync(join(secretos, nombre), { force: true });
             } catch (e) {

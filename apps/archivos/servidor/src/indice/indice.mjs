@@ -303,6 +303,35 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
 
   // --- papelera: purgar lo que lleva más días del contrato ---------------------------------------------------
 
+  /**
+   * Vacía la papelera de una vez: borra todo lo que hay en `.atenea/papelera/` y las filas de `papelera` y `archivos`
+   * (con sus citas) que estaban borradas. Devuelve cuántos elementos de la papelera se han eliminado.
+   */
+  function vaciarPapelera() {
+    let eliminados = 0;
+    // La carpeta, abierta por su descriptor: vaciarla no sigue un `.atenea` que sea un enlace ni borra nada de fuera.
+    const papelera = abrirCarpetaDeMetadatos(raiz, "papelera");
+    try {
+      for (const entrada of papelera.entradas()) {
+        rmSync(papelera.en(entrada.name), { force: true, recursive: true });
+      }
+    } finally {
+      closeSync(papelera.fd);
+    }
+
+    const enPapelera = preparar("SELECT id FROM papelera").all().map((f) => f.id);
+    for (const id of enPapelera) {
+      hacer("DELETE FROM papelera WHERE id = ?", id);
+      eliminados++;
+    }
+    const borrados = preparar("SELECT id FROM archivos WHERE borrado IS NOT NULL").all().map((f) => f.id);
+    for (const id of borrados) {
+      hacer("DELETE FROM citas WHERE archivo_id = ?", id);
+      hacer("DELETE FROM archivos WHERE id = ?", id);
+    }
+    return eliminados;
+  }
+
   /** Borra de verdad lo que lleva `papeleraDias` en la papelera (la fila y la copia del archivo). */
   function purgar(ahora = Date.now()) {
     const limite = ahora - papeleraDias * 24 * 3600 * 1000;
@@ -695,6 +724,7 @@ export function abrirIndice({ rutaBd, raiz, papeleraDias = 30, exclusiones = {},
     papeleraPorId,
     quitarDePapelera,
     listaPapelera,
+    vaciarPapelera,
     purgar,
     escanear,
     escanearSiHaceFalta,

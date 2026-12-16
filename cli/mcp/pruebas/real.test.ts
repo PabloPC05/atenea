@@ -172,8 +172,8 @@ if (!piezas) {
 					assert.ok(c.cliente.getServerCapabilities()?.tools, "dice que tiene herramientas");
 					assert.match(c.cliente.getInstructions() ?? "", /atenea_buscar/, "las instrucciones orientan al modelo");
 					const { tools } = await c.cliente.listTools();
-					// 34 por stdio; por HTTP, 33: `atenea_archivos_bajar` escribe en el disco del servidor y ahí va apagada.
-					assert.equal(tools.length, transporte === "stdio" ? 34 : 33);
+					// 36 por stdio; por HTTP, 35: `atenea_archivos_bajar` escribe en el disco del servidor y ahí va apagada.
+					assert.equal(tools.length, transporte === "stdio" ? 36 : 35);
 					assert.equal(tools.some((h) => h.name === "atenea_archivos_bajar"), transporte === "stdio");
 					await c.cliente.ping();
 					await c.cerrar();
@@ -293,7 +293,7 @@ if (!piezas) {
 					for (const prohibida of ["atenea_correo_borrar", "atenea_correo_marcar", "atenea_archivos_subir", "atenea_memoria_crear"]) {
 						assert.ok(!e.nombres.includes(prohibida), `enviar ve ${prohibida}`);
 					}
-					assert.equal(g.nombres.length, transporte === "stdio" ? 34 : 33);
+					assert.equal(g.nombres.length, transporte === "stdio" ? 36 : 35);
 					assert.ok(l.nombres.length < e.nombres.length && e.nombres.length < g.nombres.length);
 					await l.c.cerrar();
 					await e.c.cerrar();

@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import { claveNueva, escucharEventos, FalloApi, pedir, usosDeDocumento } from '../src/api';
+import { claveNueva, escucharEventos, FalloApi, listarRecientes, pedir, usosDeDocumento, vaciarPapelera } from '../src/api';
 
 /** La respuesta que daría `fetch`, montada a mano. */
 function respuesta(estado: number, cuerpo: unknown, cabeceras: Record<string, string> = {}): Response {
@@ -161,5 +161,36 @@ describe('los eventos', () => {
     expect(eventos).toHaveLength(1);
     expect(eventos[0]).toMatchObject({ tipo: 'archivo_nuevo', datos: { ruta: 'a.txt' } });
     parar();
+  });
+});
+
+describe('recientes y vaciar la papelera', () => {
+  test('recientes pide la página con su límite y su cursor, y devuelve lo que da el servidor', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        llamadas.push({ url, opciones: {} });
+        return respuesta(200, { total: 1, elementos: [{ id: 'f_7k2m9xqa', tipo: 'archivo', titulo: 'tasa.pdf', ruta: 'Universidad/tasa.pdf', tamano: 123, fecha: '2026-11-20T10:00:00Z', en_papelera: false, sha256: null, ruta_web: '/archivos/Universidad/tasa.pdf', cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]' }], siguiente: null });
+      }),
+    );
+    const datos = await listarRecientes('cursor-1');
+    expect(llamadas[0]?.url).toBe('/api/v1/archivos/recientes?limite=200&despues=cursor-1');
+    expect(datos.elementos[0]?.ruta).toBe('Universidad/tasa.pdf');
+    expect(datos.siguiente).toBeNull();
+  });
+
+  test('vaciar la papelera es un DELETE con su Idempotency-Key', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, opciones: RequestInit) => {
+        llamadas.push({ url, opciones });
+        return respuesta(200, { eliminados: 3 });
+      }),
+    );
+    const datos = await vaciarPapelera();
+    expect(datos).toEqual({ eliminados: 3 });
+    expect(llamadas[0]?.url).toBe('/api/v1/archivos/papelera');
+    expect(llamadas[0]?.opciones.method).toBe('DELETE');
+    expect((llamadas[0]?.opciones.headers as Record<string, string>)['idempotency-key']).toMatch(/^[0-9a-zA-Z-]{8,}$/);
   });
 });

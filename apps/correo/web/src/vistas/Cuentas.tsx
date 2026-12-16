@@ -17,7 +17,7 @@ const PRESETS = [
     { clave: "outlook", nombre: "Outlook" }
 ];
 
-type Alta = {
+export type Alta = {
     correo: string;
     tipo: "imap" | "gmail" | "microsoft";
     preset: string;
@@ -31,7 +31,7 @@ type Alta = {
     secreto: string;
 };
 
-const altaVacia: Alta = {
+export const altaVacia: Alta = {
     correo: "",
     tipo: "imap",
     preset: "",
@@ -46,7 +46,8 @@ const altaVacia: Alta = {
 };
 
 /** Cómo se llama el tipo de cuenta, para quien lo lee. */
-export function nombreDelTipo(tipo: string): string {
+export function nombreDelTipo(tipo: string, preset?: string | null): string {
+    if (preset === "microsoft") return "Microsoft 365";
     return ({ imap: "IMAP", gmail: "Gmail", microsoft: "Microsoft 365" } as Record<string, string>)[tipo] ?? tipo;
 }
 
@@ -88,6 +89,36 @@ export function resultadoDeOauth(params: URLSearchParams): { bien: boolean; text
     return { bien: false, texto: `No se pudo autorizar la cuenta${motivo ? `: ${motivo}` : ""}. Vuelve a empezar la autorización` };
 }
 
+/**
+ * El cuerpo de `POST /cuentas` según el formulario. Para Gmail y Microsoft siempre se manda el permiso OAuth: si el
+ * cliente (o el secreto) se dejan en blanco, vale el de la instalación configurado en el servidor.
+ */
+export function cuerpoDeAlta(alta: Alta): Record<string, unknown> {
+    // Microsoft 365 es una cuenta IMAP con su preset y OAuth: el servidor guarda el tipo real (`imap`).
+    const tipo = alta.tipo === "microsoft" ? "imap" : alta.tipo;
+    const cuerpo: Record<string, unknown> = { correo: alta.correo.trim(), tipo };
+    if (alta.tipo === "imap") {
+        if (alta.preset) cuerpo.preset = alta.preset;
+        else {
+            cuerpo.servidores = {
+                imap: { host: alta.imapHost.trim(), puerto: Number(alta.imapPuerto) || 993 },
+                smtp: { host: alta.smtpHost.trim(), puerto: Number(alta.smtpPuerto) || 587 }
+            };
+        }
+        // El usuario y la contraseña de aplicación van siempre: el preset solo pone los servidores.
+        if (alta.usuario.trim()) cuerpo.usuario = alta.usuario.trim();
+        if (alta.contrasena) cuerpo.contrasena = alta.contrasena;
+    } else {
+        if (alta.tipo === "microsoft") cuerpo.preset = "microsoft";
+        cuerpo.oauth = {
+            proveedor: alta.tipo === "gmail" ? "google" : "microsoft",
+            ...(alta.cliente.trim() ? { cliente: alta.cliente.trim() } : {}),
+            ...(alta.secreto.trim() ? { secreto: alta.secreto } : {})
+        };
+    }
+    return cuerpo;
+}
+
 export function Cuentas() {
     const cuentas = useAlmacen((e) => e.cuentas);
     const direccionesCuentas = direcciones(cuentas);
@@ -111,21 +142,7 @@ export function Cuentas() {
 
     const mandarAlta = async (e: Event) => {
         e.preventDefault();
-        const cuerpo: Record<string, unknown> = { correo: alta.correo.trim(), tipo: alta.tipo };
-        if (alta.tipo === "imap") {
-            if (alta.preset) cuerpo.preset = alta.preset;
-            else {
-                cuerpo.servidores = {
-                    imap: { host: alta.imapHost.trim(), puerto: Number(alta.imapPuerto) || 993 },
-                    smtp: { host: alta.smtpHost.trim(), puerto: Number(alta.smtpPuerto) || 587 }
-                };
-            }
-            // El usuario y la contraseña de aplicación van siempre: el preset solo pone los servidores.
-            if (alta.usuario.trim()) cuerpo.usuario = alta.usuario.trim();
-            if (alta.contrasena) cuerpo.contrasena = alta.contrasena;
-        } else if (alta.cliente.trim()) {
-            cuerpo.oauth = { proveedor: alta.tipo === "gmail" ? "google" : "microsoft", cliente: alta.cliente.trim(), secreto: alta.secreto };
-        }
+        const cuerpo = cuerpoDeAlta(alta);
         setOcupada(true);
         try {
             await api.altaCuenta(cuerpo);
@@ -202,7 +219,7 @@ export function Cuentas() {
                         <div class="tarjeta__cabecera">
                             <span class="punto" aria-hidden="true" />
                             <strong>{cuenta.correo}</strong>
-                            <span class="tarjeta__meta">{[nombreDelTipo(cuenta.tipo), cuenta.estado].filter(Boolean).join(" · ")}</span>
+                            <span class="tarjeta__meta">{[nombreDelTipo(cuenta.tipo, cuenta.preset), cuenta.estado].filter(Boolean).join(" · ")}</span>
                         </div>
                         {cuenta.error ? (
                             <p class="franja franja--error" role="alert">

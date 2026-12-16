@@ -463,6 +463,47 @@ export function Detalles({ documento, usos, enlaces }: { documento: Documento; u
   );
 }
 
+// --- los recientes ------------------------------------------------------------------------------------------
+
+/** Lo último que se ha tocado en cualquier carpeta: un enlace por documento, con dónde está y cuándo cambió. */
+export function ListaDeRecientes({ elementos }: { elementos: readonly Elemento[] }) {
+  return (
+    <table class="tabla">
+      <caption class="oculto-visual">Lo último que se ha tocado</caption>
+      <thead>
+        <tr>
+          <th>Nombre</th>
+          <th>Dónde está</th>
+          <th class="col-tamano">Tamaño</th>
+          <th class="col-fecha">Fecha</th>
+        </tr>
+      </thead>
+      <tbody>
+        {elementos.map((elemento) => {
+          const tipo = tipoDeIcono(elemento);
+          return (
+            <tr key={elemento.ruta}>
+              <td>
+                <span class="celda-nombre">
+                  <span class="icono">
+                    <Icono tipo={tipo} etiqueta={NOMBRE_DEL_TIPO[tipo]} />
+                  </span>
+                  <a href={urlDeCarpeta(elemento.ruta)}>{elemento.titulo}</a>
+                </span>
+              </td>
+              <td>{carpetaDe(elemento.ruta) || 'Mi unidad'}</td>
+              <td class="col-tamano">{formatearTamano(elemento.tamano)}</td>
+              <td class="col-fecha">
+                <time datetime={elemento.fecha}>{formatearFechaHora(elemento.fecha)}</time>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 // --- la papelera ---------------------------------------------------------------------------------------------
 
 /** Lo que hay en la papelera: qué es, dónde estaba y cuántos días le quedan antes de purgarse. */

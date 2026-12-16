@@ -809,6 +809,26 @@ registrar({
 const ARCHIVOS = "/api/v1/archivos";
 
 registrar({
+	clave: "archivos recientes",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_recientes",
+	resumen: "Lo último que se ha tocado en cualquier carpeta, del más reciente al más antiguo.",
+	permiso: "leer",
+	parametros: [LIMITE, DESPUES],
+	peticiones: (entrada) => [
+		{
+			metodo: "GET",
+			ruta: `${ARCHIVOS}/recientes`,
+			consulta: { limite: entero(entrada.op, "limite"), despues: texto(entrada.op, "despues") }
+		}
+	],
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		return { datos, lineas: elementos(datos).map(lineaElemento), ...conSiguiente(datos) };
+	}
+});
+
+registrar({
 	clave: "archivos listar",
 	grupo: "archivos",
 	herramienta: "atenea_archivos_listar",
@@ -1054,6 +1074,25 @@ registrar({
 	parametros: [],
 	peticiones: (entrada) => [{ metodo: "POST", ruta: `${ARCHIVOS}/papelera`, cuerpo: () => ({ id: entrada.pos }) }],
 	formatear: (respuestas, entrada) => confirmacion(respuestas, "borrado", "", entrada)
+});
+
+registrar({
+	clave: "archivos vaciar-papelera",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_vaciar_papelera",
+	resumen: "Vacía la papelera: borra definitivamente todo lo que hay en ella.",
+	permiso: "gestionar",
+	escritura: true,
+	participio: "vaciada",
+	confirma: "borra para siempre todo lo que hay en la papelera",
+	parametros: [],
+	peticiones: () => [{ metodo: "DELETE", ruta: `${ARCHIVOS}/papelera` }],
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		const cuantos = Number(comoObjeto(datos).eliminados);
+		const n = Number.isFinite(cuantos) ? cuantos : 0;
+		return { datos, lineas: [`vaciada · ${n} ${n === 1 ? "elemento eliminado" : "elementos eliminados"}`] };
+	}
 });
 
 registrar({

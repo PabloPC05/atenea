@@ -141,8 +141,8 @@ X-Atenea-Firma     HMAC-SHA256 en hexadecimal, con la clave compartida, de:
 
 | Acción | Permiso |
 |---|---|
-| Listar, buscar, leer, descargar, `id`, `ruta`, `resolver`, `usos`, `eventos`, ver la papelera, la vista previa (`/ver/<id>`) | `leer` |
-| Crear carpetas, subir (suelto o por trozos), mover, copiar, tirar a la papelera, recuperar | `gestionar` |
+| Listar, ver recientes, buscar, leer, descargar, `id`, `ruta`, `resolver`, `usos`, `eventos`, ver la papelera, la vista previa (`/ver/<id>`) | `leer` |
+| Crear carpetas, subir (suelto o por trozos), mover, copiar, tirar a la papelera, recuperar, vaciar la papelera | `gestionar` |
 | Crear enlaces para compartir, verlos y revocarlos (compartir es «enviar» en Archivos) | `enviar` |
 
 ### Lo que está exento de firma
@@ -201,6 +201,7 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 | Método | Ruta | Qué hace |
 |---|---|---|
 | `GET` | `/archivos?carpeta=&limite=&despues=` | Lo que hay en una carpeta: carpetas primero, luego por nombre. |
+| `GET` | `/recientes?limite=&despues=` | Los documentos vivos por fecha de modificación, el más reciente primero. |
 | `GET` | `/buscar?q=&limite=&despues=&en=&contenido=` | Busca por nombre y **dentro del texto** de los documentos (§7). |
 | `GET` | `/leer?id=…` o `?ruta=…` `&desde=&max=&paginas=` | El texto de un documento, por trozos si es largo. |
 | `GET` | `/descargar?id=…` o `?ruta=…` | Los bytes, con su tipo y su nombre. |
@@ -231,6 +232,12 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 No se listan los archivos ocultos (los que empiezan por `.`), ni la carpeta de los metadatos del servidor, ni los enlaces
 simbólicos: un enlace no es un documento (y su tamaño y su fecha serían los de fuera). De una carpeta se leen como mucho
 **20 000** entradas de una vez; si hay más, `truncado` lo dice en vez de callarse.
+
+**`/recientes`** devuelve `{ total, elementos, siguiente }`, con los mismos campos de documento que `/buscar` (`id`,
+`tipo`, `titulo`, `ruta`, `tamano`, `fecha`, `ruta_web`, `cita`…) y solo documentos **vivos**: los de la papelera no salen.
+Se ordenan por fecha de modificación de más reciente a más antigua y, a igualdad de fecha, por ruta. Respeta las
+exclusiones del índice (`ATENEA_ARCHIVOS_EXCLUSIONES` y las de siempre) y la paginación es la del §5: `?limite=` y
+`?despues=` con el cursor opaco de `siguiente`. Antes de responder pone el índice al día si hace falta.
 
 **Los nombres son los bytes del disco.** El nombre de un archivo no se normaliza: si en el disco está en NFD (`café`
 con la `e` y el acento sueltos, lo que dejan macOS, `rsync` y Syncthing), la `ruta` que dan `/archivos`, `/ruta`,
@@ -291,6 +298,7 @@ se puede romper porque alguien tire el archivo.
 | `POST` | `/mover` `{id\|ruta, carpeta?, nombre?}` | Mueve o renombra, **un archivo o una carpeta entera**. El ID no cambia. |
 | `POST` | `/copiar` `{id\|ruta, carpeta?, nombre?}` | Copia (con un ID nuevo), un archivo o una carpeta entera. |
 | `POST` | `/papelera` `{id\|ruta}` | A la papelera, 30 días, recuperable. |
+| `DELETE` | `/papelera` | Vacía la papelera: borra definitivamente lo que hay en `.atenea/papelera/` y sus filas de `papelera`/`archivos`. |
 | `POST` | `/recuperar` `{id}` | La saca y la devuelve a su sitio, con el mismo ID. |
 
 - **Subir en flujo**: `POST /subir?carpeta=Universidad&nombre=tasa.pdf` con los bytes en el cuerpo. El límite es
@@ -315,6 +323,10 @@ se puede romper porque alguien tire el archivo.
   se puede cerrar (409). La parte a medias la lleva el servidor en `.atenea/subidas` (0700, de nadie más): si ese nombre
   es un enlace simbólico, el trozo y el cerrar contestan **400** en vez de seguir el enlace —ni se escribe fuera de la
   raíz ni se pone el enlace en la carpeta con el nombre del documento.
+- **Vaciar la papelera** (`DELETE /papelera`, permiso `gestionar`): borra definitivamente todo lo que hay en
+  `.atenea/papelera/` y las filas de `papelera` y `archivos` (con sus citas). Devuelve `{ "eliminados": N }`, el número de
+  elementos de la papelera que se han eliminado. Acepta `Idempotency-Key`: repetir la clave devuelve el mismo conteo sin
+  repetir el efecto. Lo que ya estuviera en la papelera deja de resolver por su ID.
 - **No se pisa nada**: subir o copiar con un nombre que ya está en la carpeta pone `nombre (1).ext`, no sobrescribe.
   Mover sí es estricto: si el destino existe, 409.
 - Si la carpeta de destino no existe: 404. No se crean carpetas por sorpresa.
@@ -631,7 +643,7 @@ se habrá perdido nada, y quien quiera los usos de verdad se los pide a ella (§
 
 ```bash
 cd servidor
-npm run pruebas            # node --test (166 pruebas)
+npm run pruebas            # node --test (173 pruebas)
 npm run pruebas -- --watch # mientras se trabaja
 ```
 
@@ -647,7 +659,7 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/texto.test.mjs` | PDF, docx, xlsx, OpenDocument, zip, texto, binarios y el resumen de la búsqueda. |
 | `pruebas/puerta.test.mjs` | La firma del §4.4 al detalle (también la de lo anónimo, con los permisos vacíos), el desfase, la guarda de firmas de un solo uso y su ventana, los permisos y su jerarquía. |
 | `pruebas/enlaces.test.mjs` | Caducidad, un solo uso, revocación, devolver el uso, el token no se guarda, los topes. |
-| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la subida por un enlace público (el cuerpo ya leído, que es lo que firma la puerta, y `guardar` escribiéndolo por el descriptor de la carpeta), la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice y solo con GET o HEAD, `/ver` solo con GET y HEAD, una búsqueda que no para el servidor y que el listado de un `.zip` dice la ruta del documento y ninguna del servidor. |
+| `pruebas/api.test.mjs` | La API entera por HTTP, con la firma de verdad: enlaces simbólicos, nombres en NFD (leer, descargar y compartir), carpetas movidas y copiadas, 413 sin cortar, 401 antes de leer el cuerpo, el token fuera de la base, la ruta pública por ID, la subida por un enlace público (el cuerpo ya leído, que es lo que firma la puerta, y `guardar` escribiéndolo por el descriptor de la carpeta), la web detrás de la firma (también la de lo anónimo), `/salud` sin el índice y solo con GET o HEAD, `/ver` solo con GET y HEAD, una búsqueda que no para el servidor, `/recientes` paginado y sin exclusiones ni papelera, `DELETE /papelera` con su conteo e idempotencia, y que el listado de un `.zip` dice la ruta del documento y ninguna del servidor. |
 | `pruebas/subidas.test.mjs` | 5 MB en flujo, 3 MB por trozos con un corte y reanudación, los límites (también el de un enlace público), un enlace plantado en `.atenea/subidas` (400 y nada de fuera) y que las carpetas privadas del servicio son 0700. |
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
