@@ -127,6 +127,12 @@ test("§5: el trozo por defecto cabe en lo que admite la puerta (16 MB, y la pue
   assert.equal(cargarConfig({ ATENEA_ARCHIVOS_MAX_TROZO_MB: "48" }).maxTrozo, 48 * 1024 * 1024);
 });
 
+test("ATENEA_PERMITIR_MARCO_MISMO_ORIGEN: apagado por defecto y verdadero con 1", () => {
+  assert.equal(cargarConfig({}).permitirMarcoMismoOrigen, false);
+  assert.equal(cargarConfig({ ATENEA_PERMITIR_MARCO_MISMO_ORIGEN: "1" }).permitirMarcoMismoOrigen, true);
+  assert.equal(cargarConfig({ ATENEA_PERMITIR_MARCO_MISMO_ORIGEN: "0" }).permitirMarcoMismoOrigen, false);
+});
+
 test("§6: los IDs son f_ y 8 caracteres, no cambian al mover ni al renombrar, y se resuelven", async () => {
   await conServidor(async ({ pedir }) => {
     const subida = await pedir({ metodo: "POST", ruta: "/subir?nombre=documento.pdf", cuerpo: Buffer.from("%PDF-1.4") });

@@ -73,6 +73,8 @@ export function configDePrueba(apps: AppConfig[], extra: Partial<Config> = {}): 
     tamanoMaximo: 1024 * 1024,
     peticionesSimultaneas: 64,
     confiarProxy: false,
+    sesionExterna: null,
+    permitirMarcoMismoOrigen: false,
     apps,
     avisos: null,
     ...extra,

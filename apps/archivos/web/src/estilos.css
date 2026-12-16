@@ -98,6 +98,9 @@ button:hover:not(:disabled) {
   }
 }
 
+:root[data-tema="claro"] .boton-principal { color: #fff; }
+:root[data-tema="oscuro"] .boton-principal { color: #101014; }
+
 button.peligro {
   color: var(--aviso);
   border-color: var(--aviso);
@@ -162,6 +165,9 @@ button:disabled {
     background: rgba(127, 196, 168, 0.18);
   }
 }
+
+:root[data-tema="claro"] .barra-lateral a[aria-current="page"] { background: rgba(45, 95, 79, 0.14); }
+:root[data-tema="oscuro"] .barra-lateral a[aria-current="page"] { background: rgba(127, 196, 168, 0.18); }
 
 .principal h1 {
   font-size: 1.3rem;
@@ -317,6 +323,9 @@ select {
     background: rgba(127, 196, 168, 0.16);
   }
 }
+
+:root[data-tema="claro"] .tabla tr.seleccionada td { background: rgba(45, 95, 79, 0.12); }
+:root[data-tema="oscuro"] .tabla tr.seleccionada td { background: rgba(127, 196, 168, 0.16); }
 
 .tabla .celda-nombre {
   display: flex;

@@ -79,6 +79,16 @@ export function resolverLlamante(
     };
   }
 
+  if (coincideSesionExterna(config, req)) {
+    return {
+      tipo: 'sesion',
+      id: 'externa',
+      sujeto: 'sesion:externa',
+      permisos: PERMISOS_DE_SESION,
+      sesionId: 'externa',
+    };
+  }
+
   const testigo = admiteCookie(config, req) ? leerCookie(req.headers, config.cookieNombre) : undefined;
   if (testigo) {
     const sesion = buscarSesion(base, testigo, ahoraMs);
@@ -93,6 +103,20 @@ export function resolverLlamante(
   }
 
   return undefined;
+}
+
+
+/**
+ * ¿La petición trae la cabecera de sesión externa del proxy de confianza? Solo cuenta en el origen de la web:
+ * con dos orígenes, en la API una cabecera de proxy no puede convertirse en sesión del dueño.
+ */
+function coincideSesionExterna(config: Config, req: IncomingMessage): boolean {
+  const externa = config.sesionExterna;
+  if (!externa || !admiteCookie(config, req)) return false;
+  const valor = cabecera(req.headers, externa.cabecera);
+  if (valor === undefined || valor.trim().length === 0) return false;
+  if (externa.valor !== undefined) return valor === externa.valor;
+  return true;
 }
 
 /** ¿La petición es de las que escriben? */

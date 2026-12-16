@@ -28,6 +28,31 @@ export const CSS_APP = `:root {
   }
 }
 
+:root[data-tema="claro"] {
+  color-scheme: light;
+  --fondo: #fbfbfa;
+  --texto: #1d1d1b;
+  --suave: #5d5d58;
+  --borde: #d8d8d2;
+  --acento: #2d5f4f;
+  --sobre-acento: #ffffff;
+  --aviso: #8a2d2d;
+}
+
+:root[data-tema="oscuro"] {
+  color-scheme: dark;
+  --fondo: #16161a;
+  --texto: #ecece8;
+  --suave: #a5a59f;
+  --borde: #33333a;
+  --acento: #7fc4a8;
+  --sobre-acento: #16161a;
+  --aviso: #e08c8c;
+}
+
+:root.embebido body { padding: .75rem .6rem 1.5rem; }
+:root.embebido main { max-width: 46rem; }
+
 * { box-sizing: border-box; }
 
 body {

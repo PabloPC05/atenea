@@ -7,6 +7,7 @@
 import { FalloApi, api, esSinSesion, mensajeDe } from "../api/cliente";
 import type { CarpetasDeCuenta, Cuenta, ResultadoAccion } from "../api/tipos";
 import { pedirOtrasApps, type AppDeLaSuite } from "../modelo/suite";
+import { avisarSinSesionAlPadre } from "../modelo/embebido";
 import { useEffect, useState } from "preact/hooks";
 
 export type AccionAviso = { texto: string; hacer: () => void };
@@ -98,6 +99,7 @@ export function cerrarAviso(id: number): void {
 export function alFallo(e: unknown, contexto?: string): void {
     if ((e as Error)?.name === "AbortError") return;
     if (esSinSesion(e)) {
+        avisarSinSesionAlPadre();
         poner({ sinSesion: true });
         return;
     }

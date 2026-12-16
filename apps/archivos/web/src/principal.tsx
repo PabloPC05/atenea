@@ -5,7 +5,10 @@
 import { render } from 'preact';
 
 import { App } from './app';
+import { iniciarDisposicion } from './embebido';
 import './estilos.css';
+
+iniciarDisposicion();
 
 const raiz = document.getElementById('raiz');
 if (raiz) render(<App />, raiz);

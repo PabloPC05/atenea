@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { CABECERAS_SEGURIDAD, PREFIJO, conBase, crearWeb, pideArchivo, portadaValida, rutaAdmitida, rutaSinConsulta } from "../web.mjs";
+import { CABECERAS_SEGURIDAD, PREFIJO, cabecerasDeSeguridad, conBase, crearWeb, pideArchivo, portadaValida, rutaAdmitida, rutaSinConsulta } from "../web.mjs";
 
 /** Un `res` de mentira que apunta lo que se le manda. */
 function respuestaFalsa() {
@@ -118,6 +118,19 @@ describe("la web de la app", () => {
         // Y nada de `http:` desnudo, ni de abrir nada más que las imágenes.
         assert.doesNotMatch(csp, /http:/);
         assert.match(csp, /script-src 'self'; style-src 'self';/);
+    });
+
+    it("con permitirMarcoMismoOrigen, la CSP abre el marco solo al mismo origen y no pone X-Frame-Options", () => {
+        const res = respuestaFalsa();
+        atender(crearWeb({ carpeta, permitirMarcoMismoOrigen: true }), { rutaOriginal: `${PREFIJO}/`, res });
+        assert.equal(res.apuntes.codigo, 200);
+        const csp = res.apuntes.cabeceras["Content-Security-Policy"];
+        assert.match(csp, /frame-ancestors 'self'/);
+        assert.doesNotMatch(csp, /frame-ancestors 'none'/);
+        assert.equal(res.apuntes.cabeceras["X-Frame-Options"], undefined);
+        // Lo demás de la política sigue igual.
+        assert.equal(cabecerasDeSeguridad(true)["Content-Security-Policy"].replace("frame-ancestors 'self'", "frame-ancestors 'none'"), CABECERAS_SEGURIDAD["Content-Security-Policy"]);
+        assert.equal(cabecerasDeSeguridad(false), CABECERAS_SEGURIDAD);
     });
 
     it("sirve los estáticos con su tipo y los de `assets/` para guardar", () => {

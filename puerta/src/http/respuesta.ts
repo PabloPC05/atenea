@@ -33,6 +33,13 @@ export const CSP_PAGINA = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+/** La misma política, con el marco abierto solo al mismo origen cuando se permite incrustar la puerta. */
+export function cspPagina(permitirMarcoMismoOrigen = false): string {
+  return permitirMarcoMismoOrigen
+    ? CSP_PAGINA.replace("frame-ancestors 'none'", "frame-ancestors 'self'")
+    : CSP_PAGINA;
+}
+
 export function responderJson(res: ServerResponse, estado: number, cuerpo: unknown, extra: Cabeceras = {}): void {
   const texto = JSON.stringify(cuerpo);
   res.writeHead(estado, {
@@ -60,9 +67,16 @@ export function responderTexto(
   res.end(texto);
 }
 
-export function responderHtml(res: ServerResponse, html: string, cabeceras: Cabeceras = {}): void {
+export function responderHtml(
+  res: ServerResponse,
+  html: string,
+  cabeceras: Cabeceras = {},
+  opciones: { permitirMarcoMismoOrigen?: boolean } = {},
+): void {
+  const permitir = opciones.permitirMarcoMismoOrigen === true;
   responderTexto(res, 200, html, 'text/html; charset=utf-8', {
-    'content-security-policy': CSP_PAGINA,
+    'content-security-policy': cspPagina(permitir),
+    ...(permitir ? { 'x-frame-options': 'SAMEORIGIN' } : {}),
     ...cabeceras,
   });
 }

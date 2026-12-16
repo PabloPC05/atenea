@@ -114,6 +114,15 @@ in
       description = "Cada cuánto se escanea la carpeta para poner el índice al día. 0 lo apaga.";
     };
 
+    permitirMarcoMismoOrigen = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Si es verdadero, la web se sirve con `frame-ancestors 'self'` en vez de `frame-ancestors 'none'`, para que otra web del
+        mismo origen pueda incrustarla en un `iframe`. Falso (por defecto) no deja enmarcarla a nadie.
+      '';
+    };
+
     entornoExtra = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -160,6 +169,7 @@ in
         ATENEA_ARCHIVOS_MAX_TROZO_MB = toString cfg.maxTrozoMb;
         ATENEA_ARCHIVOS_MAX_ENLACE_MB = toString cfg.maxEnlaceMb;
         ATENEA_ARCHIVOS_ESCANEO_SEGUNDOS = toString cfg.escaneoSegundos;
+        ATENEA_PERMITIR_MARCO_MISMO_ORIGEN = if cfg.permitirMarcoMismoOrigen then "1" else "0";
         # %d es la carpeta de credenciales de systemd: la clave va por ahí, no por el entorno.
         ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO = "%d/clave-firma";
       } // cfg.entornoExtra;

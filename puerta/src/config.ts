@@ -49,6 +49,14 @@ export type AppConfig = {
   tamanoMaximo: number;
 };
 
+/** Sesión delegada en un proxy de confianza: la cabecera que fija el proxy y, si se quiere, su valor exacto. */
+export type SesionExterna = {
+  /** El nombre de la cabecera en minúsculas, p. ej. `x-usuario-autenticado`. */
+  cabecera: string;
+  /** Si está, la cabecera tiene que traer exactamente este valor; si no, basta con que no venga vacía. */
+  valor?: string;
+};
+
 export type ConfigAvisos = {
   /** La clave `.p8` de APNs de la instalación. */
   clave: Buffer;
@@ -100,6 +108,10 @@ export type Config = {
   peticionesSimultaneas: number;
   /** Si se hace caso a `X-Forwarded-For` para los límites (solo si el proxy de casa es quien llama). */
   confiarProxy: boolean;
+  /** Sesión delegada en un proxy de confianza: `null` la apaga (por defecto). */
+  sesionExterna: SesionExterna | null;
+  /** Si se permite enmarcar las páginas HTML en un marco del mismo origen (`false` por defecto). */
+  permitirMarcoMismoOrigen: boolean;
   apps: AppConfig[];
   avisos: ConfigAvisos | null;
 };
@@ -350,6 +362,41 @@ function leerApps(
   return apps;
 }
 
+function leerSesionExterna(bruto: JsonCrudo, env: NodeJS.ProcessEnv): SesionExterna | null {
+  const deEntorno = env['ATENEA_SESION_EXTERNA_CABECERA'];
+  const crudo = bruto['sesionExterna'];
+  let cabecera: unknown;
+  let valor: unknown;
+
+  if (deEntorno !== undefined && deEntorno !== '') {
+    cabecera = deEntorno;
+    valor = env['ATENEA_SESION_EXTERNA_VALOR'];
+  } else if (crudo !== undefined && crudo !== null) {
+    if (!esObjeto(crudo)) {
+      throw new ErrorConfiguracion('«sesionExterna» tiene que ser un objeto con «cabecera» (o null).');
+    }
+    cabecera = crudo['cabecera'];
+    valor = env['ATENEA_SESION_EXTERNA_VALOR'] ?? crudo['valor'];
+  } else {
+    return null;
+  }
+
+  if (typeof cabecera !== 'string' || cabecera.trim().length === 0) {
+    throw new ErrorConfiguracion('«sesionExterna» necesita «cabecera» (o ATENEA_SESION_EXTERNA_CABECERA).');
+  }
+  const nombre = cabecera.trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(nombre)) {
+    throw new ErrorConfiguracion(
+      `La cabecera de «sesionExterna» («${cabecera}») solo puede tener letras, números y guiones.`,
+    );
+  }
+  if (valor !== undefined && valor !== null && typeof valor !== 'string') {
+    throw new ErrorConfiguracion('«valor» de «sesionExterna» tiene que ser un texto.');
+  }
+  const valorTexto = typeof valor === 'string' && valor.length > 0 ? valor : undefined;
+  return { cabecera: nombre, ...(valorTexto !== undefined ? { valor: valorTexto } : {}) };
+}
+
 function leerAvisos(bruto: JsonCrudo, datosDir: string, env: NodeJS.ProcessEnv): ConfigAvisos | null {
   const crudo = bruto['avisos'];
   if (crudo === undefined || crudo === null) return null;
@@ -497,6 +544,14 @@ export function cargarConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tamanoMaximo,
     peticionesSimultaneas: numero(bruto, 'peticionesSimultaneas', 'ATENEA_PETICIONES_SIMULTANEAS', env, 64, 1, 4096),
     confiarProxy: booleano(bruto, 'confiarProxy', 'ATENEA_CONFIAR_PROXY', env, true),
+    sesionExterna: leerSesionExterna(bruto, env),
+    permitirMarcoMismoOrigen: booleano(
+      bruto,
+      'permitirMarcoMismoOrigen',
+      'ATENEA_PERMITIR_MARCO_MISMO_ORIGEN',
+      env,
+      false,
+    ),
     apps: comprobarNombresContraRuta(leerApps(bruto, datos, carpetaClaves, plazoAppMs, tamanoMaximo, env), rutaPuerta),
     avisos: leerAvisos(bruto, datos, env),
   };

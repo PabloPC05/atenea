@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 
-import { CSP_PAGINA, responderTexto } from '../http/respuesta.js';
+import { CSP_PAGINA, cspPagina, responderTexto } from '../http/respuesta.js';
 import { CSS_APP } from './estilo.js';
 
 /**
@@ -26,6 +26,8 @@ export type DatosDePagina = {
   app?: string;
   /** La frase de la propia app, si la dio (`Ese enlace ya no existe`). Se pone como texto, nunca como HTML. */
   detalleDeLaApp?: string;
+  /** Si se permite enmarcar la página en un marco del mismo origen. */
+  permitirMarcoMismoOrigen?: boolean;
 };
 
 type Texto = { titulo: string; detalle: string; reintentar: boolean; entrar: boolean };
@@ -134,7 +136,14 @@ export function htmlDeError(datos: DatosDePagina): string {
 
 /** Contesta con la página de error y el mismo código HTTP que habría llevado el JSON. */
 export function responderPaginaDeError(res: ServerResponse, datos: DatosDePagina): void {
+  const permitir = datos.permitirMarcoMismoOrigen === true;
   responderTexto(res, datos.estado, htmlDeError(datos), 'text/html; charset=utf-8', {
-    'content-security-policy': CSP_ERROR,
+    'content-security-policy': permitir
+      ? cspPagina(true).replace("style-src 'self'", `style-src 'sha256-${HASH_DEL_ESTILO}'`).replace(
+          "script-src 'self'",
+          "script-src 'none'",
+        )
+      : CSP_ERROR,
+    ...(permitir ? { 'x-frame-options': 'SAMEORIGIN' } : {}),
   });
 }

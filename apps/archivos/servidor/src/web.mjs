@@ -28,6 +28,9 @@ const CSP_SIN_MARCO = "default-src 'self'; script-src 'self'; style-src 'self'; 
 /** La de las páginas de la app: además, que nadie la enmarque. */
 export const CSP = `${CSP_SIN_MARCO}; frame-ancestors 'none'`;
 
+/** La misma política cuando la instalación permite enmarcar la web en un `iframe` del mismo origen. */
+export const CSP_MISMO_ORIGEN = `${CSP_SIN_MARCO}; frame-ancestors 'self'`;
+
 /**
  * La de la vista previa: la misma, salvo `frame-ancestors`, que pasa de «nadie» a «el mismo origen». La web enseña el
  * documento dentro de un `<iframe>` suyo, y con «nadie» Chromium se niega a pintarlo (el visor del PDF se queda en
@@ -198,7 +201,8 @@ ${cuerpo}
  * La web: `atender` mira si la petición es de la web (los estáticos, el index.html, una vista previa o un enlace
  * público) y, si lo es, la contesta y devuelve `true`. Si no, devuelve `false` y la petición sigue su camino a la API.
  */
-export function crearWeb({ carpeta, config, indice, enlaces }) {
+export function crearWeb({ carpeta, config, indice, enlaces, permitirMarcoMismoOrigen }) {
+  const cspHtml = permitirMarcoMismoOrigen === true || config?.permitirMarcoMismoOrigen === true ? CSP_MISMO_ORIGEN : CSP;
   /** El index.html de la web, leído una vez y otra vez si cambia (si se reconstruye). */
   let html = null;
   let sello = 0;
@@ -232,7 +236,7 @@ export function crearWeb({ carpeta, config, indice, enlaces }) {
     res.writeHead(estado, {
       "content-type": "text/html; charset=utf-8",
       "content-length": Buffer.byteLength(cuerpo),
-      "content-security-policy": CSP,
+      "content-security-policy": cspHtml,
       "x-content-type-options": "nosniff",
       "referrer-policy": "same-origin",
       "cache-control": SIN_CACHE,

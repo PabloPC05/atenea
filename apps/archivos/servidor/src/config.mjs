@@ -45,6 +45,13 @@ function entero(entorno, nombre, porDefecto) {
   return n;
 }
 
+/** El sí/no de una variable de entorno: «1», «true», «si», «yes» u «on» son sí; vacía o ausente, no. */
+function si(entorno, nombre) {
+  const crudo = entorno[nombre];
+  if (crudo === undefined || crudo === "") return false;
+  return ["1", "true", "si", "sí", "yes", "on"].includes(String(crudo).trim().toLowerCase());
+}
+
 function texto(entorno, nombre, porDefecto) {
   const crudo = entorno[nombre];
   return crudo === undefined || crudo.trim() === "" ? porDefecto : crudo.trim();
@@ -104,6 +111,8 @@ export function cargarConfig(entorno = process.env) {
     esperaHashS: entero(entorno, "ATENEA_ARCHIVOS_ESPERA_HASH_SEGUNDOS", 60),
     /** Las carpetas que no se indexan (además de la papelera). Se puede añadir un archivo JSON con más. */
     exclusiones: texto(entorno, "ATENEA_ARCHIVOS_EXCLUSIONES", ""),
+    /** Si la web se puede enmarcar en un `iframe` del mismo origen (`frame-ancestors 'self'` en vez de `'none'`). */
+    permitirMarcoMismoOrigen: si(entorno, "ATENEA_PERMITIR_MARCO_MISMO_ORIGEN"),
     /**
      * La web construida (los estáticos de `web/dist`), que sirve este mismo proceso. Por defecto, la del repositorio;
      * en la imagen de Docker y en el módulo de NixOS se apunta a donde se copia.

@@ -58,6 +58,26 @@ function estadoDeLaSesion(
   url: URL,
   ahoraMs: number,
 ): void {
+  const llamante = resolverLlamante(ctx, req, ahoraMs);
+  const esExterna = llamante?.tipo === 'sesion' && llamante.sesionId === 'externa';
+  const volver = url.searchParams.has('volver')
+    ? { volver: rutaDeVuelta(ctx.config, url.searchParams.get('volver')) ?? null }
+    : {};
+
+  if (esExterna) {
+    const ahora = new Date(ahoraMs).toISOString();
+    responderJson(res, 200, {
+      necesitaConfigurar: false,
+      externa: true,
+      sesion: { id: 'externa', creada: ahora, caduca: ahora },
+      passkeys: listarPasskeys(ctx.base).length,
+      servidor: ctx.config.origenApi,
+      apps: appsConWeb(ctx.config),
+      ...volver,
+    });
+    return;
+  }
+
   const testigo = admiteCookie(ctx.config, req) ? leerCookie(req.headers, ctx.config.cookieNombre) : undefined;
   const sesion = testigo ? buscarSesion(ctx.base, testigo, ahoraMs) : undefined;
   responderJson(res, 200, {
@@ -72,7 +92,7 @@ function estadoDeLaSesion(
     ...(sesion ? { apps: appsConWeb(ctx.config) } : {}),
     // A dónde volver tras entrar, si la página lo pide (`?volver=`): solo una ruta de la web de una app de este
     // origen; cualquier otra cosa sale como `null` y la página no se mueve (contra el *open redirect*).
-    ...(url.searchParams.has('volver') ? { volver: rutaDeVuelta(ctx.config, url.searchParams.get('volver')) ?? null } : {}),
+    ...volver,
   });
 }
 
