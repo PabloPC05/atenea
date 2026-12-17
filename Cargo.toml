@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 los autores de Atenea
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# Atenea es software libre: va con la GNU AGPL-3.0, y la licencia completa está en LICENSE.
+
+[workspace]
+resolver = "2"
+members = ["crates/contrato", "crates/cliente"]
+# La app Tauri tiene sus propias dependencias de escritorio/móvil y se comprueba aparte
+# con `cargo check --manifest-path app/src-tauri/Cargo.toml`, para que `cargo test --workspace`
+# no necesite GTK/WebKitGTK en un host sin interfaz gráfica.
+exclude = ["app/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
+getrandom = "0.3"
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "time", "signal", "net", "io-util"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+clap = { version = "4", features = ["derive"] }
+toml = "0.8"
+base64 = "0.22"
+tempfile = "3"
