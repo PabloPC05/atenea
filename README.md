@@ -20,6 +20,8 @@ historial intacto:
 | [`apps/archivos/`](apps/archivos) | servidor, web y apps de Apple de Archivos |
 | [`apps/memoria/`](apps/memoria) | la memoria: notas en Markdown con git, su servidor, su CLI y la pieza del contrato |
 | [`cli/`](cli) | el comando `atenea` y el servidor MCP para agentes |
+| [`crates/`](crates) | el workspace de Rust: `contrato` (IDs, firma, tipos del contrato v0.7) y `cliente` (núcleo local-first, caché SQLite, sincronización selectiva y `atenea-sync`) |
+| [`app/`](app) | la app multiplataforma unificada Tauri v2 (escritorio y móvil) con interfaz React/TypeScript |
 | [`apple/AteneaKit/`](apple/AteneaKit) | el cliente compartido de las apps de Apple (Swift Package) |
 | [`pruebas/integracion/`](pruebas/integracion) | la prueba de integración que levanta la puerta y las apps desde rutas locales |
 | [`docs/`](docs) | el contrato, `DOMINIO.md`, la instalación y la hoja de ruta a Rust |
