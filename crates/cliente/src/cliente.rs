@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use atenea_contrato::{
     normalizar_codigo_emparejamiento, permisos_canonicos, Correo, CuentaCorreo, DocumentoArchivo,
-    ElementoManifiesto, EnlaceCompartido, Espacio, ListaCorreos, ListaEnlaces,
+    ElementoArchivo, ElementoManifiesto, EnlaceCompartido, Espacio, ListaCorreos, ListaEnlaces,
     ListadoArchivos, ManifiestoEspacio, PerfilSync, Quien, RespuestaSubida, ResultadoBusqueda,
     ResultadoEnvio, ResultadoLote,
 };
@@ -24,7 +24,7 @@ use crate::tipos::{
     ResultadoEspacios, ResultadoPerfilGuardado, ResultadoPerfiles,
 };
 use crate::util::{
-    ahora_iso, clave_aleatoria, decodificar_porcentaje, escapar_segmento,
+    ahora_iso, clave_aleatoria, decodificar_porcentaje, escapar_segmento, iso_de_ms,
 };
 
 const TROZO_MAXIMO: usize = 8 * 1024 * 1024;
@@ -581,28 +581,7 @@ impl Cliente {
                 Some("*/*"),
             )
             .await?;
-        let cabecera_disp = respuesta
-            .cabeceras
-            .get(CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok());
-        let nombre = nombre_de_disposicion(cabecera_disp);
-        let tipo = respuesta
-            .cabeceras
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("application/octet-stream")
-            .to_string();
-        let id_archivo = respuesta
-            .cabeceras
-            .get("x-atenea-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        Ok(DescargaArchivo {
-            nombre,
-            tipo,
-            datos: respuesta.cuerpo,
-            id: id_archivo,
-        })
+        Ok(descarga_de_respuesta(respuesta))
     }
 
     pub async fn archivos_subir(
@@ -715,6 +694,232 @@ impl Cliente {
             .await?;
         serde_json::from_slice(&respuesta.cuerpo)
             .map_err(|e| ErrorCliente::Json(e.to_string()))
+    }
+
+    // --- Espacios: endpoints reales del servidor de espacios ----------------------------------------------
+
+    /// `GET /api/v1/archivos/espacios/:espacio/listar?ruta=...`.
+    pub async fn espacio_listar(
+        &self,
+        espacio: &str,
+        ruta: &str,
+    ) -> Result<ListadoArchivos, ErrorCliente> {
+        let camino = format!(
+            "/api/v1/archivos/espacios/{}/listar",
+            escapar_segmento(espacio)
+        );
+        let valor = self
+            .json_value(
+                reqwest::Method::GET,
+                &camino,
+                &[("ruta", Some(ruta.to_string()))],
+                Cuerpo::Ninguno,
+            )
+            .await?;
+        let entradas = valor
+            .get("entradas")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut elementos = Vec::new();
+        for entrada in entradas {
+            let ruta_entrada = entrada
+                .get("ruta")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let nombre = entrada
+                .get("nombre")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    ruta_entrada
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&ruta_entrada)
+                        .to_string()
+                });
+            let tipo = entrada
+                .get("tipo")
+                .and_then(Value::as_str)
+                .unwrap_or("archivo")
+                .to_string();
+            let tamano = entrada.get("tamano").and_then(Value::as_u64);
+            let fecha = match entrada.get("modificado") {
+                Some(Value::String(texto)) if !texto.is_empty() => Some(texto.clone()),
+                Some(Value::Number(numero)) => numero
+                    .as_i64()
+                    .or_else(|| numero.as_f64().map(|f| f.round() as i64))
+                    .map(iso_de_ms),
+                _ => entrada
+                    .get("fecha")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            };
+            elementos.push(ElementoArchivo {
+                id: entrada
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                tipo,
+                titulo: nombre,
+                ruta_web: if ruta_entrada.is_empty() {
+                    None
+                } else {
+                    Some(format!("/archivos/{ruta_entrada}"))
+                },
+                ruta: ruta_entrada,
+                tamano,
+                fecha,
+            });
+        }
+        Ok(ListadoArchivos {
+            carpeta: valor
+                .get("ruta")
+                .and_then(Value::as_str)
+                .unwrap_or(ruta)
+                .to_string(),
+            total: Some(elementos.len() as u64),
+            truncado: None,
+            elementos,
+            siguiente: valor
+                .get("siguiente")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        })
+    }
+
+    /// `GET /api/v1/archivos/espacios/:espacio/descargar?ruta=...`.
+    pub async fn espacio_descargar(
+        &self,
+        espacio: &str,
+        ruta: &str,
+    ) -> Result<DescargaArchivo, ErrorCliente> {
+        let camino = format!(
+            "/api/v1/archivos/espacios/{}/descargar",
+            escapar_segmento(espacio)
+        );
+        let respuesta = self
+            .ejecutar(
+                reqwest::Method::GET,
+                &camino,
+                &[("ruta", Some(ruta.to_string()))],
+                Cuerpo::Ninguno,
+                false,
+                None,
+                Some("*/*"),
+            )
+            .await?;
+        let mut descarga = descarga_de_respuesta(respuesta);
+        if descarga.nombre.is_none() {
+            descarga.nombre = ruta
+                .rsplit('/')
+                .next()
+                .filter(|n| !n.is_empty())
+                .map(str::to_string);
+        }
+        Ok(descarga)
+    }
+
+    /// `PUT /api/v1/archivos/espacios/:espacio/subir?ruta=...` (cuerpo crudo binario).
+    pub async fn espacio_subir(
+        &self,
+        espacio: &str,
+        ruta: &str,
+        datos: &[u8],
+    ) -> Result<RespuestaSubida, ErrorCliente> {
+        let camino = format!(
+            "/api/v1/archivos/espacios/{}/subir",
+            escapar_segmento(espacio)
+        );
+        let respuesta = self
+            .ejecutar(
+                reqwest::Method::PUT,
+                &camino,
+                &[("ruta", Some(ruta.to_string()))],
+                Cuerpo::Bytes(datos.to_vec()),
+                false,
+                None,
+                None,
+            )
+            .await?;
+        let mut subida = if respuesta.cuerpo.is_empty() {
+            RespuestaSubida::default()
+        } else {
+            serde_json::from_slice::<RespuestaSubida>(&respuesta.cuerpo)
+                .map_err(|e| ErrorCliente::Json(format!("respuesta de subida ilegible: {e}")))?
+        };
+        if subida.ruta.trim().is_empty() {
+            subida.ruta = ruta.to_string();
+        }
+        if subida.tamano.is_none() {
+            subida.tamano = Some(datos.len() as u64);
+        }
+        Ok(subida)
+    }
+
+    /// `POST /api/v1/archivos/espacios/:espacio/carpeta` con `{ ruta }`.
+    pub async fn espacio_crear_carpeta(
+        &self,
+        espacio: &str,
+        ruta: &str,
+    ) -> Result<String, ErrorCliente> {
+        let camino = format!(
+            "/api/v1/archivos/espacios/{}/carpeta",
+            escapar_segmento(espacio)
+        );
+        let valor = self
+            .json_value(
+                reqwest::Method::POST,
+                &camino,
+                &[],
+                Cuerpo::Json(json!({ "ruta": ruta })),
+            )
+            .await?;
+        Ok(valor
+            .get("ruta")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| ruta.to_string()))
+    }
+
+    /// `POST /api/v1/archivos/espacios/:espacio/mover` con `{ de, a }`.
+    pub async fn espacio_mover(
+        &self,
+        espacio: &str,
+        de: &str,
+        a: &str,
+    ) -> Result<Value, ErrorCliente> {
+        let camino = format!(
+            "/api/v1/archivos/espacios/{}/mover",
+            escapar_segmento(espacio)
+        );
+        self.json_value(
+            reqwest::Method::POST,
+            &camino,
+            &[],
+            Cuerpo::Json(json!({ "de": de, "a": a })),
+        )
+        .await
+    }
+
+    /// `DELETE /api/v1/archivos/espacios/:espacio/borrar?ruta=...`.
+    pub async fn espacio_borrar(
+        &self,
+        espacio: &str,
+        ruta: &str,
+    ) -> Result<Value, ErrorCliente> {
+        let camino = format!(
+            "/api/v1/archivos/espacios/{}/borrar",
+            escapar_segmento(espacio)
+        );
+        self.json_value(
+            reqwest::Method::DELETE,
+            &camino,
+            &[("ruta", Some(ruta.to_string()))],
+            Cuerpo::Ninguno,
+        )
+        .await
     }
 
     pub async fn archivos_crear_carpeta(
@@ -1112,13 +1317,67 @@ impl Cliente {
         &self,
         perfil: &PerfilSync,
     ) -> Result<ResultadoPerfilGuardado, ErrorCliente> {
-        let cuerpo = Cuerpo::Json(serde_json::to_value(perfil)?);
+        let unavailable = || {
+            Ok(ResultadoPerfilGuardado {
+                disponible: false,
+                perfil: perfil.clone(),
+                aviso: Some(
+                    "Este servidor todavía no guarda perfiles de sincronización; se guardan en este dispositivo."
+                        .to_string(),
+                ),
+            })
+        };
+        let dispositivo_id = match perfil
+            .dispositivo
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(id) => id.to_string(),
+            None => match self.quien().await {
+                Ok(quien) => quien
+                    .id
+                    .map(|id| id.trim().to_string())
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| {
+                        quien
+                            .sujeto
+                            .strip_prefix("dispositivo:")
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default(),
+                Err(error) if error.es_no_disponible() => return unavailable(),
+                Err(error) => return Err(error),
+            },
+        };
+        if dispositivo_id.is_empty() {
+            return Ok(ResultadoPerfilGuardado {
+                disponible: false,
+                perfil: perfil.clone(),
+                aviso: Some(
+                    "No se pudo saber el id del dispositivo para guardar el perfil en el servidor; queda solo en este dispositivo."
+                        .to_string(),
+                ),
+            });
+        }
+        let camino = format!(
+            "/api/v1/archivos/sync/perfiles/{}",
+            escapar_segmento(&dispositivo_id)
+        );
+        let cuerpo = Cuerpo::Json(json!({
+            "espacio": perfil.espacio,
+            "activo": true,
+            "ignorar": perfil.ignorar,
+            "solo_lectura": false,
+        }));
         let respuesta = match self
             .ejecutar(
-                reqwest::Method::POST,
-                "/api/v1/archivos/sync/perfiles",
+                reqwest::Method::PUT,
+                &camino,
                 &[],
-                cuerpo.clone(),
+                cuerpo,
                 false,
                 None,
                 None,
@@ -1126,65 +1385,108 @@ impl Cliente {
             .await
         {
             Ok(respuesta) => respuesta,
-            Err(error) if error.es_http(405) => {
-                match self
-                    .ejecutar(
-                        reqwest::Method::PUT,
-                        "/api/v1/archivos/sync/perfiles",
-                        &[],
-                        cuerpo,
-                        false,
-                        None,
-                        None,
-                    )
-                    .await
-                {
-                    Ok(respuesta) => respuesta,
-                    Err(error) if error.es_no_disponible() => {
-                        return Ok(ResultadoPerfilGuardado {
-                            disponible: false,
-                            perfil: perfil.clone(),
-                            aviso: Some(
-                                "Este servidor todavía no guarda perfiles de sincronización; se guardan en este dispositivo."
-                                    .to_string(),
-                            ),
-                        });
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(error) if error.es_no_disponible() => {
-                return Ok(ResultadoPerfilGuardado {
-                    disponible: false,
-                    perfil: perfil.clone(),
-                    aviso: Some(
-                        "Este servidor todavía no guarda perfiles de sincronización; se guardan en este dispositivo."
-                            .to_string(),
-                    ),
-                });
-            }
+            Err(error) if error.es_no_disponible() => return unavailable(),
             Err(error) => return Err(error),
         };
-        let valor: Value = if respuesta.cuerpo.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&respuesta.cuerpo)?
-        };
         let mut guardado = perfil.clone();
-        if let Some(objeto) = valor.get("perfil") {
-            if let Ok(parseado) = serde_json::from_value::<PerfilSync>(objeto.clone()) {
-                guardado = parseado;
-            }
-        } else if valor.is_object() && valor.get("id").is_some() {
-            if let Ok(parseado) = serde_json::from_value::<PerfilSync>(valor.clone()) {
-                guardado = parseado;
-            }
+        if !respuesta.cuerpo.is_empty() {
+            let valor: Value = serde_json::from_slice(&respuesta.cuerpo)?;
+            fusionar_perfil(&mut guardado, &valor);
         }
         Ok(ResultadoPerfilGuardado {
             disponible: true,
             perfil: guardado,
             aviso: None,
         })
+    }
+}
+
+fn descarga_de_respuesta(respuesta: RespuestaCruda) -> DescargaArchivo {
+    let cabecera_disp = respuesta
+        .cabeceras
+        .get(CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok());
+    let nombre = nombre_de_disposicion(cabecera_disp);
+    let tipo = respuesta
+        .cabeceras
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let id_archivo = respuesta
+        .cabeceras
+        .get("x-atenea-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    DescargaArchivo {
+        nombre,
+        tipo,
+        datos: respuesta.cuerpo,
+        id: id_archivo,
+    }
+}
+
+fn fusionar_perfil(guardado: &mut PerfilSync, valor: &Value) {
+    let Some(objeto) = valor.as_object() else {
+        return;
+    };
+    if let Some(perfil) = objeto.get("perfil") {
+        if perfil.is_object() {
+            fusionar_perfil(guardado, perfil);
+        }
+    }
+    if let Some(Value::Array(perfiles)) = objeto.get("perfiles") {
+        if let Some(primero) = perfiles.first() {
+            fusionar_perfil(guardado, primero);
+        }
+    }
+    if let Some(id) = objeto
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        guardado.id = id.to_string();
+    }
+    if let Some(nombre) = objeto.get("nombre").and_then(Value::as_str) {
+        if !nombre.trim().is_empty() {
+            guardado.nombre = nombre.to_string();
+        }
+    }
+    if let Some(espacio) = objeto.get("espacio").and_then(Value::as_str) {
+        if !espacio.trim().is_empty() {
+            guardado.espacio = espacio.to_string();
+        }
+    }
+    if let Some(carpeta) = objeto.get("carpeta").and_then(Value::as_str) {
+        if !carpeta.trim().is_empty() {
+            guardado.carpeta = carpeta.to_string();
+        }
+    }
+    if let Some(ruta) = objeto.get("ruta").and_then(Value::as_str) {
+        guardado.ruta = Some(ruta.to_string());
+    }
+    if let Some(Value::Array(ignorar)) = objeto.get("ignorar") {
+        guardado.ignorar = ignorar
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+    }
+    if let Some(dispositivo) = objeto.get("dispositivo").and_then(Value::as_str) {
+        if !dispositivo.trim().is_empty() {
+            guardado.dispositivo = Some(dispositivo.to_string());
+        }
+    }
+    if let Some(creado) = objeto.get("creado").and_then(Value::as_str) {
+        guardado.creado = Some(creado.to_string());
+    }
+    if let Some(actualizado) = objeto
+        .get("actualizado")
+        .or_else(|| objeto.get("actualizadoEn"))
+        .and_then(Value::as_str)
+    {
+        guardado.actualizado = Some(actualizado.to_string());
     }
 }
 

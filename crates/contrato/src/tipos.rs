@@ -621,6 +621,10 @@ pub struct Espacio {
     pub cuota: Option<u64>,
     #[serde(default)]
     pub tamano: Option<u64>,
+    #[serde(default, alias = "indexarIds")]
+    pub indexar_ids: bool,
+    #[serde(default, alias = "soloLectura")]
+    pub solo_lectura: bool,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -636,6 +640,51 @@ pub struct ListaEspacios {
     pub siguiente: Option<String>,
 }
 
+/// Deserializa un `mtime` que puede llegar como entero (ms) o como flotante (`Number(ns) /
+/// 1_000_000` en JS, con decimales); se redondea a milisegundos enteros.
+fn deserializar_mtime_opcional<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let valor = Option::<Value>::deserialize(deserializer)?;
+    match valor {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(numero)) => {
+            if let Some(entero) = numero.as_i64() {
+                return Ok(Some(entero));
+            }
+            if let Some(entero) = numero.as_u64() {
+                return Ok(Some(entero.min(i64::MAX as u64) as i64));
+            }
+            if let Some(flotante) = numero.as_f64() {
+                if flotante.is_finite() {
+                    return Ok(Some(flotante.round() as i64));
+                }
+            }
+            Err(de::Error::custom(
+                "el mtime del manifiesto no es un número válido",
+            ))
+        }
+        Some(Value::String(texto)) => {
+            let limpio = texto.trim();
+            if let Ok(entero) = limpio.parse::<i64>() {
+                return Ok(Some(entero));
+            }
+            if let Ok(flotante) = limpio.parse::<f64>() {
+                if flotante.is_finite() {
+                    return Ok(Some(flotante.round() as i64));
+                }
+            }
+            Err(de::Error::custom(
+                "el mtime del manifiesto no es un número válido",
+            ))
+        }
+        Some(_) => Err(de::Error::custom(
+            "el mtime del manifiesto debe ser un número o null",
+        )),
+    }
+}
+
 /// Un elemento del manifiesto de un espacio.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ElementoManifiesto {
@@ -649,9 +698,13 @@ pub struct ElementoManifiesto {
     pub tamano: Option<u64>,
     #[serde(default)]
     pub fecha: Option<String>,
-    #[serde(default)]
+    #[serde(
+        default,
+        alias = "modificadoMs",
+        deserialize_with = "deserializar_mtime_opcional"
+    )]
     pub mtime: Option<i64>,
-    #[serde(default)]
+    #[serde(default, alias = "huella")]
     pub sha256: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -666,9 +719,14 @@ pub struct ManifiestoEspacio {
     pub id: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "generadoEn")]
     pub generado: Option<String>,
-    #[serde(default, alias = "archivos", alias = "ficheros")]
+    #[serde(
+        default,
+        alias = "entradas",
+        alias = "archivos",
+        alias = "ficheros"
+    )]
     pub elementos: Vec<ElementoManifiesto>,
     #[serde(default)]
     pub siguiente: Option<String>,

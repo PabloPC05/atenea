@@ -75,8 +75,19 @@ impl Default for EstadoJuguete {
             archivos_espacios,
             carpetas_espacios,
             espacios: vec![
-                json!({"id": "e_proyectos", "nombre": "Proyectos", "descripcion": "Proyectos de ejemplo"}),
-                json!({"id": "e_documentos", "nombre": "Documentos"}),
+                json!({
+                    "id": "e_proyectos",
+                    "nombre": "Proyectos",
+                    "descripcion": "Proyectos de ejemplo",
+                    "indexarIds": true,
+                    "soloLectura": false,
+                }),
+                json!({
+                    "id": "e_documentos",
+                    "nombre": "Documentos",
+                    "indexarIds": false,
+                    "soloLectura": true,
+                }),
                 json!({"id": "e_conflictos", "nombre": "Conflictos"}),
             ],
             perfiles: Vec::new(),
@@ -360,6 +371,11 @@ fn id_para(ruta: &str) -> String {
     format!("f_{}", &sha256_hex(ruta.as_bytes())[..8])
 }
 
+fn huella_para(datos: &[u8]) -> String {
+    // Forma opaca del servidor de espacios: no es un SHA-256 hex de 64 caracteres.
+    format!("{}-{}", datos.len(), &sha256_hex(datos)[..16])
+}
+
 fn manifiesto_de(
     archivos: &BTreeMap<String, Vec<u8>>,
     carpetas: &BTreeSet<String>,
@@ -376,19 +392,18 @@ fn manifiesto_de(
         elementos.push(json!({
             "ruta": dir,
             "tipo": "carpeta",
-            "id": null,
             "tamano": null,
-            "fecha": "2026-12-01T10:00:00Z",
+            "modificadoMs": 1734432000000.0_f64,
+            "huella": null,
         }));
     }
     for (ruta, datos) in archivos {
         elementos.push(json!({
             "ruta": ruta,
             "tipo": "archivo",
-            "id": id_para(ruta),
             "tamano": datos.len(),
-            "fecha": "2026-12-01T10:00:00Z",
-            "sha256": sha256_hex(datos),
+            "modificadoMs": 1734432000123.45_f64,
+            "huella": huella_para(datos),
         }));
     }
     elementos.sort_by(|a, b| {
@@ -398,6 +413,70 @@ fn manifiesto_de(
             .cmp(b["ruta"].as_str().unwrap_or(""))
     });
     elementos
+}
+
+fn anadir_carpeta_listado(
+    entradas: &mut BTreeMap<String, Value>,
+    espacio: &str,
+    nombre: &str,
+    ruta_carpeta: &str,
+) {
+    entradas
+        .entry(ruta_carpeta.to_string())
+        .or_insert_with(|| {
+            json!({
+                "nombre": nombre,
+                "ruta": ruta_carpeta,
+                "tipo": "carpeta",
+                "tamano": null,
+                "modificado": "2026-12-01T10:00:00Z",
+                "espacio": espacio,
+            })
+        });
+}
+
+fn listar_espacio_de(
+    espacio: &str,
+    archivos: &BTreeMap<String, Vec<u8>>,
+    carpetas: &BTreeSet<String>,
+    ruta: &str,
+) -> Vec<Value> {
+    let prefijo = if ruta.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", ruta.trim_matches('/'))
+    };
+    let mut entradas: BTreeMap<String, Value> = BTreeMap::new();
+    for ruta_archivo in archivos.keys() {
+        let Some(resto) = ruta_archivo.strip_prefix(&prefijo) else {
+            continue;
+        };
+        if let Some((hijo, _)) = resto.split_once('/') {
+            let ruta_carpeta = format!("{prefijo}{hijo}");
+            anadir_carpeta_listado(&mut entradas, espacio, hijo, &ruta_carpeta);
+        } else if !resto.is_empty() {
+            let datos = &archivos[ruta_archivo];
+            entradas.insert(
+                ruta_archivo.clone(),
+                json!({
+                    "nombre": resto,
+                    "ruta": ruta_archivo,
+                    "tipo": "archivo",
+                    "tamano": datos.len(),
+                    "modificado": 1734432000123.0_f64,
+                }),
+            );
+        }
+    }
+    for ruta_carpeta in carpetas {
+        let Some(resto) = ruta_carpeta.strip_prefix(&prefijo) else {
+            continue;
+        };
+        if !resto.is_empty() && !resto.contains('/') {
+            anadir_carpeta_listado(&mut entradas, espacio, resto, ruta_carpeta);
+        }
+    }
+    entradas.into_values().collect()
 }
 
 fn responder(peticion: Peticion, estado: Arc<Mutex<EstadoJuguete>>) -> Respuesta {
@@ -829,6 +908,194 @@ fn responder(peticion: Peticion, estado: Arc<Mutex<EstadoJuguete>>) -> Respuesta
         );
     }
 
+    // --- Espacios: endpoints de PR #2 (`listar`, `descargar`, `subir`, `carpeta`, `mover`, `borrar`)
+    if peticion.ruta.starts_with("/api/v1/archivos/espacios/") {
+        let resto = peticion
+            .ruta
+            .trim_start_matches("/api/v1/archivos/espacios/");
+        if let Some((espacio, accion)) = resto.split_once('/') {
+            let guardado_listo = estado.lock().unwrap().espacios_disponibles;
+            if !guardado_listo {
+                return Respuesta::error(404, "no_encontrado", "Todavía no hay espacios.");
+            }
+            match (peticion.metodo.as_str(), accion) {
+                ("GET", "listar") => {
+                    let ruta = peticion.consulta.get("ruta").cloned().unwrap_or_default();
+                    let guardado = estado.lock().unwrap();
+                    let Some(archivos) = guardado.archivos_espacios.get(espacio) else {
+                        return Respuesta::error(404, "no_encontrado", "No existe ese espacio.");
+                    };
+                    let carpetas = guardado
+                        .carpetas_espacios
+                        .get(espacio)
+                        .cloned()
+                        .unwrap_or_default();
+                    return Respuesta::json(
+                        200,
+                        json!({
+                            "espacio": espacio,
+                            "ruta": ruta,
+                            "entradas": listar_espacio_de(espacio, archivos, &carpetas, &ruta),
+                        }),
+                    );
+                }
+                ("GET", "descargar") => {
+                    let ruta = peticion.consulta.get("ruta").cloned().unwrap_or_default();
+                    let guardado = estado.lock().unwrap();
+                    let datos = guardado
+                        .archivos_espacios
+                        .get(espacio)
+                        .and_then(|archivos| archivos.get(&ruta))
+                        .cloned();
+                    let Some(datos) = datos else {
+                        return Respuesta::error(404, "no_encontrado", "No existe ese archivo.");
+                    };
+                    let nombre = ruta.rsplit('/').next().unwrap_or(&ruta);
+                    return Respuesta::bytes(
+                        datos,
+                        "application/octet-stream",
+                        nombre,
+                        &id_para(&ruta),
+                    );
+                }
+                ("PUT", "subir") => {
+                    let ruta = peticion.consulta.get("ruta").cloned().unwrap_or_default();
+                    let mut guardado = estado.lock().unwrap();
+                    guardado
+                        .archivos_espacios
+                        .entry(espacio.to_string())
+                        .or_default()
+                        .insert(ruta.clone(), peticion.cuerpo.clone());
+                    return Respuesta::json(
+                        200,
+                        json!({
+                            "id": id_para(&ruta),
+                            "ruta": ruta,
+                            "tamano": peticion.cuerpo.len(),
+                        }),
+                    );
+                }
+                ("POST", "carpeta") => {
+                    let cuerpo: Value =
+                        serde_json::from_slice(&peticion.cuerpo).unwrap_or(Value::Null);
+                    let ruta = cuerpo
+                        .get("ruta")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .or_else(|| {
+                            let carpeta = cuerpo
+                                .get("carpeta")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim_matches('/');
+                            let nombre = cuerpo.get("nombre").and_then(Value::as_str)?;
+                            Some(if carpeta.is_empty() {
+                                nombre.to_string()
+                            } else {
+                                format!("{carpeta}/{nombre}")
+                            })
+                        })
+                        .unwrap_or_default();
+                    if ruta.is_empty() {
+                        return Respuesta::error(400, "peticion_mala", "Falta la ruta de la carpeta.");
+                    }
+                    let mut guardado = estado.lock().unwrap();
+                    guardado
+                        .carpetas_espacios
+                        .entry(espacio.to_string())
+                        .or_default()
+                        .insert(ruta.clone());
+                    return Respuesta::json(200, json!({"ruta": ruta}));
+                }
+                ("POST", "mover") => {
+                    let cuerpo: Value =
+                        serde_json::from_slice(&peticion.cuerpo).unwrap_or(Value::Null);
+                    let de = cuerpo
+                        .get("de")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let a = cuerpo
+                        .get("a")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if de.is_empty() || a.is_empty() {
+                        return Respuesta::error(400, "peticion_mala", "Faltan de y a.");
+                    }
+                    let mut guardado = estado.lock().unwrap();
+                    let mut movidos = Vec::new();
+                    if let Some(archivos) = guardado.archivos_espacios.get_mut(espacio) {
+                        if let Some(datos) = archivos.remove(&de) {
+                            archivos.insert(a.clone(), datos);
+                            movidos.push((de.clone(), a.clone()));
+                        }
+                        let prefijo = format!("{de}/");
+                        let sufijo: Vec<String> = archivos
+                            .keys()
+                            .filter(|r| r.starts_with(&prefijo))
+                            .cloned()
+                            .collect();
+                        for vieja in sufijo {
+                            if let Some(datos) = archivos.remove(&vieja) {
+                                let nueva = format!("{a}/{}", &vieja[prefijo.len()..]);
+                                archivos.insert(nueva.clone(), datos);
+                                movidos.push((vieja, nueva));
+                            }
+                        }
+                    }
+                    if let Some(carpetas) = guardado.carpetas_espacios.get_mut(espacio) {
+                        if carpetas.remove(&de) {
+                            carpetas.insert(a.clone());
+                        }
+                        let prefijo = format!("{de}/");
+                        let hijas: Vec<String> = carpetas
+                            .iter()
+                            .filter(|r| r.starts_with(&prefijo))
+                            .cloned()
+                            .collect();
+                        for vieja in hijas {
+                            carpetas.remove(&vieja);
+                            carpetas.insert(format!("{a}/{}", &vieja[prefijo.len()..]));
+                        }
+                    }
+                    return Respuesta::json(200, json!({"de": de, "a": a, "movidos": movidos}));
+                }
+                ("DELETE", "borrar") => {
+                    let ruta = peticion.consulta.get("ruta").cloned().unwrap_or_default();
+                    let mut guardado = estado.lock().unwrap();
+                    let mut borrado = false;
+                    if let Some(archivos) = guardado.archivos_espacios.get_mut(espacio) {
+                        let prefijo = format!("{ruta}/");
+                        let claves: Vec<String> = archivos
+                            .keys()
+                            .filter(|r| *r == &ruta || r.starts_with(&prefijo))
+                            .cloned()
+                            .collect();
+                        for clave in claves {
+                            archivos.remove(&clave);
+                            borrado = true;
+                        }
+                    }
+                    if let Some(carpetas) = guardado.carpetas_espacios.get_mut(espacio) {
+                        let prefijo = format!("{ruta}/");
+                        let claves: Vec<String> = carpetas
+                            .iter()
+                            .filter(|r| *r == &ruta || r.starts_with(&prefijo))
+                            .cloned()
+                            .collect();
+                        for clave in claves {
+                            carpetas.remove(&clave);
+                            borrado = true;
+                        }
+                    }
+                    return Respuesta::json(200, json!({"ruta": ruta, "borrado": borrado}));
+                }
+                _ => {}
+            }
+        }
+    }
+
     if peticion.metodo == "GET"
         && peticion.ruta.starts_with("/api/v1/archivos/espacios/")
         && peticion.ruta.ends_with("/manifiesto")
@@ -853,12 +1120,33 @@ fn responder(peticion: Peticion, estado: Arc<Mutex<EstadoJuguete>>) -> Respuesta
             200,
             json!({
                 "espacio": espacio,
-                "elementos": manifiesto_de(archivos, &carpetas),
-                "siguiente": null,
+                "generadoEn": "2026-12-17T10:00:00Z",
+                "entradas": manifiesto_de(archivos, &carpetas),
             }),
         );
     }
 
+    if peticion.metodo == "PUT"
+        && peticion.ruta.starts_with("/api/v1/archivos/sync/perfiles/")
+    {
+        let dispositivo = peticion
+            .ruta
+            .trim_start_matches("/api/v1/archivos/sync/perfiles/");
+        let cuerpo: Value = serde_json::from_slice(&peticion.cuerpo).unwrap_or(Value::Null);
+        let mut guardado = estado.lock().unwrap();
+        if !guardado.perfiles_disponibles {
+            return Respuesta::error(404, "no_encontrado", "Todavía no hay perfiles.");
+        }
+        guardado.perfiles.push(cuerpo.clone());
+        guardado.ultimo_perfil = Some(cuerpo.clone());
+        return Respuesta::json(
+            200,
+            json!({
+                "dispositivo": dispositivo,
+                "perfil": cuerpo,
+            }),
+        );
+    }
     if peticion.metodo == "GET" && peticion.ruta == "/api/v1/archivos/sync/perfiles" {
         let guardado = estado.lock().unwrap();
         if !guardado.perfiles_disponibles {

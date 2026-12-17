@@ -544,3 +544,66 @@ fn sse_se_formatea_y_se_lee_igual_que_node() {
     assert_eq!(eventos[0].tipo, "dos");
     assert_eq!(eventos[0].datos, serde_json::json!("primera\nsegunda"));
 }
+
+#[test]
+fn manifiesto_y_espacios_aceptan_la_forma_real_de_pr2() {
+    let manifiesto: ManifiestoEspacio = serde_json::from_str(
+        r#"{
+            "espacio": "e_proyectos",
+            "generadoEn": "2026-12-17T10:00:00Z",
+            "entradas": [
+                {
+                    "ruta": "proyecto/documentacion/guia.md",
+                    "tipo": "archivo",
+                    "tamano": 8,
+                    "modificadoMs": 1734432000123.45,
+                    "huella": "8-0123456789abcdef"
+                },
+                {
+                    "ruta": "proyecto",
+                    "tipo": "carpeta",
+                    "tamano": null,
+                    "modificadoMs": 1734432000000,
+                    "huella": null
+                }
+            ]
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(manifiesto.espacio.as_deref(), Some("e_proyectos"));
+    assert_eq!(
+        manifiesto.generado.as_deref(),
+        Some("2026-12-17T10:00:00Z")
+    );
+    assert_eq!(manifiesto.elementos.len(), 2);
+    assert_eq!(manifiesto.elementos[0].ruta, "proyecto/documentacion/guia.md");
+    assert_eq!(manifiesto.elementos[0].mtime, Some(1734432000123));
+    assert_eq!(
+        manifiesto.elementos[0].sha256.as_deref(),
+        Some("8-0123456789abcdef")
+    );
+    assert_eq!(manifiesto.elementos[1].mtime, Some(1734432000000));
+
+    let entero: ElementoManifiesto =
+        serde_json::from_str(r#"{"ruta":"a","modificadoMs":1700000000000}"#).unwrap();
+    assert_eq!(entero.mtime, Some(1700000000000));
+    let flotante: ElementoManifiesto =
+        serde_json::from_str(r#"{"ruta":"a","modificadoMs":1700000000000.49}"#).unwrap();
+    assert_eq!(flotante.mtime, Some(1700000000000));
+    let nulo: ElementoManifiesto =
+        serde_json::from_str(r#"{"ruta":"a","modificadoMs":null}"#).unwrap();
+    assert_eq!(nulo.mtime, None);
+
+    let espacio: Espacio = serde_json::from_str(
+        r#"{"id":"e_1","nombre":"Proyectos","indexarIds":true,"soloLectura":false}"#,
+    )
+    .unwrap();
+    assert!(espacio.indexar_ids);
+    assert!(!espacio.solo_lectura);
+    let espacio2: Espacio = serde_json::from_str(
+        r#"{"id":"e_2","nombre":"Documentos","indexarIds":false,"soloLectura":true}"#,
+    )
+    .unwrap();
+    assert!(!espacio2.indexar_ids);
+    assert!(espacio2.solo_lectura);
+}

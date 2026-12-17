@@ -99,6 +99,53 @@ fn a_error(error: ErrorCliente) -> String {
     error.to_string()
 }
 
+fn espacio_real(espacio: Option<&str>) -> Option<&str> {
+    let espacio = espacio?.trim();
+    if espacio.is_empty()
+        || espacio.eq_ignore_ascii_case("boveda")
+        || espacio.eq_ignore_ascii_case("bóveda")
+    {
+        None
+    } else {
+        Some(espacio)
+    }
+}
+
+fn unir_ruta(carpeta: &str, nombre: &str) -> String {
+    let carpeta = carpeta.trim_matches('/');
+    let nombre = nombre.trim_matches('/');
+    if carpeta.is_empty() {
+        nombre.to_string()
+    } else if nombre.is_empty() {
+        carpeta.to_string()
+    } else {
+        format!("{carpeta}/{nombre}")
+    }
+}
+
+fn nombre_base(ruta: &str) -> &str {
+    ruta.rsplit('/').next().unwrap_or(ruta)
+}
+
+fn padre_ruta(ruta: &str) -> &str {
+    ruta.rsplit_once('/').map(|(padre, _)| padre).unwrap_or("")
+}
+
+fn a_descarga_app(
+    descarga: atenea_cliente::DescargaArchivo,
+    ruta: Option<String>,
+) -> DescargaApp {
+    DescargaApp {
+        nombre: descarga
+            .nombre
+            .or(ruta)
+            .unwrap_or_else(|| "archivo".to_string()),
+        tipo: descarga.tipo,
+        base64: base64::engine::general_purpose::STANDARD.encode(&descarga.datos),
+        id: descarga.id,
+    }
+}
+
 // --- Sesión y emparejamiento -------------------------------------------------------------------------------
 
 #[tauri::command]
@@ -428,12 +475,18 @@ async fn archivos_listar(
     espacio: Option<String>,
 ) -> Result<ListadoArchivos, String> {
     let cliente = estado.cliente()?;
+    if let Some(espacio) = espacio_real(espacio.as_deref()) {
+        return cliente
+            .espacio_listar(espacio, carpeta.as_deref().unwrap_or(""))
+            .await
+            .map_err(a_error);
+    }
     cliente
         .archivos_listar(
             carpeta.as_deref().unwrap_or(""),
             limite,
             despues.as_deref(),
-            espacio.as_deref(),
+            None,
         )
         .await
         .map_err(a_error)
@@ -447,19 +500,20 @@ async fn archivos_descargar(
     espacio: Option<String>,
 ) -> Result<DescargaApp, String> {
     let cliente = estado.cliente()?;
+    if let Some(espacio) = espacio_real(espacio.as_deref()) {
+        let ruta = ruta
+            .ok_or_else(|| "Falta la ruta para descargar de un espacio.".to_string())?;
+        let descarga = cliente
+            .espacio_descargar(espacio, &ruta)
+            .await
+            .map_err(a_error)?;
+        return Ok(a_descarga_app(descarga, Some(ruta)));
+    }
     let descarga = cliente
-        .archivos_descargar(id.as_deref(), ruta.as_deref(), espacio.as_deref())
+        .archivos_descargar(id.as_deref(), ruta.as_deref(), None)
         .await
         .map_err(a_error)?;
-    Ok(DescargaApp {
-        nombre: descarga
-            .nombre
-            .or(ruta)
-            .unwrap_or_else(|| "archivo".to_string()),
-        tipo: descarga.tipo,
-        base64: base64::engine::general_purpose::STANDARD.encode(&descarga.datos),
-        id: descarga.id,
-    })
+    Ok(a_descarga_app(descarga, ruta))
 }
 
 #[tauri::command]
@@ -478,8 +532,15 @@ async fn archivos_subir(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(limpio.trim())
         .map_err(|e| format!("Los datos de la subida no son base64: {e}"))?;
+    if let Some(espacio) = espacio_real(espacio.as_deref()) {
+        let ruta = unir_ruta(&carpeta, &nombre);
+        return cliente
+            .espacio_subir(espacio, &ruta, &bytes)
+            .await
+            .map_err(a_error);
+    }
     cliente
-        .archivos_subir(&carpeta, &nombre, &bytes, espacio.as_deref())
+        .archivos_subir(&carpeta, &nombre, &bytes, None)
         .await
         .map_err(a_error)
 }
@@ -492,8 +553,15 @@ async fn archivos_crear_carpeta(
     espacio: Option<String>,
 ) -> Result<String, String> {
     let cliente = estado.cliente()?;
+    if let Some(espacio) = espacio_real(espacio.as_deref()) {
+        let ruta = unir_ruta(&carpeta, &nombre);
+        return cliente
+            .espacio_crear_carpeta(espacio, &ruta)
+            .await
+            .map_err(a_error);
+    }
     cliente
-        .archivos_crear_carpeta(&carpeta, &nombre, espacio.as_deref())
+        .archivos_crear_carpeta(&carpeta, &nombre, None)
         .await
         .map_err(a_error)
 }
@@ -508,13 +576,32 @@ async fn archivos_mover(
     espacio: Option<String>,
 ) -> Result<Value, String> {
     let cliente = estado.cliente()?;
+    if let Some(espacio) = espacio_real(espacio.as_deref()) {
+        let de = ruta
+            .clone()
+            .ok_or_else(|| "Falta la ruta para mover en un espacio.".to_string())?;
+        let a = match nombre.as_deref().filter(|n| !n.trim().is_empty()) {
+            Some(nombre) => unir_ruta(
+                carpeta.as_deref().unwrap_or_else(|| padre_ruta(&de)),
+                nombre,
+            ),
+            None => match carpeta.as_deref() {
+                Some(destino) => unir_ruta(destino, nombre_base(&de)),
+                None => de.clone(),
+            },
+        };
+        return cliente
+            .espacio_mover(espacio, &de, &a)
+            .await
+            .map_err(a_error);
+    }
     cliente
         .archivos_mover(
             id.as_deref(),
             ruta.as_deref(),
             carpeta.as_deref(),
             nombre.as_deref(),
-            espacio.as_deref(),
+            None,
         )
         .await
         .map_err(a_error)
@@ -528,8 +615,16 @@ async fn archivos_borrar(
     espacio: Option<String>,
 ) -> Result<Value, String> {
     let cliente = estado.cliente()?;
+    if let Some(espacio) = espacio_real(espacio.as_deref()) {
+        let ruta = ruta
+            .ok_or_else(|| "Falta la ruta para borrar en un espacio.".to_string())?;
+        return cliente
+            .espacio_borrar(espacio, &ruta)
+            .await
+            .map_err(a_error);
+    }
     cliente
-        .archivos_borrar(id.as_deref(), ruta.as_deref(), espacio.as_deref())
+        .archivos_borrar(id.as_deref(), ruta.as_deref(), None)
         .await
         .map_err(a_error)
 }

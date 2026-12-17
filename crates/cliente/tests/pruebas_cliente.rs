@@ -337,7 +337,7 @@ async fn archivos_y_espacios_y_perfiles() {
         .any(|e| e.ruta == "proyecto/documentacion" && e.tipo == "carpeta"));
 
     let descargado_espacio = cliente
-        .archivos_descargar(None, Some("proyecto/documentacion/guia.md"), Some("e_proyectos"))
+        .espacio_descargar("e_proyectos", "proyecto/documentacion/guia.md")
         .await
         .unwrap();
     assert_eq!(descargado_espacio.datos, b"# Guia\n");
@@ -353,10 +353,165 @@ async fn archivos_y_espacios_y_perfiles() {
     let guardado = cliente.guardar_perfil_sync(&perfil).await.unwrap();
     assert!(guardado.disponible);
     assert_eq!(guardado.perfil.id, "perfil-1");
+    assert_eq!(guardado.perfil.nombre, "Proyectos");
+    assert_eq!(guardado.perfil.carpeta, "/tmp/proyectos");
+    let cuerpo = juguete.estado.lock().unwrap().ultimo_perfil.clone().unwrap();
+    assert_eq!(cuerpo["espacio"], "e_proyectos");
+    assert_eq!(cuerpo["activo"], true);
+    assert_eq!(cuerpo["ignorar"], serde_json::json!(["node_modules"]));
+    assert_eq!(cuerpo["solo_lectura"], false);
+    assert!(juguete
+        .peticiones()
+        .iter()
+        .any(|(metodo, ruta)| metodo == "PUT"
+            && ruta == "/api/v1/archivos/sync/perfiles/disp_1"));
     let perfiles = cliente.perfiles_sync().await.unwrap();
     assert!(perfiles.disponible);
     assert_eq!(perfiles.perfiles.len(), 1);
-    assert_eq!(perfiles.perfiles[0].nombre, "Proyectos");
+    assert_eq!(perfiles.perfiles[0].espacio, "e_proyectos");
+
+    // Con `dispositivo` explícito no hace falta preguntar quién llama.
+    let mut con_disp = perfil.clone();
+    con_disp.id = "perfil-2".to_string();
+    con_disp.dispositivo = Some("disp_9".to_string());
+    let guardado2 = cliente.guardar_perfil_sync(&con_disp).await.unwrap();
+    assert!(guardado2.disponible);
+    assert_eq!(guardado2.perfil.id, "perfil-2");
+    assert!(juguete
+        .peticiones()
+        .iter()
+        .any(|(metodo, ruta)| metodo == "PUT"
+            && ruta == "/api/v1/archivos/sync/perfiles/disp_9"));
+}
+
+#[tokio::test]
+async fn espacios_endpoints_reales_y_manifiesto_de_pr2() {
+    let juguete = Juguete::levantar().await;
+    let guia = "# Guia\n".as_bytes();
+    juguete.poner_archivo_espacio("e_proyectos", "proyecto/documentacion/guia.md", guia);
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let espacios = cliente.listar_espacios().await.unwrap();
+    assert!(espacios.disponible);
+    assert_eq!(espacios.espacios[0].id, "e_proyectos");
+    assert!(espacios.espacios[0].indexar_ids);
+    assert!(!espacios.espacios[0].solo_lectura);
+    assert!(!espacios.espacios[1].indexar_ids);
+    assert!(espacios.espacios[1].solo_lectura);
+
+    // Forma exacta de PR #2: generadoEn, entradas, modificadoMs con decimales y huella opaca.
+    let manifiesto = cliente.manifiesto_espacio("e_proyectos").await.unwrap();
+    assert!(manifiesto.disponible);
+    assert_eq!(
+        manifiesto.manifiesto.generado.as_deref(),
+        Some("2026-12-17T10:00:00Z")
+    );
+    let entrada = manifiesto
+        .manifiesto
+        .elementos
+        .iter()
+        .find(|e| e.ruta == "proyecto/documentacion/guia.md")
+        .unwrap();
+    assert_eq!(entrada.tipo, "archivo");
+    assert_eq!(entrada.tamano, Some(guia.len() as u64));
+    assert_eq!(entrada.mtime, Some(1734432000123));
+    let huella_esperada = format!(
+        "{}-{}",
+        guia.len(),
+        &atenea_cliente::util::sha256_hex(guia)[..16]
+    );
+    assert_eq!(entrada.sha256.as_deref(), Some(huella_esperada.as_str()));
+    assert_eq!(
+        atenea_cliente::sync::huella_remota(entrada),
+        huella_esperada,
+        "la huella opaca se usa tal cual"
+    );
+
+    let listado = cliente.espacio_listar("e_proyectos", "").await.unwrap();
+    assert!(listado.elementos.iter().any(|e| e.tipo == "carpeta" && e.ruta == "proyecto"));
+    let listado_doc = cliente
+        .espacio_listar("e_proyectos", "proyecto/documentacion")
+        .await
+        .unwrap();
+    assert_eq!(listado_doc.carpeta, "proyecto/documentacion");
+    assert_eq!(listado_doc.elementos.len(), 1);
+    assert_eq!(listado_doc.elementos[0].titulo, "guia.md");
+    assert_eq!(listado_doc.elementos[0].tipo, "archivo");
+    assert!(listado_doc.elementos[0].fecha.is_some());
+
+    let descargado = cliente
+        .espacio_descargar("e_proyectos", "proyecto/documentacion/guia.md")
+        .await
+        .unwrap();
+    assert_eq!(descargado.datos, guia);
+    assert_eq!(descargado.nombre.as_deref(), Some("guia.md"));
+
+    let subido = cliente
+        .espacio_subir("e_proyectos", "proyecto/documentacion/nuevo.txt", b"hola")
+        .await
+        .unwrap();
+    assert_eq!(subido.ruta, "proyecto/documentacion/nuevo.txt");
+    assert_eq!(subido.tamano, Some(4));
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "proyecto/documentacion/nuevo.txt"),
+        Some(b"hola".to_vec())
+    );
+
+    let carpeta = cliente
+        .espacio_crear_carpeta("e_proyectos", "proyecto/vacia")
+        .await
+        .unwrap();
+    assert_eq!(carpeta, "proyecto/vacia");
+    assert!(juguete
+        .estado
+        .lock()
+        .unwrap()
+        .carpetas_espacios
+        .get("e_proyectos")
+        .unwrap()
+        .contains("proyecto/vacia"));
+
+    let movido = cliente
+        .espacio_mover(
+            "e_proyectos",
+            "proyecto/documentacion/nuevo.txt",
+            "proyecto/documentacion/movido.txt",
+        )
+        .await
+        .unwrap();
+    assert_eq!(movido["de"], "proyecto/documentacion/nuevo.txt");
+    assert_eq!(movido["a"], "proyecto/documentacion/movido.txt");
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "proyecto/documentacion/nuevo.txt")
+        .is_none());
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "proyecto/documentacion/movido.txt"),
+        Some(b"hola".to_vec())
+    );
+
+    let borrado = cliente
+        .espacio_borrar("e_proyectos", "proyecto/documentacion/movido.txt")
+        .await
+        .unwrap();
+    assert_eq!(borrado["borrado"], true);
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "proyecto/documentacion/movido.txt")
+        .is_none());
+
+    let peticiones = juguete.peticiones();
+    for esperada in [
+        ("GET", "/api/v1/archivos/espacios/e_proyectos/listar"),
+        ("GET", "/api/v1/archivos/espacios/e_proyectos/descargar"),
+        ("PUT", "/api/v1/archivos/espacios/e_proyectos/subir"),
+        ("POST", "/api/v1/archivos/espacios/e_proyectos/carpeta"),
+        ("POST", "/api/v1/archivos/espacios/e_proyectos/mover"),
+        ("DELETE", "/api/v1/archivos/espacios/e_proyectos/borrar"),
+    ] {
+        assert!(
+            peticiones.iter().any(|(m, r)| m == esperada.0 && r == esperada.1),
+            "falta {esperada:?} en {peticiones:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -62,15 +62,17 @@ en máquinas headless sin GTK/WebKitGTK; la app se comprueba aparte con el coman
    `iframe` con `sandbox=""`, sin scripts), redactor, responder, destacar y mandar a la papelera.
 3. **Archivos y Espacios**: selector Bóveda/Espacios (con fallback limpio si el servidor aún no
    expone `/espacios`), navegación por carpetas, subida, descarga, creación de carpetas, mover,
-   borrar y enlaces para compartir.
+   borrar y enlaces para compartir. En un espacio usa sus rutas propias (`/espacios/:espacio/listar`,
+   `.../descargar`, `.../subir`, `.../carpeta`, `.../mover`, `.../borrar`); en la Bóveda, las de
+   siempre (`/archivos`, `/descargar`, `/subir`, `/carpetas`, `/mover`, `/papelera`).
 4. **Sincronización**: perfiles con carpeta local, espacio y reglas de exclusión (una por línea,
    estilo `.stignore`; `/*/codigo/*` ignora el interior de `codigo` preservando la carpeta padre).
    Dry-run para ver el plan y sincronización real con detección de conflictos (se guarda una copia
    local `.sync-conflict-*` sin destruir datos y se señalan los conflictos dentro de `.git`).
 
 Los perfiles se guardan en la caché SQLite de la app y, si el servidor expone
-`/api/v1/archivos/sync/perfiles`, también allí; si no existe ese endpoint se guardan solo en el
-dispositivo y se avisa.
+`PUT /api/v1/archivos/sync/perfiles/:dispositivoId`, también allí (con `espacio`, `activo`,
+`ignorar` y `solo_lectura`); si no existe ese endpoint se guardan solo en el dispositivo y se avisa.
 
 ## iOS
 

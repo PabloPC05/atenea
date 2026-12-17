@@ -63,14 +63,39 @@ export function Archivos() {
             setManifiesto(null);
           }
         } else if (espacioId) {
-          const respuesta = await api.espaciosManifiesto(espacioId);
-          if (vivo) {
-            setManifiesto(respuesta);
-            if (respuesta.disponible) {
-              setElementos(entradasDeManifiesto(respuesta.manifiesto.elementos, carpeta));
-            } else {
-              setElementos([]);
-              if (respuesta.aviso) setAviso(respuesta.aviso);
+          try {
+            const listado = await api.archivosListar({
+              carpeta,
+              limite: 200,
+              espacio: espacioId,
+            });
+            if (vivo) {
+              setElementos(listado.elementos);
+              setManifiesto(null);
+            }
+          } catch (errorListar) {
+            // Servidor anterior sin `/espacios/:id/listar`: se cae al manifiesto si lo expone.
+            try {
+              const respuesta = await api.espaciosManifiesto(espacioId);
+              if (vivo) {
+                setManifiesto(respuesta);
+                if (respuesta.disponible) {
+                  setElementos(entradasDeManifiesto(respuesta.manifiesto.elementos, carpeta));
+                } else {
+                  setElementos([]);
+                  if (respuesta.aviso) setAviso(respuesta.aviso);
+                  else throw errorListar;
+                }
+              }
+            } catch (errorManifiesto) {
+              if (vivo) {
+                setElementos([]);
+                setError(
+                  errorManifiesto instanceof Error
+                    ? errorManifiesto.message
+                    : String(errorManifiesto),
+                );
+              }
             }
           }
         } else {

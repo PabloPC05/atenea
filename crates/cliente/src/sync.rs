@@ -369,11 +369,18 @@ pub fn instantanea_remota(
     instantanea
 }
 
-/// La huella de un elemento remoto: su sha256 si lo trae o, si no, tamaño y fecha.
+/// La huella de un elemento remoto: su `huella`/sha256 si lo trae o, si no, tamaño y fecha.
+///
+/// Si la huella es un SHA-256 hex de 64 caracteres se normaliza con prefijo `sha256:`; si es
+/// opaca (como `"123-1734432000123450000"`, que manda el servidor de espacios) se usa tal cual.
 pub fn huella_remota(elemento: &ElementoManifiesto) -> String {
-    if let Some(sha) = &elemento.sha256 {
-        if !sha.trim().is_empty() {
-            return format!("sha256:{}", sha.trim().to_lowercase());
+    if let Some(huella) = &elemento.sha256 {
+        let limpia = huella.trim();
+        if !limpia.is_empty() {
+            if limpia.len() == 64 && limpia.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return format!("sha256:{}", limpia.to_ascii_lowercase());
+            }
+            return limpia.to_string();
         }
     }
     if let Some(mtime) = elemento.mtime {
@@ -781,9 +788,10 @@ async fn descargar_a_local(
     id_remoto: Option<String>,
 ) -> Result<EstadoRuta, ErrorCliente> {
     let destino = ruta_segura(raiz, ruta)?;
-    let descarga = cliente
-        .archivos_descargar(id, Some(ruta), espacio)
-        .await?;
+    let descarga = match espacio {
+        Some(espacio) => cliente.espacio_descargar(espacio, ruta).await?,
+        None => cliente.archivos_descargar(id, Some(ruta), None).await?,
+    };
     escribir_atomico(&destino, &descarga.datos)?;
     let mtime_ms = fs::metadata(&destino)
         .ok()
@@ -813,13 +821,45 @@ async fn subir_desde_local(
 ) -> Result<EstadoRuta, ErrorCliente> {
     let origen = ruta_segura(raiz, ruta)?;
     let datos = fs::read(&origen)?;
-    let (carpeta, nombre) = match ruta.rsplit_once('/') {
-        Some((carpeta, nombre)) => (carpeta.to_string(), nombre.to_string()),
-        None => (String::new(), ruta.to_string()),
+    let huella_local = format!("sha256:{}", sha256.trim().to_lowercase());
+    let (huella_remota, id_remoto) = match espacio {
+        Some(espacio) => {
+            let subida = cliente.espacio_subir(espacio, ruta, &datos).await?;
+            let id = if subida.id.is_empty() {
+                None
+            } else {
+                Some(subida.id)
+            };
+            // El servidor de espacios da una huella opaca (`tamaño-mtime`); se lee del manifiesto
+            // recién actualizado para que la próxima pasada no la vea como cambio remoto.
+            let huella = match cliente.manifiesto_espacio(espacio).await {
+                Ok(respuesta) if respuesta.disponible => respuesta
+                    .manifiesto
+                    .elementos
+                    .iter()
+                    .find(|elemento| normalizar_ruta_relativa(&elemento.ruta) == ruta)
+                    .map(huella_remota)
+                    .unwrap_or_else(|| huella_local.clone()),
+                _ => huella_local.clone(),
+            };
+            (huella, id)
+        }
+        None => {
+            let (carpeta, nombre) = match ruta.rsplit_once('/') {
+                Some((carpeta, nombre)) => (carpeta.to_string(), nombre.to_string()),
+                None => (String::new(), ruta.to_string()),
+            };
+            let subida = cliente
+                .archivos_subir(&carpeta, &nombre, &datos, None)
+                .await?;
+            let id = if subida.id.is_empty() {
+                None
+            } else {
+                Some(subida.id)
+            };
+            (huella_local.clone(), id)
+        }
     };
-    let subida = cliente
-        .archivos_subir(&carpeta, &nombre, &datos, espacio)
-        .await?;
     let mtime_ms = fs::metadata(&origen)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -829,12 +869,8 @@ async fn subir_desde_local(
     Ok(EstadoRuta {
         perfil: perfil.to_string(),
         ruta: ruta.to_string(),
-        huella_remota: Some(format!("sha256:{}", sha256.trim().to_lowercase())),
-        id_remoto: if subida.id.is_empty() {
-            None
-        } else {
-            Some(subida.id)
-        },
+        huella_remota: Some(huella_remota),
+        id_remoto,
         mtime_local: Some(mtime_ms),
         tamano_local: Some(datos.len() as u64),
         sha256_local: Some(sha256.to_string()),
@@ -913,17 +949,26 @@ pub async fn ejecutar_plan(
                     });
                     continue;
                 }
-                let (carpeta, nombre_carpeta) = match ruta.rsplit_once('/') {
-                    Some((carpeta, nombre_carpeta)) => {
-                        (carpeta.to_string(), nombre_carpeta.to_string())
+                let resultado = match espacio_llamada {
+                    Some(espacio) => cliente
+                        .espacio_crear_carpeta(espacio, ruta)
+                        .await
+                        .map(|_| ()),
+                    None => {
+                        let (carpeta, nombre_carpeta) = match ruta.rsplit_once('/') {
+                            Some((carpeta, nombre_carpeta)) => {
+                                (carpeta.to_string(), nombre_carpeta.to_string())
+                            }
+                            None => (String::new(), ruta.clone()),
+                        };
+                        cliente
+                            .archivos_crear_carpeta(&carpeta, &nombre_carpeta, None)
+                            .await
+                            .map(|_| ())
                     }
-                    None => (String::new(), ruta.clone()),
                 };
-                match cliente
-                    .archivos_crear_carpeta(&carpeta, &nombre_carpeta, espacio_llamada)
-                    .await
-                {
-                    Ok(_) => ejecucion.acciones.push(ResultadoAccionSync {
+                match resultado {
+                    Ok(()) => ejecucion.acciones.push(ResultadoAccionSync {
                         ruta: ruta.clone(),
                         accion: nombre,
                         estado: "hecha".to_string(),
