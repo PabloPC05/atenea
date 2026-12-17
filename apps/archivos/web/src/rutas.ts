@@ -31,7 +31,7 @@ function decodificar(trozo: string): string {
   }
 }
 
-/** La vista que pide una dirección (`/archivos/Universidad?q=tasa`), y su búsqueda. */
+/** La vista que pide una dirección (`/archivos/Proyectos?q=tasa`), y su búsqueda. */
 export function parsear(pathname: string, buscar: string): { vista: Vista; consulta: string } {
   const p = prefijo();
   let relativa = pathname;
@@ -45,6 +45,23 @@ export function parsear(pathname: string, buscar: string): { vista: Vista; consu
     return { vista: { tipo: trozos[0] as VistaEspecial }, consulta };
   }
   return { vista: { tipo: 'ruta', ruta: trozos.join('/') }, consulta };
+}
+
+
+/** El espacio que pide la dirección (`?espacio=proyectos`), o vacío para la bóveda principal. */
+export function espacioDe(buscar: string): string {
+  return (new URLSearchParams(buscar).get('espacio') ?? '').trim();
+}
+
+/**
+ * La dirección de una carpeta (o un archivo) de un espacio: la misma ruta de siempre, con `?espacio=` cuando no es la
+ * bóveda principal. La bóveda no ensucia nunca la dirección.
+ */
+export function urlDeEspacio(espacio: string, ruta = ''): string {
+  const base = urlDeCarpeta(ruta);
+  if (espacio === '' || espacio === 'boveda') return base;
+  const separador = base.includes('?') ? '&' : '?';
+  return `${base}${separador}espacio=${encodeURIComponent(espacio)}`;
 }
 
 /** La dirección de una carpeta (o de un archivo: dentro de una carpeta, una ruta). */
@@ -75,7 +92,7 @@ export function ir(url: string): void {
   window.dispatchEvent(new PopStateEvent('popstate'));
 }
 
-/** El nombre de la última parte de una ruta («tasa.pdf» en «Universidad/tasa.pdf»). */
+/** El nombre de la última parte de una ruta («tasa.pdf» en «Proyectos/tasa.pdf»). */
 export function nombreDe(ruta: string): string {
   const trozos = ruta.split('/');
   return trozos[trozos.length - 1] ?? ruta;

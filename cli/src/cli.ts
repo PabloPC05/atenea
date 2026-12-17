@@ -150,6 +150,16 @@ function ordenDe(argv: string[]): Resuelto {
 		const grupo = primero as Parte;
 		const [segundo, ...cola] = resto;
 		if (segundo === undefined || esAyuda(segundo)) return { tipo: "grupo", grupo };
+		// `atenea archivos espacio <id> listar|descargar|subir|manifiesto`: el subcomando puede ir detrás del id.
+		if (grupo === "archivos" && segundo === "espacio") {
+			const subcomandos = ["listar", "descargar", "subir", "manifiesto", "carpeta"] as const;
+			const i = cola.findIndex((token) => (subcomandos as readonly string[]).includes(token));
+			if (i >= 0) {
+				const sub = cola[i] as string;
+				const accion = ACCIONES[`archivos espacio ${sub}`] as Accion | undefined;
+				if (accion) return { tipo: "accion", accion, resto: [...cola.slice(0, i), ...cola.slice(i + 1)] };
+			}
+		}
 		const nombre = resolver(segundo, nombresDeGrupo(grupo));
 		if (!nombre) {
 			throw new Fallo(

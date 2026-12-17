@@ -98,7 +98,7 @@ export const MEMORIA = '/api/v1/memoria';
 
 /** La cita de un documento en una nota de la memoria (contrato §6). */
 export type UsoDeMemoria = {
-  /** La nota que lo cita, por su ruta en la memoria (`temas/universidad.md`). */
+  /** La nota que lo cita, por su ruta en la memoria (`temas/proyectos.md`). */
   nota: string;
   titulo: string;
   /** La línea (1-based) donde está la cita. */
@@ -299,6 +299,81 @@ export const escrituras = {
 /** La dirección de los bytes de un documento (para descargarlo). */
 export function urlDeDescarga(id: string): string {
   return `${API}/descargar?${new URLSearchParams({ id }).toString()}`;
+}
+
+
+// --- los espacios de trabajo y sus perfiles/sincronización ------------------------------------------------------
+
+/** Un espacio de trabajo: la bóveda principal o una raíz adicional configurada en el servidor. */
+export type Espacio = {
+  id: string;
+  nombre: string;
+  indexarIds: boolean;
+  soloLectura: boolean;
+};
+
+/** Una entrada al listar una carpeta de un espacio. */
+export type EntradaDeEspacio = {
+  nombre: string;
+  ruta: string;
+  tipo: 'archivo' | 'carpeta';
+  tamano: number | null;
+  modificado: string;
+};
+
+export type ListadoDeEspacio = {
+  espacio: string;
+  ruta: string;
+  entradas: EntradaDeEspacio[];
+};
+
+export type PerfilDeSincronizacion = {
+  dispositivo_id: string;
+  espacio_id: string;
+  espacio: string;
+  activo: boolean;
+  ignorar: string[];
+  ignorar_json: string;
+  solo_lectura: boolean;
+  actualizado_en: string;
+};
+
+/** Los espacios configurados, con la bóveda principal siempre la primera. */
+export async function listarEspacios(): Promise<Espacio[]> {
+  const datos = await pedir<{ espacios?: Espacio[] }>('/espacios');
+  return Array.isArray(datos?.espacios) ? datos.espacios : [];
+}
+
+/** Lo que hay en una carpeta de un espacio. */
+export function listarEspacio(espacio: string, ruta = ''): Promise<ListadoDeEspacio> {
+  const consulta = new URLSearchParams();
+  if (ruta !== '') consulta.set('ruta', ruta);
+  const texto = consulta.toString();
+  return pedir<ListadoDeEspacio>(`/espacios/${encodeURIComponent(espacio)}/listar${texto ? `?${texto}` : ''}`);
+}
+
+/** Crea una carpeta dentro de un espacio (con sus padres si faltan). */
+export function crearCarpetaEnEspacio(espacio: string, ruta: string): Promise<{ ruta: string }> {
+  return pedir<{ ruta: string }>(`/espacios/${encodeURIComponent(espacio)}/carpeta`, { metodo: 'POST', cuerpo: { ruta } });
+}
+
+/** Sube un archivo a una ruta exacta de un espacio. */
+export function subirAEspacio(espacio: string, ruta: string, archivo: Blob): Promise<{ ruta: string; tamano: number }> {
+  return pedir<{ ruta: string; tamano: number }>(
+    `/espacios/${encodeURIComponent(espacio)}/subir?${new URLSearchParams({ ruta }).toString()}`,
+    { metodo: 'PUT', crudo: archivo },
+  );
+}
+
+/** La dirección de descarga de un archivo de un espacio. */
+export function urlDeDescargaDeEspacio(espacio: string, ruta: string): string {
+  return `${API}/espacios/${encodeURIComponent(espacio)}/descargar?${new URLSearchParams({ ruta }).toString()}`;
+}
+
+/** Los perfiles de sincronización (todos si quien llama puede gestionar, o los de un dispositivo). */
+export function listarPerfilesDeSincronizacion(dispositivo: string | null = null): Promise<{ perfiles: PerfilDeSincronizacion[] }> {
+  const consulta = dispositivo ? `?${new URLSearchParams({ dispositivo }).toString()}` : '';
+  return pedir<{ perfiles: PerfilDeSincronizacion[] }>(`/sync/perfiles${consulta}`);
 }
 
 /**
