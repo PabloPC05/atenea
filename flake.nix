@@ -213,6 +213,31 @@
         }
       );
 
+      # Entorno de desarrollo para la app multiplataforma Tauri v2 y los crates Rust:
+      #   nix develop .#  (o nix-shell)
+      devShells = paraCada (
+        pkgs:
+        let
+          libreriasLinux = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            pkgs.gtk3
+            pkgs.webkitgtk_4_1
+            pkgs.libsoup_3
+            pkgs.librsvg
+          ];
+        in
+        {
+          default = pkgs.mkShell {
+            packages = [
+              pkgs.rustc
+              pkgs.cargo
+              pkgs.pkg-config
+              pkgs.nodejs
+            ]
+            ++ libreriasLinux;
+          };
+        }
+      );
+
       apps = paraCada (pkgs: {
         puerta = {
           type = "app";
