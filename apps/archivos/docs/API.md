@@ -45,6 +45,18 @@ etapa anterior de la imagen y queda en `/app/web`, que es lo que apunta `ATENEA_
     enable = true;
     claveFirma = config.sops.secrets."atenea/archivos-clave".path;
     urlPublica = "https://atenea.ejemplo.com";
+    espacios = {
+      proyectos = {
+        nombre = "Proyectos";
+        raiz = "/srv/proyectos";
+        exclusiones = [ "node_modules" "target" ];
+      };
+      archivo = {
+        nombre = "Archivo";
+        raiz = "/srv/archivo";
+        soloLectura = true;
+      };
+    };
   };
 }
 ```
@@ -94,6 +106,7 @@ Todo por variables `ATENEA_ARCHIVOS_*`. **Los secretos no van aquí: van en un a
 | `ATENEA_ARCHIVOS_MAX_TEXTO` | `100000` | Lo más que devuelve `leer` de una vez (y lo que se mira al buscar dentro). |
 | `ATENEA_ARCHIVOS_ESPERA_HASH_SEGUNDOS` | `60` | Cuánto se espera antes de calcular el sha256 (puede estar a medio escribir). |
 | `ATENEA_ARCHIVOS_EXCLUSIONES` | *(vacío)* | La ruta de un JSON con más cosas que no se indexan, que se suman a las de siempre: listas de textos en `carpetas` (carpetas enteras, por su ruta desde la raíz: `Proyectos/Borradores`), `archivosSueltos` (carpetas de las que solo entran las subcarpetas, no los archivos sueltos en ellas), `prefijos` (cualquier trozo de la ruta que empiece así), `nombres`, `patrones` (por el nombre del archivo) y `conflictos`. Es el mismo formato que el índice del sistema anterior. Si no se puede leer, el servidor no arranca. |
+| `ATENEA_ARCHIVOS_ESPACIOS` | *(vacío)* | Un JSON inline (o la ruta de un archivo JSON) con espacios de trabajo adicionales: una lista de `{ id, nombre, raiz, indexarIds?, soloLectura?, exclusiones? }`. `id` cumple `[a-z0-9][a-z0-9_-]{0,39}` y no puede ser `boveda`; `raiz` es una ruta absoluta que exista o se pueda crear; `indexarIds` y `soloLectura` son `false` por defecto; `exclusiones` es una lista de patrones glob o un objeto `{ carpetas?, nombres?, prefijos?, patrones? }`. Una configuración mal formada detiene el arranque. Los espacios con `indexarIds: false` (el valor por defecto) no entran en la base de IDs `f_…` ni generan citas `[doc: f_…]`. |
 
 ### Los límites de tamaño (§5)
 
@@ -218,12 +231,12 @@ Todas cuelgan de `/api/v1/archivos/`. Detrás de la puerta se ven sin el prefijo
 
 ```json
 {
-  "carpeta": "Universidad",
+  "carpeta": "Proyectos",
   "total": 2,
   "truncado": false,
   "elementos": [
-    { "id": null, "tipo": "carpeta", "titulo": "Matricula", "ruta": "Universidad/Matricula", "tamano": null, "fecha": "2026-11-20T09:12:00Z", "ruta_web": "/archivos/Universidad/Matricula" },
-    { "id": "f_7k2m9xqa", "tipo": "archivo", "titulo": "tasa.pdf", "ruta": "Universidad/tasa.pdf", "tamano": 18233, "fecha": "2026-11-19T18:00:00Z", "ruta_web": "/archivos/Universidad/tasa.pdf" }
+    { "id": null, "tipo": "carpeta", "titulo": "Matricula", "ruta": "Proyectos/Matricula", "tamano": null, "fecha": "2026-11-20T09:12:00Z", "ruta_web": "/archivos/Proyectos/Matricula" },
+    { "id": "f_7k2m9xqa", "tipo": "archivo", "titulo": "tasa.pdf", "ruta": "Proyectos/tasa.pdf", "tamano": 18233, "fecha": "2026-11-19T18:00:00Z", "ruta_web": "/archivos/Proyectos/tasa.pdf" }
   ],
   "siguiente": null
 }
@@ -262,7 +275,7 @@ por la ruta ya comprobada, que es lo que había antes de esto; en Linux —lo qu
 `?desde=<ese número>`. Formatos: PDF (con `pdftotext`), Word (`.docx`), PowerPoint (`.pptx`), Excel (`.xlsx`),
 OpenDocument (`.odt`, `.ods`, `.odp`), `.zip` (su listado) y cualquier archivo de texto. `?paginas=3` o `2-5` solo vale
 para PDF. Si no hay texto que sacar (un escaneo, un binario, falta `pdftotext`): **422** con el motivo. El listado de un
-`.zip` es el de `unzip -l`, con **la ruta del documento** (`Archive: Universidad/paquete.zip`): ni la copia de la que
+`.zip` es el de `unzip -l`, con **la ruta del documento** (`Archive: Proyectos/paquete.zip`): ni la copia de la que
 sale ni el camino de la instalación del servidor, que no se enseña.
 
 **`/resolver/<id>`** (la forma de una cita, §6):
@@ -272,13 +285,13 @@ sale ni el camino de la instalación del servidor, que no se enseña.
   "id": "f_7k2m9xqa",
   "tipo": "archivo",
   "titulo": "tasa.pdf",
-  "ruta": "Universidad/tasa.pdf",
+  "ruta": "Proyectos/tasa.pdf",
   "tamano": 18233,
   "fecha": "2026-11-19T18:00:00Z",
   "sha256": "…",
   "en_papelera": false,
-  "ruta_web": "/archivos/Universidad/tasa.pdf",
-  "cita": "[doc: f_7k2m9xqa · Universidad/tasa.pdf]"
+  "ruta_web": "/archivos/Proyectos/tasa.pdf",
+  "cita": "[doc: f_7k2m9xqa · Proyectos/tasa.pdf]"
 }
 ```
 
@@ -301,20 +314,20 @@ se puede romper porque alguien tire el archivo.
 | `DELETE` | `/papelera` | Vacía la papelera: borra definitivamente lo que hay en `.atenea/papelera/` y sus filas de `papelera`/`archivos`. |
 | `POST` | `/recuperar` `{id}` | La saca y la devuelve a su sitio, con el mismo ID. |
 
-- **Subir en flujo**: `POST /subir?carpeta=Universidad&nombre=tasa.pdf` con los bytes en el cuerpo. El límite es
+- **Subir en flujo**: `POST /subir?carpeta=Proyectos&nombre=tasa.pdf` con los bytes en el cuerpo. El límite es
   `ATENEA_ARCHIVOS_MAX_SUBIDA_MB` (413 si se pasa). Devuelve `{ id, ruta, tamano }`.
 - **Subir por trozos**, para lo que se puede cortar:
 
   ```http
-  POST /subidas   {"carpeta":"Universidad","nombre":"video.mp4","bytes":1048576000}
-  → {"id":"s_…","carpeta":"Universidad","nombre":"video.mp4","bytes":1048576000,"recibidos":0,"caduca":"…"}
+  POST /subidas   {"carpeta":"Proyectos","nombre":"video.mp4","bytes":1048576000}
+  → {"id":"s_…","carpeta":"Proyectos","nombre":"video.mp4","bytes":1048576000,"recibidos":0,"caduca":"…"}
 
   PUT /subidas/s_…/trozos?desde=0            <10 MB de bytes>
   PUT /subidas/s_…/trozos?desde=10485760     <10 MB de bytes>
   …
 
   POST /subidas/s_…/cerrar
-  → {"id":"f_…","ruta":"Universidad/video.mp4","tamano":1048576000}
+  → {"id":"f_…","ruta":"Proyectos/video.mp4","tamano":1048576000}
   ```
 
   Un trozo tiene que empezar donde va la subida (`desde=<recibidos>`), salvo que se reenvíe uno que **ya estaba**: si
@@ -347,7 +360,7 @@ Los enlaces son lo que se manda a quien no tiene cuenta: una URL con **caducidad
   "id": "e_7k2m9xqa",
   "tipo": "descarga",
   "documento": "f_7k2m9xqa",
-  "ruta": "Universidad/tasa.pdf",
+  "ruta": "Proyectos/tasa.pdf",
   "caduca": "2026-12-08T14:05:00Z",
   "usos": 1,
   "usos_hechos": 0,
@@ -362,6 +375,62 @@ Los enlaces son lo que se manda a quien no tiene cuenta: una URL con **caducidad
   volcado no da enlaces vivos. `GET /compartir` no lo devuelve. Con `Idempotency-Key`, la respuesta guardada tampoco
   lleva el token ni la `url` (van en memoria): ver §4.
 - La `url` sale de `ATENEA_ARCHIVOS_URL_PUBLICA`.
+
+### 5.4 Espacios de trabajo
+
+Además de la bóveda principal (`boveda`), se pueden configurar raíces adicionales con `ATENEA_ARCHIVOS_ESPACIOS`
+(o `services.atenea-archivos.espacios` en NixOS). Los endpoints de esta sección no cambian nada de la bóveda: sin
+espacios configurados, `/espacios` devuelve solo la bóveda y el resto de endpoints existentes se comportan igual. Los
+espacios con `indexarIds: false` no escriben en la base de IDs `f_…` ni generan citas `[doc: f_…]`.
+
+| Método | Ruta | Permiso | Qué hace |
+|---|---|---|---|
+| `GET` | `/espacios` | `leer` | La bóveda (`boveda`, `indexarIds: true`, `soloLectura: false`) y los espacios configurados, con `{ id, nombre, indexarIds, soloLectura }`. |
+| `GET` | `/espacios/:espacio/listar?ruta=` | `leer` | Las entradas de una carpeta: `{ espacio, ruta, entradas: [{ nombre, ruta, tipo, tamano, modificado }] }`. Aplica las exclusiones del espacio, oculta los nombres que empiezan por `.` y los enlaces simbólicos, y protege contra traversal y enlaces como `rutas.mjs`. |
+| `GET` | `/espacios/:espacio/descargar?ruta=` | `leer` | Los bytes del archivo en streaming, con `ETag` y `Last-Modified` (un `If-None-Match` que coincida devuelve `304`). |
+| `PUT` | `/espacios/:espacio/subir?ruta=` | `gestionar` | Guarda los bytes del cuerpo en esa ruta (crea las carpetas que falten, de forma atómica con un temporal en la misma carpeta y `rename`, heredando el grupo y el modo del servicio). **403** si el espacio es de solo lectura. |
+| `POST` | `/espacios/:espacio/carpeta` | `gestionar` | Crea una carpeta: `{ ruta }` o `{ carpeta, nombre }`. Crea las carpetas padre que falten. |
+| `POST` | `/espacios/:espacio/mover` | `gestionar` | Mueve o renombra dentro del espacio: `{ de, a }` (también vale `{ ruta, a }`). |
+| `DELETE` | `/espacios/:espacio/borrar?ruta=` | `gestionar` | Borra un archivo o una carpeta entera. **403** si el espacio es de solo lectura. |
+| `GET` | `/espacios/:espacio/manifiesto?desde=&dispositivo=` | `leer` | El inventario ligero de archivos y carpetas visibles: `{ espacio, generadoEn, entradas: [{ ruta, tipo, tamano, modificadoMs, huella? }] }`. Aplica las exclusiones del espacio y las reglas `ignorar` del perfil del dispositivo indicado (o del propio sujeto `dispositivo:<id>`). `desde` (ms epoch) deja solo lo modificado en ese momento o después. `huella` es una huella ligera de tamaño y fecha (no un sha256). |
+
+Las entradas del manifiesto respetan los patrones con estilo `.stignore`:
+
+- Un patrón sin `/` (como `node_modules` o `target`) coincide con cualquier tramo de la ruta y excluye esa carpeta y todo
+  lo que lleva dentro.
+- Un patrón con `/` coincide con la ruta completa; `*` no cruza barras y `?` casa un carácter. Un patrón que empieza
+  por `/` está anclado a la raíz del espacio (en la práctica `/*/codigo/*` casa `proyectos/codigo/archivo`, no algo más
+  profundo salvo que sea un prefijo de carpeta que se poda).
+- Si un patrón termina en `/*` (como `/*/codigo/*`), se ignora el contenido interno **pero la carpeta padre se conserva
+  como entrada de tipo `carpeta` (vacía)** en el manifiesto, para que un cliente de sincronización no la itere como
+  borrada.
+- Las exclusiones del espacio se aplican además de las reglas del perfil y con la misma semántica.
+
+### 5.5 Perfiles de sincronización selectiva por dispositivo
+
+Cada dispositivo puede tener un perfil por espacio en la tabla `perfiles_sync` de SQLite (`dispositivo_id`,
+`espacio_id`, `activo`, `ignorar_json`, `solo_lectura`, `actualizado_en`).
+
+| Método | Ruta | Permiso | Qué hace |
+|---|---|---|---|
+| `GET` | `/sync/perfiles?dispositivo=` | `leer` (y `gestionar` para ver todos) | Devuelve `{ perfiles: [{ dispositivo_id, espacio_id, espacio, activo, ignorar, ignorar_json, solo_lectura, actualizado_en }] }`. Un sujeto `dispositivo:<id>` solo consulta los suyos (aunque pida otro en la consulta); una sesión con `gestionar` ve todos o filtra con `?dispositivo=`. |
+| `PUT` | `/sync/perfiles/:dispositivoId` | `gestionar` | Guarda qué espacios sincroniza el dispositivo y sus reglas `ignorar`. Acepta `{ espacios: [{ espacio, activo?, ignorar?, solo_lectura? }] }` (o `perfiles`), `{ espacios: ["proyectos", ...], ignorar: [...] }`, un objeto `{ proyectos: { activo, ignorar } }`, o un solo `{ espacio, activo?, ignorar?, solo_lectura? }` para actualizar solo ese espacio sin tocar los demás. |
+
+Ejemplo:
+
+```http
+PUT /sync/perfiles/movil
+{
+  "espacios": [
+    { "espacio": "proyectos", "activo": true, "ignorar": ["/*/codigo/*", "node_modules", "target"], "solo_lectura": false }
+  ]
+}
+```
+
+Un `GET /espacios/proyectos/manifiesto?dispositivo=movil` devuelve el inventario con las reglas de ese perfil; si el
+perfil existe con `activo: false`, devuelve `entradas: []`. Si no hay perfil para ese dispositivo, el manifiesto aplica
+solo las exclusiones del espacio.
+
 
 ---
 
@@ -456,10 +525,10 @@ GET /buscar?q=tasa&limite=20
       "titulo": "tasa.pdf",
       "resumen": "…la tasa de matrícula del curso…",
       "fecha": "2026-11-19T18:00:00Z",
-      "ruta": "Universidad/tasa.pdf",
-      "ruta_web": "/archivos/Universidad/tasa.pdf",
+      "ruta": "Proyectos/tasa.pdf",
+      "ruta_web": "/archivos/Proyectos/tasa.pdf",
       "en": "texto",
-      "cita": "[doc: f_7k2m9xqa · Universidad/tasa.pdf]"
+      "cita": "[doc: f_7k2m9xqa · Proyectos/tasa.pdf]"
     }
   ],
   "siguiente": null
@@ -495,7 +564,7 @@ Last-Event-ID: 42
 
 ```
 id: 43
-data: {"tipo":"archivo_nuevo","id":"f_7k2m9xqa","fecha":"2026-12-01T14:05:00Z","datos":{"ruta":"Universidad/tasa.pdf"}}
+data: {"tipo":"archivo_nuevo","id":"f_7k2m9xqa","fecha":"2026-12-01T14:05:00Z","datos":{"ruta":"Proyectos/tasa.pdf"}}
 
 ```
 
@@ -664,6 +733,7 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/contrato.test.mjs` | El contrato por secciones (§3, §4.4, §5, §6, §7, §8), con la firma de un solo uso incluida. |
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
 | `pruebas/carrera-operaciones.test.mjs` | La misma carrera, en las operaciones que escriben: copiar (un archivo y una carpeta), mover, la papelera, recuperar, subir, crear una carpeta, adoptar y escanear, y `/id`. Cada una, una vez sin atacante (tiene que funcionar) y luego muchas con el atacante girando: ni lo de fuera entra en la raíz, ni se escribe o se borra nada fuera, ni el índice se queda con sus datos. |
+| `pruebas/espacios.test.mjs` | Configuración y validación de espacios, anti-traversal y enlaces, solo lectura, subida atómica, no contaminación de IDs `f_…`, perfiles por dispositivo y patrones `ignorar` (conservando la carpeta padre con `/*`). |
 | `pruebas/rutas.test.mjs` | Que `lstatDentro` no siga un enlace (ni dé el tamaño de lo que hay detrás), que un enlace en un tramo de en medio no se abra ni se mire, que dos formas del mismo nombre en una carpeta den siempre la misma respuesta, y que abrir y cerrar carpetas mil veces no deje descriptores abiertos. |
 | `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |

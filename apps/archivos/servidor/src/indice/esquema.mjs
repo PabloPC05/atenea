@@ -4,7 +4,7 @@
 // esquema viejo (`files`, `doc_refs`) a este sin cambiar ningún ID.
 
 /** La versión del esquema. Cambia cuando cambia este archivo y hay que migrar. */
-export const ESQUEMA_VERSION = "1";
+export const ESQUEMA_VERSION = "2";
 
 export const ESQUEMA = `
 -- Un documento: el ID que no cambia, su ruta de ahora y lo que hace falta para reconocerlo si se mueve o se renombra.
@@ -103,6 +103,20 @@ CREATE TABLE IF NOT EXISTS subidas (
   archivo_id TEXT,
   sujeto TEXT
 );
+
+
+-- Los perfiles de sincronización selectiva por dispositivo: qué espacios sincroniza y qué patrones ignora en cada uno.
+-- ignorar_json es un array JSON de patrones glob con el estilo de .stignore (["/*/codigo/*", "node_modules"]).
+CREATE TABLE IF NOT EXISTS perfiles_sync (
+  dispositivo_id TEXT NOT NULL,
+  espacio_id TEXT NOT NULL,
+  activo INTEGER NOT NULL DEFAULT 1,
+  ignorar_json TEXT NOT NULL DEFAULT '[]',
+  solo_lectura INTEGER NOT NULL DEFAULT 0,
+  actualizado_en TEXT NOT NULL,
+  PRIMARY KEY (dispositivo_id, espacio_id)
+);
+CREATE INDEX IF NOT EXISTS perfiles_sync_espacio ON perfiles_sync(espacio_id);
 
 -- El registro de eventos, para que un cliente que reconecta con Last-Event-ID (§8) no pierda ninguno.
 CREATE TABLE IF NOT EXISTS eventos (

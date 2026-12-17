@@ -129,7 +129,7 @@ beforeAll(async () => {
 	env = await makeMemory(
 		{
 			"personas/sara.md": note("Sara", "Amiga", "Le gusta el té."),
-			"temas/universidad.md": note("Universidad", "Carrera", "Cinco asignaturas.\n\nFuentes: [doc: f_7k2m9xqa · Universidad/tasa.pdf]\n"),
+			"temas/proyectos.md": note("Proyectos", "Carrera", "Cinco materias.\n\nFuentes: [doc: f_7k2m9xqa · Proyectos/tasa.pdf]\n"),
 		},
 		{
 			onWrite: () => {
@@ -228,12 +228,12 @@ describe("the door's signature", () => {
 
 describe("read routes", () => {
 	it("searches with the shape of the contract", async () => {
-		const found = await call("/buscar?q=asignaturas&limite=5");
+		const found = await call("/buscar?q=materias&limite=5");
 		expect(found.status).toBe(200);
 		expect(typeof found.body.total).toBe("number");
 		const results = found.body.resultados as Record<string, unknown>[];
 		expect(results.length).toBeGreaterThan(0);
-		expect(results[0]).toMatchObject({ id: "temas/universidad.md", tipo: "nota", titulo: "Universidad", ruta_web: null });
+		expect(results[0]).toMatchObject({ id: "temas/proyectos.md", tipo: "nota", titulo: "Proyectos", ruta_web: null });
 		expect(typeof results[0]?.resumen).toBe("string");
 		// Dates as §5 writes them: ISO 8601 in UTC, with the Z (git gives the author's offset).
 		expect(String(results[0]?.fecha)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
@@ -330,9 +330,9 @@ describe("read routes", () => {
 		expect(doc.status).toBe(200);
 		expect(doc.body.total).toBe(1);
 		const [uso] = doc.body.usos as { nota: string; titulo: string; linea: number; texto: string; cita: string }[];
-		expect(uso).toMatchObject({ nota: "temas/universidad.md", titulo: "Universidad", cita: "[doc: f_7k2m9xqa · Universidad/tasa.pdf]" });
+		expect(uso).toMatchObject({ nota: "temas/proyectos.md", titulo: "Proyectos", cita: "[doc: f_7k2m9xqa · Proyectos/tasa.pdf]" });
 		expect(uso?.linea).toBeGreaterThan(0);
-		expect(uso?.texto).toContain("Universidad/tasa.pdf");
+		expect(uso?.texto).toContain("Proyectos/tasa.pdf");
 		const mail = await call("/usos/c_3hq8z0v2k1ma");
 		expect(mail.body.total).toBe(1);
 		expect((mail.body.usos as { nota: string }[])[0]?.nota).toBe("temas/correo.md");
@@ -368,15 +368,15 @@ describe("usos: the id of a note is its path (§6)", () => {
 		const usos = doc.body.usos as { id: string; nota: string }[];
 		expect(usos.length).toBeGreaterThan(0);
 		// Other tests of the file may cite the same document from more notes: this one is always there.
-		expect(usos.map((uso) => uso.id)).toContain("temas/universidad.md");
+		expect(usos.map((uso) => uso.id)).toContain("temas/proyectos.md");
 		for (const uso of usos) {
 			expect(uso.id).toMatch(/^temas\/[a-z-]+\.md$/);
 			expect(uso.nota).toBe(uso.id);
 		}
 		// The same id that `buscar` and `resolver` give for that note.
-		const resolved = await call("/resolver/temas/universidad.md");
+		const resolved = await call("/resolver/temas/proyectos.md");
 		expect(resolved.status).toBe(200);
-		expect(resolved.body.id).toBe("temas/universidad.md");
+		expect(resolved.body.id).toBe("temas/proyectos.md");
 	});
 });
 

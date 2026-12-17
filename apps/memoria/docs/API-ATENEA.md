@@ -120,9 +120,9 @@ Todas cuelgan de este servidor sin el prefijo de la puerta (§3).
   "total": 3,
   "resultados": [
     {
-      "id": "temas/universidad.md",
+      "id": "temas/proyectos.md",
       "tipo": "nota",
-      "titulo": "Universidad",
+      "titulo": "Proyectos",
       "resumen": "…la tasa de matrícula del curso…",
       "fecha": "2026-11-19T18:00:00Z",
       "ruta_web": null
@@ -171,12 +171,12 @@ citas del §6 tal y como se escriben en la memoria.
   "total": 1,
   "usos": [
     {
-      "id": "temas/universidad.md",
-      "nota": "temas/universidad.md",
-      "titulo": "Universidad",
+      "id": "temas/proyectos.md",
+      "nota": "temas/proyectos.md",
+      "titulo": "Proyectos",
       "linea": 12,
-      "texto": "Fuentes: [doc: f_7k2m9xqa · Universidad/tasa.pdf]",
-      "cita": "[doc: f_7k2m9xqa · Universidad/tasa.pdf]"
+      "texto": "Fuentes: [doc: f_7k2m9xqa · Proyectos/tasa.pdf]",
+      "cita": "[doc: f_7k2m9xqa · Proyectos/tasa.pdf]"
     }
   ]
 }
@@ -224,7 +224,7 @@ Last-Event-ID: 42
 
 ```
 id: 43
-data: {"tipo":"nota_cambiada","id":"temas/universidad.md","fecha":"2026-12-01T14:05:00Z","datos":{"nombre":"universidad","commit":"9f2c…"}}
+data: {"tipo":"nota_cambiada","id":"temas/proyectos.md","fecha":"2026-12-01T14:05:00Z","datos":{"nombre":"proyectos","commit":"9f2c…"}}
 
 ```
 

@@ -49,11 +49,11 @@ describe('las fechas', () => {
 });
 
 describe('el orden', () => {
-  const lista = [archivo('tasa.pdf', 18_233), carpeta('Universidad'), archivo('acta.txt', 123), carpeta('Fotos'), archivo('Presupuesto 2026.csv', 40)];
+  const lista = [archivo('tasa.pdf', 18_233), carpeta('Proyectos'), archivo('acta.txt', 123), carpeta('Fotos'), archivo('Presupuesto 2026.csv', 40)];
 
   test('las carpetas van siempre delante, y luego por nombre, como las personas', () => {
     const nombres = ordenar(lista, 'nombre', 'asc').map((elemento) => elemento.titulo);
-    expect(nombres).toEqual(['Fotos', 'Universidad', 'acta.txt', 'Presupuesto 2026.csv', 'tasa.pdf']);
+    expect(nombres).toEqual(['Fotos', 'Proyectos', 'acta.txt', 'Presupuesto 2026.csv', 'tasa.pdf']);
   });
 
   test('por tamaño y por fecha, y del derecho o al revés', () => {
@@ -81,7 +81,7 @@ describe('el orden', () => {
 
 describe('los iconos', () => {
   test('una carpeta es una carpeta, y un archivo se mira por su extensión', () => {
-    expect(tipoDeIcono({ tipo: 'carpeta', titulo: 'Universidad' })).toBe('carpeta');
+    expect(tipoDeIcono({ tipo: 'carpeta', titulo: 'Proyectos' })).toBe('carpeta');
     expect(tipoDeIcono({ tipo: 'archivo', titulo: 'tasa.PDF' })).toBe('pdf');
     expect(tipoDeIcono({ tipo: 'archivo', titulo: 'viaje.png' })).toBe('imagen');
     expect(tipoDeIcono({ tipo: 'archivo', titulo: 'notas.md' })).toBe('texto');

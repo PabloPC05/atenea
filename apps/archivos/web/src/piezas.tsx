@@ -54,7 +54,7 @@ export function BarraLateral({ vista, abierta, alElegir }: PropsDeBarra) {
 
 // --- las migas de pan ----------------------------------------------------------------------------------------
 
-/** El camino hasta la carpeta que se está viendo, cada trozo un enlace («Mi unidad › Universidad › 2024»). */
+/** El camino hasta la carpeta que se está viendo, cada trozo un enlace («Mi unidad › Proyectos › 2024»). */
 export function Migas({ carpeta }: { carpeta: string }) {
   const trozos = carpeta.split('/').filter((trozo) => trozo.length > 0);
   return (

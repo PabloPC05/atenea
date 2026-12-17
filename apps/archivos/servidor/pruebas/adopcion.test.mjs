@@ -79,8 +79,8 @@ function crearIndiceViejo(rutaBd, raiz, entradas) {
   const cita = bd.prepare(
     "INSERT INTO doc_refs (file_id, note_path, section, line, cite_text, cited_path, agent, reason, commit_sha, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
-  cita.run("f_7k2m9xqa", "Universidad/Matricula.md", "Trámites", 12, "[doc: f_7k2m9xqa · Universidad/Matricula/tasa.pdf]", "Universidad/Matricula/tasa.pdf", "vibe", "lo cité", "abc123", "2026-11-20T10:00:00Z");
-  cita.run("f_7k2m9xqa", "Diario.md", null, 3, "[doc: f_7k2m9xqa · Universidad/Matricula/tasa.pdf]", "Universidad/Matricula/tasa.pdf", "vibe", null, null, null);
+  cita.run("f_7k2m9xqa", "Proyectos/Matricula.md", "Trámites", 12, "[doc: f_7k2m9xqa · Proyectos/Matricula/tasa.pdf]", "Proyectos/Matricula/tasa.pdf", "vibe", "lo cité", "abc123", "2026-11-20T10:00:00Z");
+  cita.run("f_7k2m9xqa", "Diario.md", null, 3, "[doc: f_7k2m9xqa · Proyectos/Matricula/tasa.pdf]", "Proyectos/Matricula/tasa.pdf", "vibe", null, null, null);
   bd.close();
 }
 
@@ -100,16 +100,16 @@ async function conIndices(cuerpo) {
 
 test("adoptar un índice del sistema anterior no cambia ningún ID", async () => {
   await conIndices(async ({ indice, raiz, carpeta, rutaVieja }) => {
-    escribir(raiz, "Universidad/Matricula/tasa.pdf", "la tasa");
-    escribir(raiz, "Universidad/Matricula/foto.png", "una foto");
+    escribir(raiz, "Proyectos/Matricula/tasa.pdf", "la tasa");
+    escribir(raiz, "Proyectos/Matricula/foto.png", "una foto");
     escribir(raiz, "notas.txt", "unas notas");
     const entradas = [
-      { id: "f_7k2m9xqa", path: "Universidad/Matricula/tasa.pdf", sha256: "a".repeat(64) },
-      { id: "f_3hq8z0v2", path: "Universidad/Matricula/foto.png" },
+      { id: "f_7k2m9xqa", path: "Proyectos/Matricula/tasa.pdf", sha256: "a".repeat(64) },
+      { id: "f_3hq8z0v2", path: "Proyectos/Matricula/foto.png" },
       { id: "f_0tt4v9zw", path: "notas.txt" },
       // Uno que ya no está: el sistema anterior lo guardaba con `deleted_at` y así tiene que llegar. Se borró hace
       // dos días, así que está dentro de los 30 de la papelera (la fecha va relativa a hoy, no escrita a mano).
-      { id: "f_9mbr2pqs", path: "Universidad/viejo.pdf", borrado: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString() },
+      { id: "f_9mbr2pqs", path: "Proyectos/viejo.pdf", borrado: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString() },
     ];
     crearIndiceViejo(rutaVieja, raiz, entradas);
     const contenidoViejo = readFileSync(rutaVieja);
@@ -124,8 +124,8 @@ test("adoptar un índice del sistema anterior no cambia ningún ID", async () =>
 
     // Los IDs son los mismos, uno por uno.
     const idPorRuta = new Map(indice.vivos().map((f) => [f.ruta, f.id]));
-    assert.equal(idPorRuta.get("Universidad/Matricula/tasa.pdf"), "f_7k2m9xqa");
-    assert.equal(idPorRuta.get("Universidad/Matricula/foto.png"), "f_3hq8z0v2");
+    assert.equal(idPorRuta.get("Proyectos/Matricula/tasa.pdf"), "f_7k2m9xqa");
+    assert.equal(idPorRuta.get("Proyectos/Matricula/foto.png"), "f_3hq8z0v2");
     assert.equal(idPorRuta.get("notas.txt"), "f_0tt4v9zw");
     assert.notEqual(indice.porId("f_9mbr2pqs").borrado, null, "los borrados del sistema anterior siguen borrados");
     assert.equal(new Set(idPorRuta.values()).size, idPorRuta.size);
@@ -133,7 +133,7 @@ test("adoptar un índice del sistema anterior no cambia ningún ID", async () =>
 
     // Los datos que usan los renombrados se adoptan enteros (y sin perder cifras de 64 bits).
     const tasa = indice.porId("f_7k2m9xqa");
-    const st = statSync(join(raiz, "Universidad/Matricula/tasa.pdf"), { bigint: true });
+    const st = statSync(join(raiz, "Proyectos/Matricula/tasa.pdf"), { bigint: true });
     assert.equal(tasa.inodo, String(st.ino));
     assert.equal(tasa.mtimeNs, String(st.mtimeNs));
     assert.equal(tasa.sha256, "a".repeat(64));
@@ -141,10 +141,10 @@ test("adoptar un índice del sistema anterior no cambia ningún ID", async () =>
     // Las citas, enteras.
     const citas = indice.bd.prepare("SELECT * FROM citas WHERE archivo_id = ?").all("f_7k2m9xqa");
     assert.equal(citas.length, 2);
-    const deMatricula = citas.find((c) => c.nota_ruta === "Universidad/Matricula.md");
+    const deMatricula = citas.find((c) => c.nota_ruta === "Proyectos/Matricula.md");
     assert.equal(deMatricula.linea, 12);
     assert.equal(deMatricula.commit_sha, "abc123");
-    assert.equal(deMatricula.cita, "[doc: f_7k2m9xqa · Universidad/Matricula/tasa.pdf]");
+    assert.equal(deMatricula.cita, "[doc: f_7k2m9xqa · Proyectos/Matricula/tasa.pdf]");
     assert.ok(citas.some((c) => c.nota_ruta === "Diario.md"), "también las citas sin sección ni commit");
 
     // El archivo de origen no se toca.

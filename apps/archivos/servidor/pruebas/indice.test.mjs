@@ -29,7 +29,7 @@ async function conIndice(cuerpo, { esperaHashS = 0, papeleraDias = 30 } = {}) {
 
 test("el escaneo da un ID a cada archivo y no lo cambia al repetirlo", async () => {
   await conIndice(async ({ indice, raiz }) => {
-    escribir(raiz, "Universidad/Matricula/tasa.pdf", "la tasa");
+    escribir(raiz, "Proyectos/Matricula/tasa.pdf", "la tasa");
     escribir(raiz, "notas.txt", "unas notas");
 
     const primero = await indice.escanear();
@@ -70,11 +70,11 @@ test("mover a otra carpeta conserva el ID", async () => {
     await indice.escanear();
     const id = indice.porRuta("borradores/tema1.docx").id;
 
-    mkdirSync(join(raiz, "Universidad"), { recursive: true });
-    renameSync(join(raiz, "borradores/tema1.docx"), join(raiz, "Universidad/tema1.docx"));
+    mkdirSync(join(raiz, "Proyectos"), { recursive: true });
+    renameSync(join(raiz, "borradores/tema1.docx"), join(raiz, "Proyectos/tema1.docx"));
     await indice.escanear();
 
-    assert.equal(indice.porRuta("Universidad/tema1.docx").id, id);
+    assert.equal(indice.porRuta("Proyectos/tema1.docx").id, id);
   });
 });
 
@@ -203,14 +203,14 @@ test("reconoce un renombrado por el contenido aunque el inodo cambie", async () 
 
 test("las carpetas no tienen ID (el contrato se lo da a los documentos)", async () => {
   await conIndice(async ({ indice, raiz }) => {
-    mkdirSync(join(raiz, "Universidad/Matricula"), { recursive: true });
-    escribir(raiz, "Universidad/Matricula/tasa.pdf", "x");
+    mkdirSync(join(raiz, "Proyectos/Matricula"), { recursive: true });
+    escribir(raiz, "Proyectos/Matricula/tasa.pdf", "x");
     await indice.escanear();
 
-    assert.equal(indice.registrar("Universidad"), null);
-    assert.equal(indice.porRuta("Universidad"), null);
+    assert.equal(indice.registrar("Proyectos"), null);
+    assert.equal(indice.porRuta("Proyectos"), null);
     const rutas = [...idsPorRuta(indice).keys()];
-    assert.deepEqual(rutas, ["Universidad/Matricula/tasa.pdf"]);
+    assert.deepEqual(rutas, ["Proyectos/Matricula/tasa.pdf"]);
   });
 });
 

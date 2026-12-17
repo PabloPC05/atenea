@@ -100,11 +100,11 @@ describe("search: paging, filters and grouping", () => {
 
 	it("resolves links through the name index, whatever the case of the file", async () => {
 		env = await makeMemory({
-			"temas/Universidad.md": note("Universidad", "Carrera", "Texto."),
-			"temas/origen.md": note("Origen", "Enlaza", "Ver [[universidad]]."),
+			"temas/Proyectos.md": note("Proyectos", "Carrera", "Texto."),
+			"temas/origen.md": note("Origen", "Enlaza", "Ver [[proyectos]]."),
 		});
 		expect(env.memory.index.brokenLinks().filter((l) => l.srcPath === "temas/origen.md")).toEqual([]);
-		const back = (await env.memory.links({ name: "Universidad", direction: "in" })) as { in: { src_path: string }[] };
+		const back = (await env.memory.links({ name: "Proyectos", direction: "in" })) as { in: { src_path: string }[] };
 		expect(back.in.map((l) => l.src_path)).toEqual(["temas/origen.md"]);
 	});
 });

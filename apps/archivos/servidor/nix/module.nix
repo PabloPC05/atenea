@@ -15,6 +15,68 @@
 let
   cfg = config.services.atenea-archivos;
   datos = "/var/lib/atenea-archivos";
+
+  tipoEspacio = lib.types.submodule {
+    options = {
+      id = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "El id del espacio (en un attrset se toma de la clave si no se dice).";
+      };
+      nombre = lib.mkOption {
+        type = lib.types.str;
+        description = "El nombre que se enseña del espacio.";
+      };
+      raiz = lib.mkOption {
+        type = lib.types.str;
+        description = "La carpeta raíz del espacio (ruta absoluta).";
+      };
+      indexarIds = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Si los archivos del espacio entran en la base de IDs f_… (por defecto no).";
+      };
+      soloLectura = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Si el espacio es de solo lectura (se monta en ReadOnlyPaths y la API rechaza escrituras).";
+      };
+      exclusiones = lib.mkOption {
+        type = lib.types.nullOr (lib.types.either (lib.types.listOf lib.types.str) (lib.types.attrsOf (lib.types.listOf lib.types.str)));
+        default = null;
+        description = "Exclusiones del espacio: lista de patrones o attrset con carpetas, nombres, prefijos y patrones.";
+      };
+    };
+  };
+
+  espaciosConfigurados =
+    if cfg.espacios == null then
+      [ ]
+    else if builtins.isAttrs cfg.espacios then
+      lib.mapAttrsToList (
+        id: e:
+        let
+          base = {
+            inherit (e) nombre raiz indexarIds soloLectura;
+            id = if e.id != null then e.id else id;
+          };
+        in
+        base // lib.optionalAttrs (e.exclusiones != null) { inherit (e) exclusiones; }
+      ) cfg.espacios
+    else
+      map (
+        e:
+        let
+          base = {
+            inherit (e) id nombre raiz indexarIds soloLectura;
+          };
+        in
+        base // lib.optionalAttrs (e.exclusiones != null) { inherit (e) exclusiones; }
+      ) cfg.espacios;
+
+  espaciosJson = pkgs.writeText "atenea-archivos-espacios.json" (builtins.toJSON espaciosConfigurados);
+  espaciosEscritura = map (e: e.raiz) (builtins.filter (e: !e.soloLectura) espaciosConfigurados);
+  espaciosLectura = map (e: e.raiz) (builtins.filter (e: e.soloLectura) espaciosConfigurados);
 in
 {
   options.services.atenea-archivos = {
@@ -123,6 +185,31 @@ in
       '';
     };
 
+    espacios = lib.mkOption {
+      type = lib.types.either (lib.types.attrsOf tipoEspacio) (lib.types.listOf tipoEspacio);
+      default = { };
+      description = ''
+        Los espacios de trabajo adicionales (además de la bóveda principal): un attrset por id o una lista de
+        `{ id, nombre, raiz, indexarIds?, soloLectura?, exclusiones? }`. Se serializan a un JSON en el store, se pasa
+        `ATENEA_ARCHIVOS_ESPACIOS` al servicio y sus raíces se añaden a `ReadWritePaths` (o `ReadOnlyPaths` si son de
+        solo lectura).
+      '';
+      example = lib.literalExpression ''
+        {
+          proyectos = {
+            nombre = "Proyectos";
+            raiz = "/srv/proyectos";
+            exclusiones = [ "node_modules" "target" ];
+          };
+          archivo = {
+            nombre = "Archivo";
+            raiz = "/srv/archivo";
+            soloLectura = true;
+          };
+        }
+      '';
+    };
+
     entornoExtra = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -172,6 +259,8 @@ in
         ATENEA_PERMITIR_MARCO_MISMO_ORIGEN = if cfg.permitirMarcoMismoOrigen then "1" else "0";
         # %d es la carpeta de credenciales de systemd: la clave va por ahí, no por el entorno.
         ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO = "%d/clave-firma";
+      } // lib.optionalAttrs (espaciosConfigurados != [ ]) {
+        ATENEA_ARCHIVOS_ESPACIOS = "${espaciosJson}";
       } // cfg.entornoExtra;
 
       serviceConfig = {
@@ -204,7 +293,8 @@ in
         RestrictNamespaces = true;
         RestrictSUIDSGID = true;
         LockPersonality = true;
-        ReadWritePaths = [ datos ];
+        ReadWritePaths = [ datos ] ++ espaciosEscritura;
+        ReadOnlyPaths = espaciosLectura;
       };
     };
   };

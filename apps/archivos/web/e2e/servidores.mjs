@@ -115,13 +115,13 @@ export function pngDeEjemplo(ancho, alto) {
 
 /** Los archivos de la carpeta de juguete: de todo, para ver la lista llena y probar la búsqueda por dentro. */
 const ARCHIVOS = [
-  ['Universidad/tasa.pdf', () => pdfDeEjemplo('Tasa de matricula', 'Curso 2026-2027 · Universidad de ejemplo')],
+  ['Proyectos/tasa.pdf', () => pdfDeEjemplo('Tasa de matricula', 'Curso 2026-2027 · Proyectos de ejemplo')],
   [
-    'Universidad/acta.txt',
+    'Proyectos/acta.txt',
     () =>
       'Acta de la reunion del 12 de noviembre.\nSe habla de la tasa de matrícula del curso y del calendario.\nNada mas que contar.\n',
   ],
-  ['Universidad/Matricula/2024/notas.txt', () => 'Notas del curso 2024: matricula, practicas y examen final.\n'],
+  ['Proyectos/Matricula/2024/notas.txt', () => 'Notas del curso 2024: matricula, practicas y examen final.\n'],
   ['Fotos/viaje.png', () => pngDeEjemplo(320, 200)],
   ['Fotos/esquema.svg', () => '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="#2d5f4f"/></svg>'],
   ['Notas/Idea con acentos y espacios.md', () => '# Una idea\n\nQue la web de Archivos parezca la de la suite.\n'],

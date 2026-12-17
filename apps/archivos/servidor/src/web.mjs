@@ -5,7 +5,7 @@
 // La puerta quita el prefijo de la app igual a la web que a la API: `/archivos/x` llega como `/x` con
 // `X-Atenea-Ruta-Original: /archivos/x`. Por esa cabecera se sabe que la petición viene por la web (web-comun). La web
 // nunca sabe su dominio: todo va en rutas relativas, y el `<base href>` que se pone aquí las deja bien también desde
-// una ruta honda como `/archivos/Universidad/tasa.pdf`.
+// una ruta honda como `/archivos/Proyectos/tasa.pdf`.
 //
 // Todo esto va **detrás de la firma de la puerta** (§3, §4.4), como el resto de la app: la comprueba `servidor.mjs`
 // antes de llegar aquí, y la puerta firma también lo anónimo —la página de un enlace (en su ruta canónica,
@@ -209,7 +209,7 @@ export function crearWeb({ carpeta, config, indice, enlaces, permitirMarcoMismoO
 
   /**
    * El index.html, con el `<base href>` de la app delante de todo. Con `base: './'` (web-comun) los estáticos van en
-   * rutas relativas: así cuadran desde `/archivos/` y desde `/archivos/Universidad/tasa.pdf`. Se lee como todo lo demás
+   * rutas relativas: así cuadran desde `/archivos/` y desde `/archivos/Proyectos/tasa.pdf`. Se lee como todo lo demás
    * de la carpeta de la web (`abrirDeLaWeb`): un enlace simbólico en `web/dist/index.html` no se sigue.
    */
   function index() {

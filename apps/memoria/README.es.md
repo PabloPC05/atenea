@@ -97,11 +97,11 @@ El servidor también ofrece la guía de instalación para agentes sin conexión 
 
 ```markdown
 ---
-name: Universidad
-description: Carrera, asignaturas de este curso y cómo las lleva
+name: Proyectos
+description: Carrera, materias de este curso y cómo las lleva
 aliases: [uni, carrera]
 ---
-# Universidad
+# Proyectos
 
 Texto, con enlaces como [[otra-nota]], [[otra-nota#Sección|texto]] o ![[documento.pdf]].
 ```

@@ -72,7 +72,7 @@ final class ModelosPruebas: XCTestCase {
     }
 
     func testMoverUnElementoCambiaSuRutaYNoSuID() {
-        let elemento = Elemento(idDocumento: "f_7k2m9xqa", titulo: "tasa.pdf", ruta: "Universidad/tasa.pdf")
+        let elemento = Elemento(idDocumento: "f_7k2m9xqa", titulo: "tasa.pdf", ruta: "Proyectos/tasa.pdf")
         let movido = elemento.movido(a: "Archivo", nombre: "tasa-2026.pdf")
         XCTAssertEqual(movido.ruta, "Archivo/tasa-2026.pdf")
         XCTAssertEqual(movido.idDocumento, "f_7k2m9xqa")

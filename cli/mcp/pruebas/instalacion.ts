@@ -368,8 +368,8 @@ async function sembrarNotas(repo: string): Promise<void> {
 	git("config", "user.email", "semilla@ejemplo.com");
 	const archivos: Record<string, string> = {
 		"memory.toml": '[folders]\nallowed = ["yo", "personas", "temas", "proyectos", "archivo"]\narchive = "archivo"\nindex_full = ["yo"]\n\n[notes]\nsuperseded_field = "sustituida_por"\n',
-		"yo/yo.md": "---\nname: Yo\ndescription: Quién soy y lo que llevo\n---\n# Yo\n\nPersona de ejemplo de la instalación de juguete. La tasa de la matrícula la miro en la nota de la universidad.\n",
-		"temas/universidad.md": "---\nname: Universidad\ndescription: La carrera y la tasa de la matrícula\n---\n# Universidad\n\nLa tasa de la matrícula del curso se paga en octubre.\n",
+		"yo/yo.md": "---\nname: Yo\ndescription: Quién soy y lo que llevo\n---\n# Yo\n\nPersona de ejemplo de la instalación de juguete. La tasa de la matrícula la miro en la nota del proyecto.\n",
+		"temas/proyectos.md": "---\nname: Proyectos\ndescription: La carrera y la tasa de la matrícula\n---\n# Proyectos\n\nLa tasa de la matrícula del curso se paga en octubre.\n",
 		"proyectos/atenea.md": "---\nname: Atenea\ndescription: Lo que llevo de la suite\n---\n# Atenea\n\nLa memoria es una capa invisible: los agentes la escriben cuando se les pide.\n",
 		"personas/ana.md": "---\nname: Ana\ndescription: Amiga de la facultad\n---\n# Ana\n\nNos escribimos por correo; la tasa de la matrícula la comentamos en una nota.\n"
 	};

@@ -23,7 +23,7 @@ test('la barra lateral se abre con el botón y se cierra al elegir', async ({ pa
 
 test('en 360 px no se sale nada de la pantalla', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
-  for (const ruta of ['/archivos/', '/archivos/Universidad', '/archivos/Universidad/tasa.pdf', '/archivos/papelera']) {
+  for (const ruta of ['/archivos/', '/archivos/Proyectos', '/archivos/Proyectos/tasa.pdf', '/archivos/papelera']) {
     await page.goto(ruta);
     const desborda = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(desborda, `«${ruta}» no puede arrastrarse de lado`).toBeLessThanOrEqual(1);
@@ -32,8 +32,8 @@ test('en 360 px no se sale nada de la pantalla', async ({ page }) => {
 
 test('se puede entrar en una carpeta y abrir un archivo con el dedo', async ({ page }) => {
   await page.goto('/archivos/');
-  await page.getByRole('link', { name: 'Universidad' }).tap();
-  await expect(page.getByRole('heading', { name: 'Universidad', level: 1 })).toBeVisible();
+  await page.getByRole('link', { name: 'Proyectos' }).tap();
+  await expect(page.getByRole('heading', { name: 'Proyectos', level: 1 })).toBeVisible();
   await page.getByRole('link', { name: 'tasa.pdf' }).tap();
   await expect(page.getByRole('heading', { name: 'tasa.pdf', level: 1 })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Descargar' })).toBeVisible();

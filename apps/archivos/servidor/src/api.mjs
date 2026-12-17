@@ -11,7 +11,7 @@ import { closeSync, constants, createReadStream, openSync, readSync, rmSync, wri
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { conflicto, demasiadasConexiones, malPeticion, noEsta, noSePuede } from "./errores.mjs";
+import { Fallo, conflicto, demasiadasConexiones, malPeticion, noEsta, noSePuede, sinPermiso } from "./errores.mjs";
 import { codificarCursor, descodificarCursor, disposicion, exigirParametro, limiteDe, parametroEntero, responderJson, tipoDe } from "./http.mjs";
 import { exigirPermiso } from "./puerta.mjs";
 import { METADATOS, O_NOFOLLOW, abrirDentro, limpiarRuta, lstatDentro, nombreDe, rutaEnDisco } from "./rutas.mjs";
@@ -73,7 +73,7 @@ function paginar(elementos, { limite, despues, clave = (e) => e.ruta }) {
 }
 
 /** La API: las rutas, con el permiso que pide cada una y lo que hace. */
-export function crearApi({ config, indice, operaciones, enlaces, version }) {
+export function crearApi({ config, indice, operaciones, espacios, enlaces, version }) {
   const rutas = [];
   const ruta = (metodo, patron, permiso, hacer, opciones = {}) => rutas.push({ metodo, patron, permiso, hacer, ...opciones });
   /** Los flujos de eventos abiertos de cada sujeto (para el tope de `ATENEA_ARCHIVOS_EVENTOS_MAXIMOS`). */
@@ -616,6 +616,120 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
     return enlaces.revocar(params[0]);
   }
 
+
+  // --- los espacios de trabajo -------------------------------------------------------------------------------
+
+  /** GET /espacios: la bóveda principal y los espacios configurados. */
+  function listarEspacios() {
+    return { espacios: espacios.listaEspacios.map((e) => espacios.publica(e)) };
+  }
+
+  /** GET /espacios/:espacio/listar?ruta=…: lo que hay en una carpeta del espacio. */
+  function listarEnEspacio({ params, url }) {
+    return espacios.listar(params[0], url.searchParams.get("ruta") ?? "");
+  }
+
+  /** GET /espacios/:espacio/descargar?ruta=…: los bytes de un archivo, con ETag y Last-Modified. */
+  async function descargarDeEspacio({ req, res, params, url }) {
+    const rutaTexto = url.searchParams.get("ruta");
+    if (rutaTexto === null || rutaTexto.trim() === "") throw malPeticion("Falta el parámetro «ruta».");
+    const { abierto, relativa } = espacios.abrirArchivo(params[0], rutaTexto);
+    try {
+      const etag = `"${abierto.datos.inodo}-${abierto.tamano}-${abierto.datos.mtimeNs}"`;
+      const ultimaModificacion = new Date(abierto.mtimeMs).toUTCString();
+      const siNinguno = String(req.headers["if-none-match"] ?? "").split(",").map((v) => v.trim());
+      if (siNinguno.includes(etag)) {
+        res.writeHead(304, { etag, "last-modified": ultimaModificacion, "cache-control": "private, no-cache" });
+        res.end();
+        return undefined;
+      }
+      res.writeHead(200, {
+        "content-type": tipoDe(relativa),
+        "content-length": abierto.tamano,
+        "content-disposition": disposicion(nombreDe(relativa)),
+        "last-modified": ultimaModificacion,
+        etag,
+        "cache-control": "private, no-cache",
+        "x-content-type-options": "nosniff",
+      });
+      await pipeline(createReadStream(null, { fd: abierto.fd, autoClose: false }), res);
+    } finally {
+      closeSync(abierto.fd);
+    }
+    return undefined;
+  }
+
+  /** PUT /espacios/:espacio/subir?ruta=…: guarda un archivo (el cuerpo ya está en el temporal). */
+  function subirAEspacio({ params, url, temporal }) {
+    if (!temporal) throw malPeticion("No ha llegado ningún cuerpo que subir.");
+    const rutaTexto = url.searchParams.get("ruta") ?? url.searchParams.get("archivo");
+    const fin = espacios.subir(params[0], rutaTexto, temporal);
+    return { espacio: params[0], ruta: fin.ruta, tamano: fin.tamano };
+  }
+
+  /** POST /espacios/:espacio/carpeta: crea una carpeta (y sus padres si faltan). */
+  function crearCarpetaEnEspacio({ params, cuerpo }) {
+    return espacios.crearCarpeta(params[0], cuerpo);
+  }
+
+  /** POST /espacios/:espacio/mover: mueve o renombra dentro del espacio. */
+  function moverEnEspacio({ params, cuerpo }) {
+    let de = cuerpo.de ?? cuerpo.ruta ?? cuerpo.origen;
+    let a = cuerpo.a ?? cuerpo.destino ?? cuerpo.ruta_destino;
+    if (de === undefined || de === null) throw malPeticion("Dime qué mover: «de» o «ruta».");
+    if (a === undefined || a === null) {
+      const carpeta = cuerpo.carpeta;
+      const nombre = cuerpo.nombre;
+      if (carpeta === undefined && nombre === undefined) throw malPeticion("Dime a dónde moverlo: «a» o «destino».");
+      const partes = String(de).split("/").filter(Boolean);
+      const base = nombre ?? partes.pop();
+      const destino = carpeta === undefined || carpeta === null || String(carpeta) === "" ? base : `${String(carpeta).replace(/^\/+|\/+$/g, "")}/${base}`;
+      a = destino;
+    }
+    return espacios.mover(params[0], { de, a });
+  }
+
+  /** DELETE /espacios/:espacio/borrar?ruta=…: borra un archivo o una carpeta entera. */
+  function borrarEnEspacio({ params, url }) {
+    const rutaTexto = url.searchParams.get("ruta");
+    if (rutaTexto === null || rutaTexto.trim() === "") throw malPeticion("Falta el parámetro «ruta».");
+    return espacios.borrar(params[0], rutaTexto);
+  }
+
+  // --- perfiles de sincronización selectiva -------------------------------------------------------------------
+
+  /** GET /sync/perfiles: todos (con `gestionar`) o los del propio dispositivo. */
+  function verPerfiles({ url, sujeto, permisos }) {
+    const propio = /^dispositivo:(.+)$/.exec(String(sujeto ?? ""));
+    const tieneGestionar = permisos instanceof Set ? permisos.has("gestionar") : false;
+    let filtro = url.searchParams.get("dispositivo");
+    if (propio) {
+      filtro = propio[1];
+    } else if (!tieneGestionar) {
+      throw sinPermiso("Ver todos los perfiles de sincronización necesita el permiso «gestionar».");
+    }
+    return { perfiles: espacios.perfilesDe(filtro || null) };
+  }
+
+  /** PUT /sync/perfiles/:dispositivoId: guarda qué espacios y qué patrones sincroniza ese dispositivo. */
+  function guardarPerfil({ params, cuerpo }) {
+    return { perfiles: espacios.guardarPerfiles(params[0], cuerpo) };
+  }
+
+  /** GET /espacios/:espacio/manifiesto?desde=…&dispositivo=…: inventario ligero con las reglas del perfil. */
+  function manifiestoDeEspacio({ params, url, sujeto }) {
+    const crudo = url.searchParams.get("desde");
+    let desde = null;
+    if (crudo !== null && crudo.trim() !== "") {
+      const n = Number(crudo);
+      if (!Number.isFinite(n) || n < 0) throw malPeticion("«desde» tiene que ser un número de milisegundos no negativo.");
+      desde = n;
+    }
+    const propio = /^dispositivo:(.+)$/.exec(String(sujeto ?? ""));
+    const dispositivo = url.searchParams.get("dispositivo") || propio?.[1] || null;
+    return espacios.manifiesto(params[0], { desde, dispositivo });
+  }
+
   // --- los eventos (§8) ------------------------------------------------------------------------------------
 
   /**
@@ -703,6 +817,19 @@ export function crearApi({ config, indice, operaciones, enlaces, version }) {
   ruta("PUT", /^\/subidas\/([^/]+)\/trozos$/, "gestionar", añadirTrozo, { maximo: () => config.maxTrozo });
   ruta("POST", /^\/subidas\/([^/]+)\/cerrar$/, "gestionar", cerrarSubida);
   ruta("DELETE", /^\/subidas\/([^/]+)$/, "gestionar", cancelarSubida);
+
+
+  ruta("GET", /^\/espacios$/, "leer", listarEspacios);
+  ruta("GET", /^\/espacios\/([^/]+)\/listar$/, "leer", listarEnEspacio);
+  ruta("GET", /^\/espacios\/([^/]+)\/descargar$/, "leer", descargarDeEspacio);
+  ruta("GET", /^\/espacios\/([^/]+)\/manifiesto$/, "leer", manifiestoDeEspacio);
+  ruta("PUT", /^\/espacios\/([^/]+)\/subir$/, "gestionar", subirAEspacio, { flujo: true, maximo: () => config.maxSubida });
+  ruta("POST", /^\/espacios\/([^/]+)\/carpeta$/, "gestionar", crearCarpetaEnEspacio);
+  ruta("POST", /^\/espacios\/([^/]+)\/mover$/, "gestionar", moverEnEspacio);
+  ruta("DELETE", /^\/espacios\/([^/]+)\/borrar$/, "gestionar", borrarEnEspacio);
+
+  ruta("GET", /^\/sync\/perfiles$/, "leer", verPerfiles);
+  ruta("PUT", /^\/sync\/perfiles\/([^/]+)$/, "gestionar", guardarPerfil);
 
   ruta("POST", /^\/compartir$/, "enviar", compartir);
   ruta("GET", /^\/compartir$/, "enviar", verEnlaces);

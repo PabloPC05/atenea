@@ -45,7 +45,7 @@ function servidorDeMentira(guion: (llamada: Llamada, veces: number) => unknown |
       return { id: 's_uno', recibidos: recibidos.total, bytes: null, completo: false } as T;
     }
     if (llamada.ruta === '/subidas/s_uno/cerrar') {
-      return { id: 'f_7k2m9xqa', ruta: 'Universidad/x.bin', tamano: recibidos.total } as T;
+      return { id: 'f_7k2m9xqa', ruta: 'Proyectos/x.bin', tamano: recibidos.total } as T;
     }
     if (llamada.ruta === '/subidas/s_uno' && llamada.metodo === 'DELETE') return { cancelada: true } as T;
     if (llamada.ruta === '/carpetas') return { ruta: 'hecha' } as T;
@@ -60,14 +60,14 @@ describe('subirArchivo', () => {
     const progreso: number[] = [];
     const resultado = await subirArchivo({
       archivo: archivoDe(10),
-      carpeta: 'Universidad',
+      carpeta: 'Proyectos',
       nombre: 'x.bin',
       cliente: servidor.cliente,
       trozo: 4,
       avisar: (recibidos) => progreso.push(recibidos),
     });
 
-    expect(resultado).toEqual({ id: 'f_7k2m9xqa', ruta: 'Universidad/x.bin', tamano: 10 });
+    expect(resultado).toEqual({ id: 'f_7k2m9xqa', ruta: 'Proyectos/x.bin', tamano: 10 });
     const trozos = servidor.llamadas.filter((llamada) => llamada.metodo === 'PUT');
     expect(trozos.map((trozo) => [trozo.desde, (trozo.crudo as Blob).size])).toEqual([
       [0, 4],
@@ -171,15 +171,15 @@ describe('asegurarCarpetas', () => {
     const cliente = (async (_ruta: string, opciones?: { cuerpo?: unknown }) => {
       const cuerpo = opciones?.cuerpo as { carpeta: string; nombre: string };
       creadas.push(cuerpo);
-      // «Universidad» ya estaba: el servidor contesta 409 y no es un problema.
-      if (cuerpo.nombre === 'Universidad') throw new FalloApi(409, 'conflicto', 'Ya hay algo que se llama así.');
+      // «Proyectos» ya estaba: el servidor contesta 409 y no es un problema.
+      if (cuerpo.nombre === 'Proyectos') throw new FalloApi(409, 'conflicto', 'Ya hay algo que se llama así.');
       return { ruta: `${cuerpo.carpeta}/${cuerpo.nombre}` };
     }) as Cliente;
-    await asegurarCarpetas(cliente, 'Universidad/Matricula/2024');
+    await asegurarCarpetas(cliente, 'Proyectos/Matricula/2024');
     expect(creadas).toEqual([
-      { carpeta: '', nombre: 'Universidad' },
-      { carpeta: 'Universidad', nombre: 'Matricula' },
-      { carpeta: 'Universidad/Matricula', nombre: '2024' },
+      { carpeta: '', nombre: 'Proyectos' },
+      { carpeta: 'Proyectos', nombre: 'Matricula' },
+      { carpeta: 'Proyectos/Matricula', nombre: '2024' },
     ]);
   });
 
