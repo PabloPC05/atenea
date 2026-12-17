@@ -38,7 +38,7 @@ test("/salud no pide firma y no dice nada de nadie", async () => {
   // contaba el índice (`total`, `enPapelera`, `sinHash`, `ultimoEscaneo`): cosas de la instalación que cambian solas y
   // que su propia documentación decía que no salían de aquí (contrato §3).
   await conServidor(async ({ base, pedir, config, indice }) => {
-    escribir(config.raiz, "Universidad/tasa.pdf", "%PDF-1.4\nuna tasa\n");
+    escribir(config.raiz, "Proyectos/tasa.pdf", "%PDF-1.4\nuna tasa\n");
     await indice.escanear();
 
     const respuesta = await fetch(`${base}/salud`);
@@ -50,7 +50,7 @@ test("/salud no pide firma y no dice nada de nadie", async () => {
     assert.ok(!JSON.stringify(datos).includes("archivos/"), "no cuenta rutas de nadie");
 
     // Y no se inmuta cuando el índice cambia: mover algo a la papelera no se nota desde fuera.
-    const documento = await pedir({ ruta: "/id?ruta=Universidad/tasa.pdf" });
+    const documento = await pedir({ ruta: "/id?ruta=Proyectos/tasa.pdf" });
     await pedir({ metodo: "POST", ruta: "/papelera", cuerpo: { id: documento.datos.id } });
     assert.deepEqual(await (await fetch(`${base}/salud`)).json(), datos, "ni el total ni la papelera salen por aquí");
   });
@@ -195,17 +195,17 @@ test("los permisos: con «leer» no se escribe, y «gestionar» incluye los otro
 
 test("subir, listar, encontrar, leer y descargar un archivo de texto", async () => {
   await conServidor(async ({ pedir, indice }) => {
-    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Universidad" } });
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Proyectos" } });
     const subida = await pedir({
       metodo: "POST",
-      ruta: "/subir?carpeta=Universidad&nombre=apuntes.txt",
+      ruta: "/subir?carpeta=Proyectos&nombre=apuntes.txt",
       cuerpo: Buffer.from("Los apuntes de la asignatura", "utf8"),
     });
     assert.equal(subida.estado, 200);
     assert.match(subida.datos.id, /^f_[0-9a-hjkmnp-tv-z]{8}$/);
-    assert.equal(subida.datos.ruta, "Universidad/apuntes.txt");
+    assert.equal(subida.datos.ruta, "Proyectos/apuntes.txt");
 
-    const lista = await pedir({ ruta: "/archivos?carpeta=Universidad" });
+    const lista = await pedir({ ruta: "/archivos?carpeta=Proyectos" });
     assert.equal(lista.estado, 200);
     assert.equal(lista.datos.total, 1);
     assert.equal(lista.datos.elementos[0].id, subida.datos.id);
@@ -216,7 +216,7 @@ test("subir, listar, encontrar, leer y descargar un archivo de texto", async () 
     assert.equal(encontrado.datos.total, 1);
     assert.equal(encontrado.datos.resultados[0].id, subida.datos.id);
     assert.equal(encontrado.datos.resultados[0].tipo, "archivo");
-    assert.equal(encontrado.datos.resultados[0].ruta_web, "/archivos/Universidad/apuntes.txt");
+    assert.equal(encontrado.datos.resultados[0].ruta_web, "/archivos/Proyectos/apuntes.txt");
     assert.ok(encontrado.datos.resultados[0].fecha.includes("T"));
 
     const leido = await pedir({ ruta: `/leer?id=${subida.datos.id}` });
@@ -265,8 +265,8 @@ test("la búsqueda mira dentro del texto de los documentos, y dice en qué acert
 
 test("la búsqueda quita acentos y mayúsculas, como se escribe", async () => {
   await conServidor(async ({ pedir }) => {
-    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Universidad" } });
-    await pedir({ metodo: "POST", ruta: "/subir?carpeta=Universidad&nombre=Matrícula.pdf", cuerpo: pdfConTexto("tasa") });
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Proyectos" } });
+    await pedir({ metodo: "POST", ruta: "/subir?carpeta=Proyectos&nombre=Matrícula.pdf", cuerpo: pdfConTexto("tasa") });
     const sinAcento = await pedir({ ruta: "/buscar?q=matricula" });
     assert.equal(sinAcento.datos.total, 1);
     const conAcentoMayuscula = await pedir({ ruta: "/buscar?q=MATRÍCULA" });
@@ -330,14 +330,14 @@ test("las carpetas: crear, listar antes las carpetas, y paginar de dos en dos", 
 
 test("mover conserva el ID, copiar da uno nuevo, y la papelera lo devuelve con su ID", async () => {
   await conServidor(async ({ pedir }) => {
-    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Universidad" } });
-    const subida = await pedir({ metodo: "POST", ruta: "/subir?carpeta=Universidad&nombre=tema1.txt", cuerpo: Buffer.from("tema uno") });
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { nombre: "Proyectos" } });
+    const subida = await pedir({ metodo: "POST", ruta: "/subir?carpeta=Proyectos&nombre=tema1.txt", cuerpo: Buffer.from("tema uno") });
     const id = subida.datos.id;
-    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { carpeta: "Universidad", nombre: "Archivados" } });
+    await pedir({ metodo: "POST", ruta: "/carpetas", cuerpo: { carpeta: "Proyectos", nombre: "Archivados" } });
 
-    const movido = await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { id, carpeta: "Universidad/Archivados", nombre: "tema-uno.txt" } });
+    const movido = await pedir({ metodo: "POST", ruta: "/mover", cuerpo: { id, carpeta: "Proyectos/Archivados", nombre: "tema-uno.txt" } });
     assert.equal(movido.estado, 200);
-    assert.equal(movido.datos.ruta, "Universidad/Archivados/tema-uno.txt");
+    assert.equal(movido.datos.ruta, "Proyectos/Archivados/tema-uno.txt");
     assert.equal(movido.datos.id, id, "mover no cambia el ID");
 
     const copiado = await pedir({ metodo: "POST", ruta: "/copiar", cuerpo: { id, nombre: "copia.txt" } });
@@ -350,7 +350,7 @@ test("mover conserva el ID, copiar da uno nuevo, y la papelera lo devuelve con s
 
     const lista = await pedir({ ruta: "/papelera" });
     assert.equal(lista.datos.total, 1);
-    assert.equal(lista.datos.elementos[0].ruta, "Universidad/Archivados/tema-uno.txt");
+    assert.equal(lista.datos.elementos[0].ruta, "Proyectos/Archivados/tema-uno.txt");
     assert.ok(Date.parse(lista.datos.elementos[0].caduca) > Date.now());
 
     const leidoMuerto = await pedir({ ruta: `/leer?id=${id}` });
@@ -358,7 +358,7 @@ test("mover conserva el ID, copiar da uno nuevo, y la papelera lo devuelve con s
 
     const vuelto = await pedir({ metodo: "POST", ruta: "/recuperar", cuerpo: { id } });
     assert.equal(vuelto.estado, 200);
-    assert.equal(vuelto.datos.ruta, "Universidad/Archivados/tema-uno.txt");
+    assert.equal(vuelto.datos.ruta, "Proyectos/Archivados/tema-uno.txt");
 
     const leido = await pedir({ ruta: `/leer?id=${id}` });
     assert.equal(leido.estado, 200);

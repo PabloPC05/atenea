@@ -51,11 +51,11 @@
     assert "attach" not in tools, tools
     machine.fail("curl -sf -X PUT http://127.0.0.1:8782/uploads/x.pdf -H 'Authorization: Bearer " + token + "' --data-binary x")
 
-    seeded = call('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create","arguments":{"path":"temas/universidad.md","content":"---\\nname: Universidad\\ndescription: Carrera\\n---\\n# Universidad\\n\\nCinco asignaturas.\\n","reason":"Nota inicial"}}}')
+    seeded = call('{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create","arguments":{"path":"temas/proyectos.md","content":"---\\nname: Proyectos\\ndescription: Carrera\\n---\\n# Proyectos\\n\\nCinco materias.\\n","reason":"Nota inicial"}}}')
     assert '\\"commit\\"' in seeded, seeded
 
-    found = call('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"asignaturas"}}}')
-    assert "temas/universidad.md" in found, found
+    found = call('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search","arguments":{"query":"materias"}}}')
+    assert "temas/proyectos.md" in found, found
 
     created = call('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"create","arguments":{"path":"temas/coche.md","content":"---\\nname: Coche\\ndescription: Coche familiar\\n---\\n# Coche\\n","reason":"Nota de prueba"}}}')
     assert '\\"commit\\"' in created, created

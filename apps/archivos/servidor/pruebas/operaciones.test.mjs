@@ -72,20 +72,20 @@ test("lo que se crea hereda el grupo de su carpeta, no el del proceso", async (t
 
 test("mover y renombrar conserva el ID; copiar da uno nuevo", async () => {
   await conOperaciones(async ({ indice, operaciones, raiz }) => {
-    escribir(raiz, "Universidad/tema1.pdf", "tema uno");
+    escribir(raiz, "Proyectos/tema1.pdf", "tema uno");
     await indice.escanear();
-    const id = indice.porRuta("Universidad/tema1.pdf").id;
+    const id = indice.porRuta("Proyectos/tema1.pdf").id;
 
-    operaciones.mover("Universidad/tema1.pdf", { nombre: "tema-uno.pdf" });
-    assert.equal(indice.porRuta("Universidad/tema-uno.pdf").id, id, "renombrar no cambia el ID, y se ve en el acto");
+    operaciones.mover("Proyectos/tema1.pdf", { nombre: "tema-uno.pdf" });
+    assert.equal(indice.porRuta("Proyectos/tema-uno.pdf").id, id, "renombrar no cambia el ID, y se ve en el acto");
 
-    operaciones.mover("Universidad/tema-uno.pdf", { carpeta: "" });
+    operaciones.mover("Proyectos/tema-uno.pdf", { carpeta: "" });
     assert.equal(indice.porRuta("tema-uno.pdf").id, id);
-    assert.equal(existsSync(join(raiz, "Universidad/tema-uno.pdf")), false);
+    assert.equal(existsSync(join(raiz, "Proyectos/tema-uno.pdf")), false);
 
-    const copia = operaciones.copiar("tema-uno.pdf", { carpeta: "Universidad" });
+    const copia = operaciones.copiar("tema-uno.pdf", { carpeta: "Proyectos" });
     assert.notEqual(copia.id, id, "una copia es otro documento");
-    assert.equal(indice.porRuta("Universidad/tema-uno.pdf").id, copia.id);
+    assert.equal(indice.porRuta("Proyectos/tema-uno.pdf").id, copia.id);
     assert.equal(readFileSync(join(raiz, copia.ruta), "utf8"), "tema uno");
   });
 });
@@ -130,26 +130,26 @@ test("no se pisa nada: un nombre ocupado no se sobrescribe", async () => {
 
 test("la papelera guarda, la lista dice dónde estaba y la recuperación lo devuelve con su ID", async () => {
   await conOperaciones(async ({ indice, operaciones, raiz }) => {
-    escribir(raiz, "Universidad/Matricula/tasa.pdf", "la tasa");
+    escribir(raiz, "Proyectos/Matricula/tasa.pdf", "la tasa");
     await indice.escanear();
-    const id = indice.porRuta("Universidad/Matricula/tasa.pdf").id;
+    const id = indice.porRuta("Proyectos/Matricula/tasa.pdf").id;
 
     const tirado = operaciones.aLaPapelera({ id });
     assert.equal(tirado.id, id);
-    assert.equal(tirado.ruta, "Universidad/Matricula/tasa.pdf");
-    assert.equal(existsSync(join(raiz, "Universidad/Matricula/tasa.pdf")), false, "ya no está en su sitio");
+    assert.equal(tirado.ruta, "Proyectos/Matricula/tasa.pdf");
+    assert.equal(existsSync(join(raiz, "Proyectos/Matricula/tasa.pdf")), false, "ya no está en su sitio");
 
     const lista = operaciones.listaPapelera();
     assert.equal(lista.total, 1);
-    assert.equal(lista.elementos[0].ruta, "Universidad/Matricula/tasa.pdf");
+    assert.equal(lista.elementos[0].ruta, "Proyectos/Matricula/tasa.pdf");
     assert.equal(lista.elementos[0].tipo, "archivo");
     assert.ok(Date.parse(lista.elementos[0].caduca) > Date.now(), "dice cuándo se purga");
 
     const vuelto = operaciones.recuperar({ id });
-    assert.equal(vuelto.ruta, "Universidad/Matricula/tasa.pdf");
-    assert.equal(indice.porId(id).ruta, "Universidad/Matricula/tasa.pdf");
+    assert.equal(vuelto.ruta, "Proyectos/Matricula/tasa.pdf");
+    assert.equal(indice.porId(id).ruta, "Proyectos/Matricula/tasa.pdf");
     assert.equal(indice.porId(id).borrado, null);
-    assert.equal(readFileSync(join(raiz, "Universidad/Matricula/tasa.pdf"), "utf8"), "la tasa");
+    assert.equal(readFileSync(join(raiz, "Proyectos/Matricula/tasa.pdf"), "utf8"), "la tasa");
     assert.equal(operaciones.listaPapelera().total, 0);
   });
 });

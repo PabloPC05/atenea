@@ -21,12 +21,12 @@ const SEED = {
 	"yo/perfil.md": note(
 		"Perfil",
 		"Quién es Alex",
-		`Estudia en la [[universidad]]. Vive en [[piso-de-oviedo]]. Va al [[gimnasio]].\n\n## Gustos\n\nLe gusta el té. Prefiere estudiar de noche (deducido, 2020-01-10)\n- Odia madrugar (deducido, ${recent})\n- Toca la guitarra (dicho, 2020-01-01)\n`,
+		`Estudia en la [[proyectos]]. Vive en [[piso-de-oviedo]]. Va al [[gimnasio]].\n\n## Gustos\n\nLe gusta el té. Prefiere estudiar de noche (deducido, 2020-01-10)\n- Odia madrugar (deducido, ${recent})\n- Toca la guitarra (dicho, 2020-01-01)\n`,
 		"aliases: [yo, Alex]\n",
 	),
-	"temas/universidad.md": note("Universidad", "Carrera y asignaturas", "## Este curso\n\nCinco asignaturas. Queda cerca del Piso de Oviedo, y del piso de oviedo otra vez.\n\nDespués, al [[gimnasio]] o a la [[cafeteria]].\n\n```\nAlex en un bloque de código no cuenta\n```\n"),
-	"temas/piso-de-oviedo.md": note("Piso de Oviedo", "El piso y su hipoteca", "Cerca de la [[universidad]]. La hipoteca vence en 2040 (deducido)."),
-	"temas/universidades.md": note("Universidades", "Otra nota sobre lo mismo", "Lista de universidades."),
+	"temas/proyectos.md": note("Proyectos", "Carrera y materias", "## Este curso\n\nCinco materias. Queda cerca del Piso de Oviedo, y del piso de oviedo otra vez.\n\nDespués, al [[gimnasio]] o a la [[cafeteria]].\n\n```\nAlex en un bloque de código no cuenta\n```\n"),
+	"temas/piso-de-oviedo.md": note("Piso de Oviedo", "El piso y su hipoteca", "Cerca de la [[proyectos]]. La hipoteca vence en 2040 (deducido)."),
+	"temas/proyectoses.md": note("Proyectoses", "Otra nota sobre lo mismo", "Lista de proyectoses."),
 	"temas/huerto.md": note("Huerto", "El huerto de casa", `Alex planta tomates.\n\n${"Riego por goteo. ".repeat(40)}`),
 	"personas/ana.md": "---\nname: Ana\n---\n# Ana\n\nPrima de [[perfil]].\n",
 	"personas/luis.md": note("Luis", "Antiguo compañero", "Ver [[ana]].", 'sustituida_por: "[[ana]]"\n'),
@@ -56,9 +56,9 @@ describe("lint", () => {
 			{ kind: "problems", notes: ["personas/luis.md"], detail: { problems: ["superseded by [[ana]] but not in the archive (archivo/)"] } },
 		]);
 		// gimnasio is linked from two notes: a missing page, not two broken links.
-		expect(ofKind(r.items, "broken_link")).toEqual([{ kind: "broken_link", notes: ["temas/universidad.md"], detail: { target: "cafeteria", line: 11 } }]);
-		expect(ofKind(r.items, "missing_page")).toEqual([{ kind: "missing_page", notes: ["temas/universidad.md", "yo/perfil.md"], detail: { target: "gimnasio", notes: 2, links: 2 } }]);
-		expect(ofKind(r.items, "duplicate_candidates")).toEqual([{ kind: "duplicate_candidates", notes: ["temas/universidad.md", "temas/universidades.md"], detail: { labels: ["universidad", "universidades"] } }]);
+		expect(ofKind(r.items, "broken_link")).toEqual([{ kind: "broken_link", notes: ["temas/proyectos.md"], detail: { target: "cafeteria", line: 11 } }]);
+		expect(ofKind(r.items, "missing_page")).toEqual([{ kind: "missing_page", notes: ["temas/proyectos.md", "yo/perfil.md"], detail: { target: "gimnasio", notes: 2, links: 2 } }]);
+		expect(ofKind(r.items, "duplicate_candidates")).toEqual([{ kind: "duplicate_candidates", notes: ["temas/proyectos.md", "temas/proyectoses.md"], detail: { labels: ["proyectos", "proyectoses"] } }]);
 
 		const inferences = ofKind(r.items, "old_inference");
 		expect(inferences).toHaveLength(1); // the recent one and the stated one are not reported; the undated one is recent
@@ -67,15 +67,15 @@ describe("lint", () => {
 		const mentions = ofKind(r.items, "unlinked_mention");
 		expect(mentions).toContainEqual({
 			kind: "unlinked_mention",
-			notes: ["temas/universidad.md", "temas/piso-de-oviedo.md"],
-			detail: { label: "piso de oviedo", line: 9, mentions: 2, snippet: "Cinco asignaturas. Queda cerca del Piso de Oviedo, y del piso de oviedo otra vez." },
+			notes: ["temas/proyectos.md", "temas/piso-de-oviedo.md"],
+			detail: { label: "piso de oviedo", line: 9, mentions: 2, snippet: "Cinco materias. Queda cerca del Piso de Oviedo, y del piso de oviedo otra vez." },
 		});
-		// Already linked (perfil → universidad), inside code, too short ("yo"), or a note of folders.index_full
+		// Already linked (perfil → proyectos), inside code, too short ("yo"), or a note of folders.index_full
 		// ("yo/perfil" is in yo/, which is listed note by note in the short index): not mentions.
-		expect(mentions.map((m) => m.notes.join(" "))).toEqual(["temas/universidad.md temas/piso-de-oviedo.md"]);
+		expect(mentions.map((m) => m.notes.join(" "))).toEqual(["temas/proyectos.md temas/piso-de-oviedo.md"]);
 
 		// yo/ is listed in index_full, so its notes are never orphans by default.
-		expect(ofKind(r.items, "orphan").map((i) => i.notes[0])).toEqual(["personas/luis.md", "temas/huerto.md", "temas/universidades.md"]);
+		expect(ofKind(r.items, "orphan").map((i) => i.notes[0])).toEqual(["personas/luis.md", "temas/huerto.md", "temas/proyectoses.md"]);
 		expect(ofKind(r.items, "stale")).toEqual([]);
 		expect(ofKind(r.items, "oversized")).toEqual([]);
 		expect(r.counts).toEqual({ problems: 2, broken_link: 1, duplicate_candidates: 1, old_inference: 1, missing_page: 1, unlinked_mention: 1, orphan: 3, stale: 0, binary: 0, oversized: 0 });
@@ -99,7 +99,7 @@ describe("lint", () => {
 		env = await makeMemory(SEED);
 		const r = env.memory.lint({ kinds: ["stale", "old_inference"], limit: 500 }, Date.now() + 200 * DAY);
 		expect(ofKind(r.items, "stale").map((i) => i.notes[0]).sort()).toEqual(
-			["personas/ana.md", "personas/luis.md", "temas/huerto.md", "temas/piso-de-oviedo.md", "temas/universidad.md", "temas/universidades.md", "yo/perfil.md"].sort(),
+			["personas/ana.md", "personas/luis.md", "temas/huerto.md", "temas/piso-de-oviedo.md", "temas/proyectos.md", "temas/proyectoses.md", "yo/perfil.md"].sort(),
 		);
 		expect(ofKind(r.items, "stale")[0]?.detail).toMatchObject({ updated_at: isoDate, days: expect.any(Number) });
 		expect(ofKind(env.memory.lint({ kinds: ["stale"] }, Date.now() + 170 * DAY).items, "stale")).toEqual([]);
@@ -243,7 +243,7 @@ describe("lint conventions", () => {
 
 describe("lookAlikePairs", () => {
 	it("finds exactly the pairs that comparing everything with looksLikeSame finds", () => {
-		const base = ["universidad", "universidades", "piso de oviedo", "piso de toledo", "piso oviedo", "casa", "cosa", "kasa", "receta de lentejas", "lentejas", "recetas de lentejas", "ab", "a", "x", "abc", "banco santander", "santander", "coche", "coches", "médico", "medico de cabecera", "ana", "ana maría", "maría"];
+		const base = ["proyectos", "proyectoses", "piso de oviedo", "piso de toledo", "piso oviedo", "casa", "cosa", "kasa", "receta de lentejas", "lentejas", "recetas de lentejas", "ab", "a", "x", "abc", "banco santander", "santander", "coche", "coches", "médico", "medico de cabecera", "ana", "ana maría", "maría"];
 		let seed = 7;
 		const rand = () => {
 			seed ^= seed << 13;
@@ -311,8 +311,8 @@ mention_exclude_labels = ["Alex"]
 `;
 		env = await makeMemory({
 			"memory.toml": conventions,
-			"yo/perfil.md": note("Perfil", "Quién es", "Texto con [[universidad]]."),
-			"temas/universidad.md": note("Universidad", "Carrera", "Nada."),
+			"yo/perfil.md": note("Perfil", "Quién es", "Texto con [[proyectos]]."),
+			"temas/proyectos.md": note("Proyectos", "Carrera", "Nada."),
 			"personas/sara.md": note("Sara", "Amiga", "Habla con Alex y con Perfil de todo."),
 			"temas/nota.md": note("Nota", "Otra", "Aquí se nombra a Perfil en prosa."),
 		});

@@ -12,7 +12,7 @@ import { BarraDeSubidas, BarraLateral, BotonCopiar, Detalles, Dialogo, ListaDePa
 
 afterEach(cleanup);
 
-const carpeta: Elemento = { id: null, tipo: 'carpeta', titulo: 'Universidad', ruta: 'Universidad', tamano: null, fecha: '2026-11-20T09:12:00Z' };
+const carpeta: Elemento = { id: null, tipo: 'carpeta', titulo: 'Proyectos', ruta: 'Proyectos', tamano: null, fecha: '2026-11-20T09:12:00Z' };
 const archivo: Elemento = { id: 'f_7k2m9xqa', tipo: 'archivo', titulo: 'tasa.pdf', ruta: 'tasa.pdf', tamano: 18_233, fecha: '2026-11-19T18:00:00Z' };
 const lista = [carpeta, archivo];
 
@@ -35,7 +35,7 @@ function propsDeLista(extra: Record<string, unknown> = {}) {
 describe('la lista', () => {
   test('enseña las carpetas y los archivos, con su tamaño (las carpetas, un guion) y su fecha', () => {
     render(<VistaDeLista {...propsDeLista()} />);
-    expect(screen.getByRole('link', { name: 'Universidad' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Proyectos' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'tasa.pdf' })).toBeTruthy();
     expect(screen.getByText('18 KB')).toBeTruthy();
     expect(screen.getByText('—')).toBeTruthy();
@@ -96,18 +96,18 @@ describe('la cuadrícula', () => {
       />,
     );
     expect(screen.getByRole('link', { name: /tasa\.pdf/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Elegir Universidad' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Elegir Proyectos' }));
     expect(alMarcar).toHaveBeenCalledWith(carpeta, true);
-    fireEvent.click(screen.getByRole('link', { name: /Universidad/ }));
+    fireEvent.click(screen.getByRole('link', { name: /Proyectos/ }));
     expect(alAbrir).toHaveBeenCalledWith(carpeta);
   });
 });
 
 describe('las migas', () => {
   test('cada trozo es un enlace, y el último dice dónde estás', () => {
-    render(<Migas carpeta="Universidad/Matricula/2024" />);
+    render(<Migas carpeta="Proyectos/Matricula/2024" />);
     expect(screen.getByRole('link', { name: 'Mi unidad' }).getAttribute('href')).toBe('/archivos/');
-    expect(screen.getByRole('link', { name: 'Universidad' }).getAttribute('href')).toBe('/archivos/Universidad');
+    expect(screen.getByRole('link', { name: 'Proyectos' }).getAttribute('href')).toBe('/archivos/Proyectos');
     expect(screen.getByRole('link', { name: '2024' }).getAttribute('aria-current')).toBe('page');
   });
 });
@@ -213,13 +213,13 @@ describe('los detalles de un archivo', () => {
     id: 'f_7k2m9xqa',
     tipo: 'archivo',
     titulo: 'tasa.pdf',
-    ruta: 'Universidad/tasa.pdf',
+    ruta: 'Proyectos/tasa.pdf',
     tamano: 18_233,
     fecha: '2026-11-19T18:00:00Z',
     sha256: 'a'.repeat(64),
     en_papelera: false,
-    ruta_web: '/archivos/Universidad/tasa.pdf',
-    cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]',
+    ruta_web: '/archivos/Proyectos/tasa.pdf',
+    cita: '[doc: f_7k2m9xqa · Proyectos/tasa.pdf]',
   };
   const usos: Usos = { usos: [], sinMemoria: false };
 
@@ -229,12 +229,12 @@ describe('los detalles de un archivo', () => {
     render(<Detalles documento={documento} usos={usos} enlaces={[]} />);
 
     expect(screen.getByText('f_7k2m9xqa')).toBeTruthy();
-    expect(screen.getByText('[doc: f_7k2m9xqa · Universidad/tasa.pdf]')).toBeTruthy();
+    expect(screen.getByText('[doc: f_7k2m9xqa · Proyectos/tasa.pdf]')).toBeTruthy();
     expect(screen.getByText('Ninguna nota de la memoria lo cita todavía.')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Copiar la cita' }));
     await screen.findByText('Copiado');
-    expect(escrito).toHaveBeenCalledWith('[doc: f_7k2m9xqa · Universidad/tasa.pdf]');
+    expect(escrito).toHaveBeenCalledWith('[doc: f_7k2m9xqa · Proyectos/tasa.pdf]');
   });
 
   test('dice si no se han podido mirar los usos, y los enlaces que tiene', () => {
@@ -265,19 +265,19 @@ describe('los detalles de un archivo', () => {
       sinMemoria: false,
       usos: [
         {
-          nota: 'temas/universidad.md',
-          titulo: 'Universidad',
+          nota: 'temas/proyectos.md',
+          titulo: 'Proyectos',
           linea: 12,
-          texto: 'Fuentes: [doc: f_7k2m9xqa · Universidad/tasa.pdf]',
-          cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]',
+          texto: 'Fuentes: [doc: f_7k2m9xqa · Proyectos/tasa.pdf]',
+          cita: '[doc: f_7k2m9xqa · Proyectos/tasa.pdf]',
         },
       ],
     };
     render(<Detalles documento={documento} usos={conUsos} enlaces={[]} />);
-    const linea = screen.getByText((_, elemento) => elemento?.tagName === 'LI' && (elemento.textContent ?? '').includes('temas/universidad.md'));
-    expect(linea.textContent).toContain('Universidad');
+    const linea = screen.getByText((_, elemento) => elemento?.tagName === 'LI' && (elemento.textContent ?? '').includes('temas/proyectos.md'));
+    expect(linea.textContent).toContain('Proyectos');
     expect(linea.textContent).toContain('línea 12');
-    expect(linea.textContent).toContain('[doc: f_7k2m9xqa · Universidad/tasa.pdf]');
+    expect(linea.textContent).toContain('[doc: f_7k2m9xqa · Proyectos/tasa.pdf]');
   });
 
   test('sin memoria, lo dice en vez de decir que no lo cita nadie', () => {
@@ -341,14 +341,14 @@ describe('la papelera', () => {
     const alRecuperar = vi.fn();
     const elemento: ElementoDePapelera = {
       id: 'f_7k2m9xqa',
-      ruta: 'Universidad/tasa.pdf',
+      ruta: 'Proyectos/tasa.pdf',
       tipo: 'archivo',
       nombre: 'tasa.pdf',
       borrado: '2026-12-01T10:00:00Z',
       caduca: '2026-12-31T10:00:00Z',
     };
     render(<ListaDePapelera elementos={[elemento]} dias={() => 30} alRecuperar={alRecuperar} />);
-    expect(screen.getByText('Universidad')).toBeTruthy();
+    expect(screen.getByText('Proyectos')).toBeTruthy();
     expect(screen.getByText(/30 días/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Recuperar/ }));
     expect(alRecuperar).toHaveBeenCalledWith(elemento);
@@ -364,7 +364,7 @@ describe('compartir', () => {
       id: 'e_uno',
       tipo: 'descarga',
       documento: documento.id,
-      ruta: 'Universidad/tasa.pdf',
+      ruta: 'Proyectos/tasa.pdf',
       carpeta: null,
       nombre: null,
       creado: '2026-12-01T10:00:00Z',
@@ -394,13 +394,13 @@ describe('los recientes', () => {
     render(
       <ListaDeRecientes
         elementos={[
-          { ...archivo, id: 'f_7k2m9xqa', titulo: 'tasa.pdf', ruta: 'Universidad/tasa.pdf', tamano: 18_233, fecha: '2026-11-19T18:00:00Z' },
+          { ...archivo, id: 'f_7k2m9xqa', titulo: 'tasa.pdf', ruta: 'Proyectos/tasa.pdf', tamano: 18_233, fecha: '2026-11-19T18:00:00Z' },
           { ...archivo, id: 'f_3p8n2wqz', titulo: 'lista.md', ruta: 'lista.md', tamano: 42, fecha: '2026-11-20T10:00:00Z' },
         ]}
       />,
     );
-    expect(screen.getByRole('link', { name: 'tasa.pdf' }).getAttribute('href')).toBe('/archivos/Universidad/tasa.pdf');
-    expect(screen.getByText('Universidad')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'tasa.pdf' }).getAttribute('href')).toBe('/archivos/Proyectos/tasa.pdf');
+    expect(screen.getByText('Proyectos')).toBeTruthy();
     expect(screen.getByText('18 KB')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'lista.md' }).getAttribute('href')).toBe('/archivos/lista.md');
     expect(screen.getByText('Mi unidad')).toBeTruthy();

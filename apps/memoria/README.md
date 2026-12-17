@@ -97,11 +97,11 @@ The server also offers the agent setup guide offline to every connected client (
 
 ```markdown
 ---
-name: Universidad
-description: Carrera, asignaturas de este curso y cómo las lleva
+name: Proyectos
+description: Carrera, materias de este curso y cómo las lleva
 aliases: [uni, carrera]
 ---
-# Universidad
+# Proyectos
 
 Text, with links like [[otra-nota]], [[otra-nota#Sección|texto]] or an embed like ![[otra-nota]].
 ```

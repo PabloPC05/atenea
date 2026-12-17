@@ -267,13 +267,13 @@ describe("atenea buscar", () => {
 
 	it("--json es JSON válido con una clave por parte", async () => {
 		const r = await atenea(["buscar", "alfa", "--json"], {
-			respuestas: { archivos: { salida: '[{"ruta":"Universidad/a.pdf"}]\n', error: "1 resultado\n" }, correo: { salida: '[{"id":"331da2e3c4.g.18c2ab"}]\n' } },
+			respuestas: { archivos: { salida: '[{"ruta":"Proyectos/a.pdf"}]\n', error: "1 resultado\n" }, correo: { salida: '[{"id":"331da2e3c4.g.18c2ab"}]\n' } },
 		});
 		expect(r.codigo).toBe(0);
 		const j = JSON.parse(r.salida);
 		expect(Object.keys(j)).toEqual(["notas", "archivos", "correo"]);
 		expect(j.notas.ok).toBe(true);
-		expect(j.archivos).toEqual({ ok: true, resultados: [{ ruta: "Universidad/a.pdf" }], aviso: "1 resultado" });
+		expect(j.archivos).toEqual({ ok: true, resultados: [{ ruta: "Proyectos/a.pdf" }], aviso: "1 resultado" });
 		expect(j.correo).toEqual({ ok: true, resultados: [{ id: "331da2e3c4.g.18c2ab" }] });
 		for (const x of await llamadas()) expect(x.argv).toEqual(["buscar", "--limite", "5", "--json", "alfa"]);
 	});

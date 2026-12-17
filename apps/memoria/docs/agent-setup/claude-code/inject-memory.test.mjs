@@ -15,7 +15,7 @@ const check = (ok, what) => {
 // --- Query building ---
 const queries = [
   ["what did we decide about the car insurance renewal?", (q) => q.includes("car") && q.includes("insurance") && !/\bthe\b/.test(q)],
-  ["¿qué quedó pendiente del proyecto de la universidad?", (q) => q.includes("proyecto") && q.includes("universidad") && !/\bdel\b/.test(q)],
+  ["¿qué quedó pendiente del proyecto de la proyectos?", (q) => q.includes("proyecto") && q.includes("proyectos") && !/\bdel\b/.test(q)],
   ["/compact", (q) => q === null],
   ["!git status --short", (q) => q === null],
   ["ok thanks", (q) => q === null],

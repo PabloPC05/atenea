@@ -29,12 +29,12 @@ test.describe('navegar', () => {
     await expect(page.getByRole('heading', { name: 'Mi unidad', level: 1 })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Secciones' })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Dónde estás' })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Universidad' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Proyectos' })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Fotos' })).toBeVisible();
     await expect(fila(page, 'Presupuesto 2026.csv')).toBeVisible();
     // Las carpetas van delante de los archivos.
     const nombres = await page.locator('table.tabla tbody .celda-nombre a').allTextContents();
-    expect(nombres.slice(0, 3)).toEqual(['Fotos', 'Notas', 'Universidad']);
+    expect(nombres.slice(0, 3)).toEqual(['Fotos', 'Notas', 'Proyectos']);
   });
 
   test('recargar una carpeta no deja ninguna petición fallida en la consola', async ({ page }) => {
@@ -49,7 +49,7 @@ test.describe('navegar', () => {
       if (mensaje.type() === 'error') quejas.push(`consola: ${mensaje.text()}`);
     });
 
-    await page.goto('/archivos/Universidad/Matricula/2024');
+    await page.goto('/archivos/Proyectos/Matricula/2024');
     await expect(page.getByRole('heading', { name: '2024', level: 1 })).toBeVisible();
     await page.reload();
     await expect(page.getByRole('heading', { name: '2024', level: 1 })).toBeVisible();
@@ -59,15 +59,15 @@ test.describe('navegar', () => {
 
   test('entrar en una carpeta cambia la dirección y se puede recargar', async ({ page }) => {
     await page.goto('/archivos/');
-    await page.getByRole('link', { name: 'Universidad' }).click();
+    await page.getByRole('link', { name: 'Proyectos' }).click();
 
-    await expect(page).toHaveURL(/\/archivos\/Universidad$/);
-    await expect(page.getByRole('heading', { name: 'Universidad', level: 1 })).toBeVisible();
+    await expect(page).toHaveURL(/\/archivos\/Proyectos$/);
+    await expect(page.getByRole('heading', { name: 'Proyectos', level: 1 })).toBeVisible();
     await expect(page.getByRole('link', { name: 'tasa.pdf' })).toBeVisible();
 
     await page.getByRole('link', { name: 'Matricula' }).click();
     await page.getByRole('link', { name: '2024' }).click();
-    await expect(page).toHaveURL(/\/archivos\/Universidad\/Matricula\/2024$/);
+    await expect(page).toHaveURL(/\/archivos\/Proyectos\/Matricula\/2024$/);
 
     // Recargar: la misma carpeta, sin perder nada.
     await page.reload();
@@ -75,12 +75,12 @@ test.describe('navegar', () => {
     await expect(page.getByRole('link', { name: 'notas.txt' })).toBeVisible();
 
     // Y las migas llevan de vuelta.
-    await page.getByRole('navigation', { name: 'Dónde estás' }).getByRole('link', { name: 'Universidad' }).click();
-    await expect(page).toHaveURL(/\/archivos\/Universidad$/);
+    await page.getByRole('navigation', { name: 'Dónde estás' }).getByRole('link', { name: 'Proyectos' }).click();
+    await expect(page).toHaveURL(/\/archivos\/Proyectos$/);
   });
 
   test('se ordena por nombre, por tamaño y por fecha, y se cambia a cuadrícula', async ({ page }) => {
-    await page.goto('/archivos/Universidad');
+    await page.goto('/archivos/Proyectos');
 
     await page.getByRole('button', { name: /Ordenar por tamaño/ }).click();
     const tamanos = await page.locator('table.tabla tbody tr td.col-tamano').allTextContents();
@@ -114,7 +114,7 @@ test.describe('navegar', () => {
 
   test('abrir un archivo no deja ningún error en la consola ni pide nada que no exista', async ({ page }) => {
     // La dirección `/archivos/<ruta>` no distingue una carpeta de un archivo. Antes se preguntaba primero por la
-    // carpeta, así que **cada** ficha de archivo dejaba un 404 en la consola (`…/archivos?carpeta=Universidad%2Ftasa.pdf`)
+    // carpeta, así que **cada** ficha de archivo dejaba un 404 en la consola (`…/archivos?carpeta=Proyectos%2Ftasa.pdf`)
     // y gastaba dos peticiones donde cabe una.
     const quejas: string[] = [];
     page.on('response', (respuesta) => {
@@ -124,14 +124,14 @@ test.describe('navegar', () => {
       if (mensaje.type() === 'error') quejas.push(`consola: ${mensaje.text()}`);
     });
 
-    await page.goto('/archivos/Universidad/tasa.pdf');
+    await page.goto('/archivos/Proyectos/tasa.pdf');
     await expect(page.getByRole('heading', { name: 'tasa.pdf', level: 1 })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Detalles del archivo' })).toBeVisible();
     expect(quejas).toEqual([]);
   });
 
   test('abrir un PDF enseña su vista previa, su ID y la cita del contrato', async ({ page }) => {
-    await page.goto('/archivos/Universidad/tasa.pdf');
+    await page.goto('/archivos/Proyectos/tasa.pdf');
 
     await expect(page.getByRole('heading', { name: 'tasa.pdf', level: 1 })).toBeVisible();
     const vista = page.locator('iframe[title="Vista previa de tasa.pdf"]');
@@ -144,7 +144,7 @@ test.describe('navegar', () => {
     const id = (await detalles.locator('dd code').first().textContent())?.trim() ?? '';
     expect(id).toMatch(/^f_[0-9a-z]{8}$/);
     await expect(detalles.locator('code', { hasText: `[doc: ${id}` })).toBeVisible();
-    await expect(detalles).toContainText('Universidad');
+    await expect(detalles).toContainText('Proyectos');
 
     // Los usos se los pide a la memoria (§6, v0.6), que no lo cita en ningún sitio: se dice y no que «no hay usos».
     await expect(detalles).toContainText('Ninguna nota de la memoria lo cita todavía.');
@@ -160,7 +160,7 @@ test.describe('navegar', () => {
     // La memoria es una pieza aparte y opcional (§2, §6): si no está instalada, la web lo dice y sigue. Con esta
     // galleta, la memoria de juguete contesta 404, como una instalación que no la tiene.
     await page.context().addCookies([{ name: 'atenea-pruebas-sin-memoria', value: '1', url: baseURL as string }]);
-    await page.goto('/archivos/Universidad/tasa.pdf');
+    await page.goto('/archivos/Proyectos/tasa.pdf');
     const detalles = page.getByRole('region', { name: 'Detalles del archivo' });
     await expect(detalles).toContainText('La memoria no está instalada o no ha contestado');
     expect(await page.getByRole('heading', { name: 'tasa.pdf', level: 1 }).isVisible()).toBe(true);
@@ -184,14 +184,14 @@ test.describe('navegar', () => {
     });
 
     // El PDF (en su `<iframe>`) y una imagen (en un `<img>`): los dos piden la vista previa.
-    await page.goto('/archivos/Universidad/tasa.pdf');
+    await page.goto('/archivos/Proyectos/tasa.pdf');
     await expect(page.locator('iframe[title="Vista previa de tasa.pdf"]')).toBeVisible();
     await page.goto('/archivos/Fotos/viaje.png');
     const imagen = page.locator('img[alt="Vista previa de viaje.png"]');
     await expect.poll(() => imagen.evaluate((uno) => (uno as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
     // Y el texto, por la vista previa tal cual (lo que se sirve en línea es `text/plain`).
-    const documento = await request.get('/api/v1/archivos/id?ruta=Universidad/acta.txt');
+    const documento = await request.get('/api/v1/archivos/id?ruta=Proyectos/acta.txt');
     const { id } = (await documento.json()) as { id: string };
     await page.goto(`/archivos/ver/${id}`);
     expect(await page.evaluate(() => document.body.innerText)).toContain('Acta de la reunion del 12 de noviembre');
@@ -278,14 +278,14 @@ test.describe('navegar', () => {
     await renombrar.getByRole('button', { name: 'Guardar' }).click();
     await expect(page.getByRole('link', { name: `${nombre} renombrada` })).toBeVisible();
 
-    // Mover a Universidad, con el diálogo que deja elegir carpeta.
+    // Mover a Proyectos, con el diálogo que deja elegir carpeta.
     await casilla(page, `${nombre} renombrada`).check();
     await page.getByRole('button', { name: 'Mover', exact: true }).click();
     const mover = page.getByRole('dialog', { name: /Mover 1 elemento/ });
-    await mover.getByRole('button', { name: 'Universidad' }).click();
+    await mover.getByRole('button', { name: 'Proyectos' }).click();
     await mover.getByRole('button', { name: 'Mover aquí' }).click();
     await expect(page.getByRole('link', { name: `${nombre} renombrada` })).toHaveCount(0);
-    await page.getByRole('link', { name: 'Universidad' }).click();
+    await page.getByRole('link', { name: 'Proyectos' }).click();
     await expect(page.getByRole('link', { name: `${nombre} renombrada` })).toBeVisible();
 
     // A la papelera y de vuelta.
@@ -301,9 +301,9 @@ test.describe('navegar', () => {
     await enPapelera.getByRole('button', { name: 'Recuperar' }).click();
     await expect(page.getByRole('link', { name: `${nombre} renombrada` })).toHaveCount(0);
 
-    // Y ha vuelto a su sitio, dentro de Universidad (la papelera no lleva migas: se va por la barra lateral).
+    // Y ha vuelto a su sitio, dentro de Proyectos (la papelera no lleva migas: se va por la barra lateral).
     await page.getByRole('navigation', { name: 'Secciones' }).getByRole('link', { name: 'Mi unidad' }).click();
-    await page.getByRole('link', { name: 'Universidad' }).click();
+    await page.getByRole('link', { name: 'Proyectos' }).click();
     await expect(page.getByRole('link', { name: `${nombre} renombrada` })).toBeVisible();
   });
 
@@ -386,7 +386,7 @@ test.describe('navegar', () => {
 
 test.describe('compartir', () => {
   test('crear un enlace, abrirlo sin sesión y revocarlo', async ({ page, context }) => {
-    await page.goto('/archivos/Universidad/tasa.pdf');
+    await page.goto('/archivos/Proyectos/tasa.pdf');
     await page.getByRole('button', { name: /Compartir/ }).click();
     const dialogo = page.getByRole('dialog', { name: /Compartir «tasa\.pdf»/ });
     await expect(dialogo).toBeVisible();

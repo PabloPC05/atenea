@@ -7,7 +7,7 @@ cambia en otro sitio (los eventos del servidor).
 
 Es una aplicación de una sola página: **la sirve el mismo servidor de Archivos**, en el mismo puerto que la API. La web
 no sabe su dominio: todo va en rutas relativas y el servidor le pone un `<base href="/archivos/">`, así que un enlace
-directo a una carpeta o a un archivo (`/archivos/Universidad/tasa.pdf`) se puede recargar y abrir.
+directo a una carpeta o a un archivo (`/archivos/Proyectos/tasa.pdf`) se puede recargar y abrir.
 
 La puerta sigue delante: quita el prefijo de la app, firma la petición y le deja al servidor la cabecera
 `X-Atenea-Ruta-Original`. Por esa cabecera el servidor sabe que la petición viene por la web (y no por la API). **Todo va
@@ -65,7 +65,7 @@ npm run capturas   # deja los PNG en web/capturas/
 ```
 
 Son cinco: escritorio en claro y en oscuro, los detalles de un archivo y móvil en claro y en oscuro. Salen de los mismos
-servidores de prueba, así que enseñan datos inventados (`Universidad/tasa.pdf`, `f_…`).
+servidores de prueba, así que enseñan datos inventados (`Proyectos/tasa.pdf`, `f_…`).
 
 ## Cómo está hecha
 
