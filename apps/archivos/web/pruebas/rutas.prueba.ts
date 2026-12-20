@@ -14,7 +14,7 @@ describe('el prefijo', () => {
 describe('las direcciones de la web', () => {
   test('una carpeta, con sus trozos codificados y la raíz con su barra', () => {
     expect(urlDeCarpeta('')).toBe('/archivos/');
-    expect(urlDeCarpeta('Universidad')).toBe('/archivos/Universidad');
+    expect(urlDeCarpeta('Proyectos')).toBe('/archivos/Proyectos');
     expect(urlDeCarpeta('Idea con acentos/2024')).toBe('/archivos/Idea%20con%20acentos/2024');
   });
 
@@ -25,9 +25,9 @@ describe('las direcciones de la web', () => {
   });
 
   test('la búsqueda va en la dirección, para poder recargarla; vacía, no ensucia', () => {
-    expect(conBusqueda('/archivos/Universidad', 'tasa')).toBe('/archivos/Universidad?q=tasa');
-    expect(conBusqueda('/archivos/Universidad', '  ')).toBe('/archivos/Universidad');
-    expect(conBusqueda('/archivos/Universidad', 'a b')).toBe('/archivos/Universidad?q=a%20b');
+    expect(conBusqueda('/archivos/Proyectos', 'tasa')).toBe('/archivos/Proyectos?q=tasa');
+    expect(conBusqueda('/archivos/Proyectos', '  ')).toBe('/archivos/Proyectos');
+    expect(conBusqueda('/archivos/Proyectos', 'a b')).toBe('/archivos/Proyectos?q=a%20b');
   });
 });
 
@@ -38,8 +38,8 @@ describe('leer una dirección', () => {
   });
 
   test('una ruta es una ruta: la web decide luego si es carpeta o archivo', () => {
-    expect(parsear('/archivos/Universidad', '')).toEqual({ vista: { tipo: 'ruta', ruta: 'Universidad' }, consulta: '' });
-    expect(parsear('/archivos/Universidad/tasa.pdf', '')).toEqual({ vista: { tipo: 'ruta', ruta: 'Universidad/tasa.pdf' }, consulta: '' });
+    expect(parsear('/archivos/Proyectos', '')).toEqual({ vista: { tipo: 'ruta', ruta: 'Proyectos' }, consulta: '' });
+    expect(parsear('/archivos/Proyectos/tasa.pdf', '')).toEqual({ vista: { tipo: 'ruta', ruta: 'Proyectos/tasa.pdf' }, consulta: '' });
   });
 
   test('los trozos vienen codificados y se entienden', () => {
@@ -51,11 +51,11 @@ describe('leer una dirección', () => {
     expect(parsear('/archivos/papelera', '').vista).toEqual({ tipo: 'papelera' });
     expect(parsear('/archivos/compartidos', '').vista).toEqual({ tipo: 'compartidos' });
     // Una carpeta que se llame así, dentro de otra, no es la vista: es una carpeta.
-    expect(parsear('/archivos/Universidad/recientes', '').vista).toEqual({ tipo: 'ruta', ruta: 'Universidad/recientes' });
+    expect(parsear('/archivos/Proyectos/recientes', '').vista).toEqual({ tipo: 'ruta', ruta: 'Proyectos/recientes' });
   });
 
   test('la búsqueda sale de la consulta', () => {
-    expect(parsear('/archivos/Universidad', '?q=tasa').consulta).toBe('tasa');
+    expect(parsear('/archivos/Proyectos', '?q=tasa').consulta).toBe('tasa');
     expect(parsear('/archivos/', '').consulta).toBe('');
   });
 
@@ -73,8 +73,8 @@ describe('navegar', () => {
     };
     window.addEventListener('popstate', escuchar);
     try {
-      ir('/archivos/Universidad');
-      expect(window.location.pathname).toBe('/archivos/Universidad');
+      ir('/archivos/Proyectos');
+      expect(window.location.pathname).toBe('/archivos/Proyectos');
       expect(avisada).toBe(true);
     } finally {
       window.removeEventListener('popstate', escuchar);

@@ -9,9 +9,9 @@ import { commitByHand, CONVENTIONS, makeMemory, note, reader, writer } from "./h
 
 const SEED = {
 	"AGENTS.md": "# Normas\n\nEnlaza con [[nombre]].\n",
-	"yo/perfil.md": note("Perfil", "Quién es Alex", "Estudia en la [[universidad]]. Vive en [[piso-de-oviedo]].", "aliases: [yo, Alex]\n"),
-	"temas/universidad.md": note("Universidad", "Carrera y asignaturas", "## Este curso\n\nCinco asignaturas; la peor es Estadística.\n\n## Exámenes\n\nEn enero.\n"),
-	"temas/piso-de-oviedo.md": note("Piso de Oviedo", "El piso de Oviedo y su hipoteca", "Hipotecas y préstamos. Ver [[universidad#Exámenes|exámenes]]."),
+	"yo/perfil.md": note("Perfil", "Quién es Alex", "Estudia en la [[proyectos]]. Vive en [[piso-de-oviedo]].", "aliases: [yo, Alex]\n"),
+	"temas/proyectos.md": note("Proyectos", "Carrera y materias", "## Este curso\n\nCinco materias; la peor es Estadística.\n\n## Exámenes\n\nEn enero.\n"),
+	"temas/piso-de-oviedo.md": note("Piso de Oviedo", "El piso de Oviedo y su hipoteca", "Hipotecas y préstamos. Ver [[proyectos#Exámenes|exámenes]]."),
 	"archivo/viejo.md": note("Viejo", "Nota archivada", "hipoteca antigua", 'sustituida_por: "[[piso-de-oviedo]]"\n'),
 };
 
@@ -37,7 +37,7 @@ describe("reading", () => {
 		env = await makeMemory(SEED);
 		const { index } = env.memory.list({}) as { index: ReturnType<MemoryService["shortIndex"]> };
 		expect(index.full).toEqual([{ folder: "yo", notes: [{ path: "yo/perfil.md", name: "perfil", title: "Perfil", description: "Quién es Alex", aliases: ["yo", "Alex"] }] }]);
-		expect(index.folders).toEqual([{ folder: "temas", count: 2, names: ["piso-de-oviedo", "universidad"], more: 0 }]);
+		expect(index.folders).toEqual([{ folder: "temas", count: 2, names: ["piso-de-oviedo", "proyectos"], more: 0 }]);
 		const instructions = await env.memory.instructions();
 		expect(instructions).toContain("Enlaza con [[nombre]]");
 		expect(instructions).toContain("[[perfil]] — Perfil: Quién es Alex");
@@ -47,7 +47,7 @@ describe("reading", () => {
 	it("lists a folder with dates and authors from git", async () => {
 		env = await makeMemory(SEED);
 		const r = env.memory.list({ folder: "temas" }) as { notes: { path: string; updated_by: string; updated_at: string }[] };
-		expect(r.notes.map((n) => n.path)).toEqual(["temas/piso-de-oviedo.md", "temas/universidad.md"]);
+		expect(r.notes.map((n) => n.path)).toEqual(["temas/piso-de-oviedo.md", "temas/proyectos.md"]);
 		expect(r.notes[0]?.updated_by).toBe("Seeder");
 		expect(r.notes[0]?.updated_at).toMatch(/^\d{4}-/);
 		await expectCode(() => env!.memory.list({ folder: "nada" }), "NOT_FOUND");
@@ -71,26 +71,26 @@ describe("reading", () => {
 
 	it("reads notes and sections by path or name", async () => {
 		env = await makeMemory(SEED);
-		const full = await env.memory.read({ name: "[[universidad]]" });
-		expect(full.path).toBe("temas/universidad.md");
-		expect(full.sections.map((s) => s.heading)).toEqual(["Universidad", "Este curso", "Exámenes"]);
+		const full = await env.memory.read({ name: "[[proyectos]]" });
+		expect(full.path).toBe("temas/proyectos.md");
+		expect(full.sections.map((s) => s.heading)).toEqual(["Proyectos", "Este curso", "Exámenes"]);
 		expect((full as { links_in?: number }).links_in).toBe(2);
-		const sec = await env.memory.read({ path: "temas/universidad.md", section: "examenes" });
+		const sec = await env.memory.read({ path: "temas/proyectos.md", section: "examenes" });
 		expect(sec.content).toBe("## Exámenes\n\nEn enero.\n");
 		expect(sec.hash).toBe(full.hash);
-		await expectCode(env.memory.read({ name: "universidat" }), "NOT_FOUND").then((e) => expect(e.details.suggestions).toContain("temas/universidad.md"));
-		await expectCode(env.memory.read({ path: "temas/universidad.md", section: "nada" }), "SECTION_NOT_FOUND");
-		await expectCode(env.memory.read({ path: "temas/universidad.md", name: "x" }), "INVALID_ARGUMENT");
+		await expectCode(env.memory.read({ name: "universidat" }), "NOT_FOUND").then((e) => expect(e.details.suggestions).toContain("temas/proyectos.md"));
+		await expectCode(env.memory.read({ path: "temas/proyectos.md", section: "nada" }), "SECTION_NOT_FOUND");
+		await expectCode(env.memory.read({ path: "temas/proyectos.md", name: "x" }), "INVALID_ARGUMENT");
 	});
 
 	it("gives links both ways with context, and history with trailers", async () => {
 		env = await makeMemory(SEED);
-		const l = (await env.memory.links({ name: "universidad" })) as { in: { src_path: string; context: string }[] };
+		const l = (await env.memory.links({ name: "proyectos" })) as { in: { src_path: string; context: string }[] };
 		expect(l.in.map((x) => x.src_path).sort()).toEqual(["temas/piso-de-oviedo.md", "yo/perfil.md"]);
 		const out = (await env.memory.links({ name: "piso-de-oviedo", direction: "out" })) as { out: { target_path: string; heading?: string }[] };
-		expect(out.out).toEqual([{ target_name: "universidad", target_path: "temas/universidad.md", heading: "Exámenes", line: 7 }]);
-		await env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "En enero.", new_string: "En enero y junio." }], reason: "Añadir junio" });
-		const h = await env.memory.history({ name: "universidad" });
+		expect(out.out).toEqual([{ target_name: "proyectos", target_path: "temas/proyectos.md", heading: "Exámenes", line: 7 }]);
+		await env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "En enero.", new_string: "En enero y junio." }], reason: "Añadir junio" });
+		const h = await env.memory.history({ name: "proyectos" });
 		expect(h.commits[0]).toMatchObject({ author: "Test Writer", message: "Añadir junio", trailers: { Client: "test-writer", Tool: "edit" } });
 	});
 });
@@ -99,11 +99,11 @@ describe("relations", () => {
 	it("indexes typed links, filters by relation and lists keys in the instructions", async () => {
 		env = await makeMemory({
 			...SEED,
-			"personas/sara.md": note("Sara", "Amiga de Alex", "estudia_en:: [[universidad]]\n\nVive en [[piso-de-oviedo]]."),
+			"personas/sara.md": note("Sara", "Amiga de Alex", "estudia_en:: [[proyectos]]\n\nVive en [[piso-de-oviedo]]."),
 		});
-		const all = (await env.memory.links({ name: "universidad", direction: "in" })) as { in: { src_path: string; relation?: string }[] };
+		const all = (await env.memory.links({ name: "proyectos", direction: "in" })) as { in: { src_path: string; relation?: string }[] };
 		expect(all.in.find((l) => l.src_path === "personas/sara.md")?.relation).toBe("estudia_en");
-		const typed = (await env.memory.links({ name: "universidad", direction: "in", relation: "Estudia_en::" })) as { in: { src_path: string }[] };
+		const typed = (await env.memory.links({ name: "proyectos", direction: "in", relation: "Estudia_en::" })) as { in: { src_path: string }[] };
 		expect(typed.in.map((l) => l.src_path)).toEqual(["personas/sara.md"]);
 		const out = (await env.memory.links({ name: "viejo", direction: "out" })) as { out: { relation?: string }[] };
 		expect(out.out[0]?.relation).toBe("sustituida_por");
@@ -112,9 +112,9 @@ describe("relations", () => {
 
 	it("warns about relation keys outside the allowed list", async () => {
 		const conventions = `${CONVENTIONS}\n[relations]\nallowed = ["estudia_en", "sustituida_por"]\n`;
-		env = await makeMemory({ "memory.toml": conventions, "temas/universidad.md": note("Universidad", "Carrera"), "personas/ana.md": note("Ana", "Amiga", "va_a:: [[universidad]]") });
+		env = await makeMemory({ "memory.toml": conventions, "temas/proyectos.md": note("Proyectos", "Carrera"), "personas/ana.md": note("Ana", "Amiga", "va_a:: [[proyectos]]") });
 		expect(env.memory.list({ folder: "personas" })).toMatchObject({ notes: [{ problems: ["relation «va_a» is not in the allowed list"] }] });
-		const r = await env.memory.create(writer, { path: "personas/luis.md", content: note("Luis", "Amigo", "estudia_en:: [[universidad]]\nprofe_de:: [[universidad]]"), reason: "Nueva persona" });
+		const r = await env.memory.create(writer, { path: "personas/luis.md", content: note("Luis", "Amigo", "estudia_en:: [[proyectos]]\nprofe_de:: [[proyectos]]"), reason: "Nueva persona" });
 		expect(r.warnings).toMatchObject([{ code: "UNKNOWN_RELATIONS", relations: ["profe_de"] }]);
 		expect(await env.memory.instructions()).toContain("Relation keys of this memory: estudia_en, sustituida_por.");
 	});
@@ -137,40 +137,40 @@ describe("writing", () => {
 	it("guards create: path, name uniqueness, frontmatter, duplicates", async () => {
 		env = await makeMemory(SEED);
 		const c = (path: string, content: string, confirm_new = false) => env!.memory.create(writer, { path, content, reason: "x", confirm_new });
-		await expectCode(c("temas/universidad.md", note("U", "d")), "ALREADY_EXISTS");
-		await expectCode(c("proyectos/universidad.md", note("U2", "d")), "NAME_TAKEN");
+		await expectCode(c("temas/proyectos.md", note("U", "d")), "ALREADY_EXISTS");
+		await expectCode(c("proyectos/proyectos.md", note("U2", "d")), "NAME_TAKEN");
 		await expectCode(c("temas/Mal.md", note("M", "d")), "INVALID_FILENAME");
 		await expectCode(c("otros/x.md", note("X", "d")), "INVALID_PATH");
 		await expectCode(c("temas/sin-desc.md", "---\nname: X\n---\n"), "INVALID_FRONTMATTER");
-		const dup = await expectCode(c("temas/universidades.md", note("La universidad", "Otra")), "DUPLICATE_CANDIDATES");
-		expect((dup.details.candidates as { path: string }[]).map((x) => x.path)).toContain("temas/universidad.md");
-		await expect(c("temas/universidades.md", note("La universidad", "Otra"), true)).resolves.toMatchObject({ path: "temas/universidades.md" });
+		const dup = await expectCode(c("temas/proyectoses.md", note("La proyectos", "Otra")), "DUPLICATE_CANDIDATES");
+		expect((dup.details.candidates as { path: string }[]).map((x) => x.path)).toContain("temas/proyectos.md");
+		await expect(c("temas/proyectoses.md", note("La proyectos", "Otra"), true)).resolves.toMatchObject({ path: "temas/proyectoses.md" });
 		await expectCode(env.memory.create(reader, { path: "temas/r.md", content: note("R", "d"), reason: "x" }), "FORBIDDEN");
 		await expectCode(env.memory.create(writer, { path: "temas/r.md", content: note("R", "d"), reason: " " }), "INVALID_ARGUMENT");
 	});
 
 	it("edits with exact replacements, atomically", async () => {
 		env = await makeMemory(SEED);
-		const before = await env.memory.read({ name: "universidad" });
-		await expectCode(env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }, { old_string: "nope", new_string: "x" }], reason: "x" }), "EDIT_NO_MATCH");
-		expect((await env.memory.read({ name: "universidad" })).hash).toBe(before.hash);
-		await expectCode(env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "\n\n", new_string: "\n" }], reason: "x" }), "EDIT_AMBIGUOUS");
-		await expectCode(env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }], hash: "0".repeat(40), reason: "x" }), "CONFLICT");
-		await expectCode(env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "description: Carrera y asignaturas", new_string: "description: |\n  a\n  b" }], reason: "x" }), "INVALID_FRONTMATTER");
-		const r = await env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }, { old_string: "Seis", new_string: "Siete" }], reason: "Cambio" });
-		expect(await readFile(join(env.root, "data/repo/temas/universidad.md"), "utf8")).toContain("Siete asignaturas");
+		const before = await env.memory.read({ name: "proyectos" });
+		await expectCode(env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }, { old_string: "nope", new_string: "x" }], reason: "x" }), "EDIT_NO_MATCH");
+		expect((await env.memory.read({ name: "proyectos" })).hash).toBe(before.hash);
+		await expectCode(env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "\n\n", new_string: "\n" }], reason: "x" }), "EDIT_AMBIGUOUS");
+		await expectCode(env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }], hash: "0".repeat(40), reason: "x" }), "CONFLICT");
+		await expectCode(env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "description: Carrera y materias", new_string: "description: |\n  a\n  b" }], reason: "x" }), "INVALID_FRONTMATTER");
+		const r = await env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }, { old_string: "Seis", new_string: "Siete" }], reason: "Cambio" });
+		expect(await readFile(join(env.root, "data/repo/temas/proyectos.md"), "utf8")).toContain("Siete materias");
 		expect(r.commit).not.toBeNull();
-		const same = await env.memory.edit(writer, { name: "universidad", edits: [{ old_string: "Siete", new_string: "Siete" }], reason: "nada" });
+		const same = await env.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "Siete", new_string: "Siete" }], reason: "nada" });
 		expect(same.warnings.map((w) => w.code)).toContain("NO_CHANGES");
 	});
 
 	it("write requires the hash read before", async () => {
 		env = await makeMemory(SEED);
-		const cur = await env.memory.read({ name: "universidad" });
-		await expectCode(env.memory.write(writer, { name: "universidad", content: note("Universidad", "d"), hash: "", reason: "x" }), "INVALID_ARGUMENT");
-		const conflict = await expectCode(env.memory.write(writer, { name: "universidad", content: note("Universidad", "d"), hash: "f".repeat(40), reason: "x" }), "CONFLICT");
+		const cur = await env.memory.read({ name: "proyectos" });
+		await expectCode(env.memory.write(writer, { name: "proyectos", content: note("Proyectos", "d"), hash: "", reason: "x" }), "INVALID_ARGUMENT");
+		const conflict = await expectCode(env.memory.write(writer, { name: "proyectos", content: note("Proyectos", "d"), hash: "f".repeat(40), reason: "x" }), "CONFLICT");
 		expect(conflict.details.hash).toBe(cur.hash);
-		const r = await env.memory.write(writer, { name: "universidad", content: note("Universidad", "Nueva"), hash: cur.hash, reason: "Reescrita" });
+		const r = await env.memory.write(writer, { name: "proyectos", content: note("Proyectos", "Nueva"), hash: cur.hash, reason: "Reescrita" });
 		expect(r.hash).not.toBe(cur.hash);
 	});
 
@@ -185,13 +185,13 @@ describe("writing", () => {
 		expect(files.trim().split("\n").sort()).toEqual(["archivo/piso-oviedo-antiguo.md", "archivo/viejo.md", "temas/piso-de-oviedo.md", "yo/perfil.md"]);
 		const broken = env.memory.index.brokenLinks().filter((l) => l.srcPath !== "AGENTS.md");
 		expect(broken).toEqual([]);
-		await expectCode(env.memory.move(writer, { from: "temas/universidad.md", to: "temas/perfil.md", hash: (await env.memory.read({ name: "universidad" })).hash, reason: "x" }), "NAME_TAKEN");
+		await expectCode(env.memory.move(writer, { from: "temas/proyectos.md", to: "temas/perfil.md", hash: (await env.memory.read({ name: "proyectos" })).hash, reason: "x" }), "NAME_TAKEN");
 	});
 
 	it("deletes only without backlinks", async () => {
 		env = await makeMemory(SEED);
-		const uni = await env.memory.read({ name: "universidad" });
-		const e = await expectCode(env.memory.delete(writer, { name: "universidad", hash: uni.hash, reason: "x" }), "HAS_BACKLINKS");
+		const uni = await env.memory.read({ name: "proyectos" });
+		const e = await expectCode(env.memory.delete(writer, { name: "proyectos", hash: uni.hash, reason: "x" }), "HAS_BACKLINKS");
 		expect((e.details.backlinks as unknown[]).length).toBe(2);
 		const perfil = await env.memory.read({ name: "perfil" });
 		await env.memory.delete(writer, { name: "perfil", hash: perfil.hash, reason: "Fuera" });
@@ -204,13 +204,13 @@ describe("writing", () => {
 		const n = 6;
 		await Promise.all(
 			Array.from({ length: n }, (_, i) =>
-				env!.memory.edit(writer, { name: "universidad", edits: [{ old_string: "En enero.", new_string: `En enero.\nLínea ${i}.` }], reason: `Línea ${i}` }),
+				env!.memory.edit(writer, { name: "proyectos", edits: [{ old_string: "En enero.", new_string: `En enero.\nLínea ${i}.` }], reason: `Línea ${i}` }),
 			),
 		);
-		const text = await readFile(join(env.root, "data/repo/temas/universidad.md"), "utf8");
+		const text = await readFile(join(env.root, "data/repo/temas/proyectos.md"), "utf8");
 		for (let i = 0; i < n; i++) expect(text).toContain(`Línea ${i}.`);
-		const cur = await env.memory.read({ name: "universidad" });
-		const results = await Promise.allSettled([0, 1, 2].map((i) => env!.memory.write(writer, { name: "universidad", content: note("Universidad", `v${i}`), hash: cur.hash, reason: `w${i}` })));
+		const cur = await env.memory.read({ name: "proyectos" });
+		const results = await Promise.allSettled([0, 1, 2].map((i) => env!.memory.write(writer, { name: "proyectos", content: note("Proyectos", `v${i}`), hash: cur.hash, reason: `w${i}` })));
 		expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
 		expect(results.filter((r) => r.status === "rejected").map((r) => ((r as PromiseRejectedResult).reason as MemoryError).code)).toEqual(["CONFLICT", "CONFLICT"]);
 	});
@@ -223,13 +223,13 @@ describe("recent and revert", () => {
 		env = await makeMemory(SEED);
 		const m = env.memory;
 		await m.create({ ...writer, session: "s-1" }, { path: "personas/sara.md", content: note("Sara", "Amiga"), reason: "Nueva persona" });
-		await m.edit({ id: "otro", name: "Otro Agente", scope: "write" }, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis asignaturas" });
+		await m.edit({ id: "otro", name: "Otro Agente", scope: "write" }, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis materias" });
 		const piso = await m.read({ name: "piso-de-oviedo" });
 		await m.move(writer, { from: "piso-de-oviedo", to: "temas/piso.md", hash: piso.hash, reason: "Renombrar" });
 		await m.edit(writer, { name: "viejo", edits: [{ old_string: "antigua", new_string: "muy antigua" }], reason: "Solo archivo" });
 
 		const r = await m.recent({});
-		expect(r.commits.map((c) => c.reason)).toEqual(["Renombrar", "Seis asignaturas", "Nueva persona", "seed"]);
+		expect(r.commits.map((c) => c.reason)).toEqual(["Renombrar", "Seis materias", "Nueva persona", "seed"]);
 		expect(r.commits[0]).toMatchObject({ author: "Test Writer", client: "test-writer", tool: "move" });
 		expect(r.commits[0]?.notes).toContainEqual({ path: "temas/piso.md", name: "piso", change: "moved", from: "temas/piso-de-oviedo.md" });
 		expect(r.commits[0]?.notes).toContainEqual({ path: "yo/perfil.md", name: "perfil", change: "modified" });
@@ -240,7 +240,7 @@ describe("recent and revert", () => {
 		const withArchive = await m.recent({ include_archive: true, limit: 2 });
 		expect(withArchive.commits.map((c) => c.reason)).toEqual(["Solo archivo", "Renombrar"]);
 		expect((await m.recent({ folder: "archivo" })).commits[0]?.reason).toBe("Solo archivo");
-		expect((await m.recent({ client: "otro" })).commits.map((c) => c.reason)).toEqual(["Seis asignaturas"]);
+		expect((await m.recent({ client: "otro" })).commits.map((c) => c.reason)).toEqual(["Seis materias"]);
 		expect((await m.recent({ client: "seeder" })).commits.map((c) => c.reason)).toEqual(["seed"]);
 		expect((await m.recent({ folder: "personas" })).commits.map((c) => c.reason)).toEqual(["Nueva persona"]);
 		expect((await m.recent({ since: "1d" })).commits).toHaveLength(4);
@@ -252,20 +252,20 @@ describe("recent and revert", () => {
 	it("reverts an edit with one attributed commit, keeping later changes that do not overlap", async () => {
 		env = await makeMemory(SEED);
 		const m = env.memory;
-		const first = await m.edit(writer, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis" });
-		await m.edit(writer, { name: "universidad", edits: [{ old_string: "En enero.", new_string: "En enero y junio." }], reason: "Junio" });
+		const first = await m.edit(writer, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis" });
+		await m.edit(writer, { name: "proyectos", edits: [{ old_string: "En enero.", new_string: "En enero y junio." }], reason: "Junio" });
 		const r = await m.revert({ ...writer, session: "s-2" }, { commit: (first.commit as string).slice(0, 10), reason: "Eran cinco" });
-		expect(r).toMatchObject({ path: "temas/universidad.md", reverted: first.commit, changes: [{ path: "temas/universidad.md", change: "reverted" }], warnings: [] });
-		const text = (await m.read({ name: "universidad" })).content;
-		expect(text).toContain("Cinco asignaturas");
+		expect(r).toMatchObject({ path: "temas/proyectos.md", reverted: first.commit, changes: [{ path: "temas/proyectos.md", change: "reverted" }], warnings: [] });
+		const text = (await m.read({ name: "proyectos" })).content;
+		expect(text).toContain("Cinco materias");
 		expect(text).toContain("En enero y junio.");
-		expect(r.hash).toBe((await m.read({ name: "universidad" })).hash);
+		expect(r.hash).toBe((await m.read({ name: "proyectos" })).hash);
 		const log = await env.memory.git.out(["log", "-1", "--format=%an|%B"]);
 		expect(log).toContain("Test Writer|Eran cinco");
 		expect(log).toContain(`Reverts: ${first.commit}`);
 		expect(log).toContain("Session: s-2");
 		expect((await m.recent({ limit: 1 })).commits[0]).toMatchObject({ tool: "revert", reverts: first.commit });
-		expect(m.search({ query: "cinco" }).hits[0]?.path).toBe("temas/universidad.md");
+		expect(m.search({ query: "cinco" }).hits[0]?.path).toBe("temas/proyectos.md");
 		// Done already: nothing to change.
 		const again = await m.revert(writer, { commit: first.commit as string, reason: "Otra vez" });
 		expect(again.warnings.map((w) => w.code)).toEqual(["NO_CHANGES"]);
@@ -274,13 +274,13 @@ describe("recent and revert", () => {
 	it("refuses a revert that collides with later changes and leaves everything as it was", async () => {
 		env = await makeMemory(SEED);
 		const m = env.memory;
-		const first = await m.edit(writer, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis" });
-		const second = await m.edit(writer, { name: "universidad", edits: [{ old_string: "Seis", new_string: "Siete" }], reason: "Siete" });
+		const first = await m.edit(writer, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis" });
+		const second = await m.edit(writer, { name: "proyectos", edits: [{ old_string: "Seis", new_string: "Siete" }], reason: "Siete" });
 		const e = await expectCode(m.revert(writer, { commit: first.commit as string, reason: "x" }), "REVERT_CONFLICT");
-		expect(e.details).toMatchObject({ path: "temas/universidad.md", later_commits: [{ commit: second.commit, message: "Siete" }] });
+		expect(e.details).toMatchObject({ path: "temas/proyectos.md", later_commits: [{ commit: second.commit, message: "Siete" }] });
 		expect(await repoGit().head()).toBe(second.commit);
 		expect(await repoGit().isClean()).toBe(true);
-		expect((await m.read({ name: "universidad" })).content).toContain("Siete asignaturas");
+		expect((await m.read({ name: "proyectos" })).content).toContain("Siete materias");
 	});
 
 	it("reverting a create deletes the note, but not while others link to it; reverting a delete restores it", async () => {
@@ -302,7 +302,7 @@ describe("recent and revert", () => {
 		const back = await m.revert(writer, { commit: del.commit as string, reason: "Volver" });
 		expect(back).toMatchObject({ path: "yo/perfil.md", hash: perfil.hash, changes: [{ path: "yo/perfil.md", change: "restored" }] });
 		expect(m.search({ query: "Alex" }).hits.map((h) => h.path)).toContain("yo/perfil.md");
-		expect(((await m.links({ name: "universidad", direction: "in" })) as { in: unknown[] }).in).toHaveLength(2);
+		expect(((await m.links({ name: "proyectos", direction: "in" })) as { in: unknown[] }).in).toHaveLength(2);
 		// Created again in between: the old one does not overwrite it.
 		const del2 = await m.delete(writer, { name: "perfil", hash: perfil.hash, reason: "Fuera otra vez" });
 		await m.create(writer, { path: "yo/perfil.md", content: note("Perfil", "Nuevo perfil"), reason: "Nuevo", confirm_new: true });
@@ -318,7 +318,7 @@ describe("recent and revert", () => {
 		expect(one.changes).toEqual([{ path: "yo/perfil.md", change: "reverted" }]);
 		expect(one.warnings).toMatchObject([{ code: "BROKEN_LINKS", targets: ["piso-de-oviedo"], path: "yo/perfil.md" }]);
 		expect(await m.read({ name: "piso" })).toMatchObject({ path: "temas/piso.md" });
-		await expectCode(m.revert(writer, { commit: mv.commit as string, path: "temas/universidad.md", reason: "x" }), "NOT_FOUND");
+		await expectCode(m.revert(writer, { commit: mv.commit as string, path: "temas/proyectos.md", reason: "x" }), "NOT_FOUND");
 
 		const all = await m.revert(writer, { commit: mv.commit as string, reason: "Deshacer el cambio de nombre" });
 		expect(all.changes).toContainEqual({ path: "temas/piso-de-oviedo.md", change: "moved_back", from: "temas/piso.md" });
@@ -389,7 +389,7 @@ describe("recent and revert", () => {
 	it("validates the commit and the client", async () => {
 		env = await makeMemory(SEED);
 		const m = env.memory;
-		const first = await m.edit(writer, { name: "universidad", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis" });
+		const first = await m.edit(writer, { name: "proyectos", edits: [{ old_string: "Cinco", new_string: "Seis" }], reason: "Seis" });
 		await expectCode(m.revert(writer, { commit: "0123456789abcdef", reason: "x" }), "INVALID_REVISION");
 		await expectCode(m.revert(writer, { commit: "--all", reason: "x" }), "INVALID_REVISION");
 		await expectCode(m.revert(writer, { commit: "", reason: "x" }), "INVALID_ARGUMENT");
@@ -444,14 +444,14 @@ describe("index lifecycle", () => {
 		env = await makeMemory(SEED);
 		await env.memory.stop();
 		const repo = join(env.root, "data/repo");
-		await writeFile(join(repo, "temas/universidad.md"), "half written");
+		await writeFile(join(repo, "temas/proyectos.md"), "half written");
 		await writeFile(join(repo, "temas/basura.md"), "untracked");
 		// Committed on the server while it was stopped: the index is behind HEAD when it starts again.
 		await commitByHand(new Git(repo), repo, "temas/nueva.md", note("Nueva", "Hecha mientras estaba apagado"));
 		const memory = new MemoryService({ ...env.memory.opts });
 		await memory.start();
 		env.memory = memory;
-		expect((await memory.read({ name: "universidad" })).content).toContain("Cinco asignaturas");
+		expect((await memory.read({ name: "proyectos" })).content).toContain("Cinco materias");
 		await expectCode(memory.read({ name: "basura" }), "NOT_FOUND");
 		expect(memory.search({ query: "apagado" }).hits[0]?.path).toBe("temas/nueva.md");
 	});

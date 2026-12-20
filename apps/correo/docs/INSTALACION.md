@@ -138,7 +138,7 @@ npm. Esa etapa necesita red al construir la imagen.
     url = "https://atenea.ejemplo.com";
     # clavePuertaFile = "/run/secrets/clave-puerta";  # o deja que la ponga la puerta
 
-    # OAuth de Microsoft 365 (p. ej. una universidad u organización): el cliente, el inquilino y el archivo del secreto.
+    # OAuth de Microsoft 365 (p. ej. una empresa u organización): el cliente, el inquilino y el archivo del secreto.
     microsoft = {
       cliente = "00000000-0000-0000-0000-000000000000";
       inquilino = "organizations"; # o el Id. de directorio de la organización

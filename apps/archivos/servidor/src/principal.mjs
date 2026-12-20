@@ -15,6 +15,7 @@ import { pathToFileURL } from "node:url";
 import { cargarConfig, leerExclusiones } from "./config.mjs";
 import { abrirIndice } from "./indice/indice.mjs";
 import { crearOperaciones } from "./operaciones.mjs";
+import { crearEspacios } from "./espacios.mjs";
 import { crearEnlaces } from "./enlaces.mjs";
 import { crearIdempotencia } from "./idempotencia.mjs";
 import { crearApi } from "./api.mjs";
@@ -33,16 +34,18 @@ export function montar(config) {
     esperaHashS: config.esperaHashS,
   });
   const operaciones = crearOperaciones({ indice });
+  const espacios = crearEspacios({ config, indice, operaciones });
   const enlaces = crearEnlaces({ indice, config });
   const idempotencia = crearIdempotencia({ indice, config });
-  const api = crearApi({ config, indice, operaciones, enlaces, version: VERSION });
+  const api = crearApi({ config, indice, operaciones, espacios, enlaces, version: VERSION });
   const servidor = crearServidor({ config, indice, api, enlaces, operaciones, idempotencia, version: VERSION });
-  return { config, indice, operaciones, enlaces, idempotencia, api, servidor };
+  return { config, indice, operaciones, espacios, enlaces, idempotencia, api, servidor };
 }
 
 /** Arranca: monta, escucha y deja el escaneo periódico en marcha. */
 export async function arrancar({ entorno = process.env } = {}) {
   const config = cargarConfig(entorno);
+  if (typeof config.espacios === "string") config.espacios = leerEspacios(config.espacios);
   if (!config.claveFirma) {
     throw new Error("falta ATENEA_ARCHIVOS_CLAVE_FIRMA_ARCHIVO: sin la clave de la puerta no se puede comprobar ninguna firma");
   }
@@ -53,6 +56,7 @@ export async function arrancar({ entorno = process.env } = {}) {
   console.log(`  raíz:    ${config.raiz}`);
   console.log(`  índice:  ${config.indice}`);
   console.log(`  papelera: ${config.papeleraDias} días`);
+  if (config.espacios?.length) console.log(`  espacios: ${config.espacios.map((e) => e.id).join(", ")}`);
 
   // Primer escaneo, y luego cada `escaneoMs`. Nunca dos a la vez (el índice lo impide).
   const escanear = async () => {

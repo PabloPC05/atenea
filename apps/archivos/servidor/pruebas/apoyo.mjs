@@ -196,13 +196,9 @@ export function pdfConTexto(texto) {
   return Buffer.from(salida, "latin1");
 }
 
-/**
- * Monta el servidor entero en una carpeta temporal, en un puerto libre de 127.0.0.1, y lo cierra al terminar.
- * Devuelve también `pedir`, que arma las peticiones firmadas como las mandaría la puerta.
- */
-export async function conServidor(cuerpo, { config: extra = {}, preparar = null } = {}) {
-  const carpeta = carpetaTemporal();
-  const config = {
+/** La configuración base de una prueba, con `extra` encima (para reutilizar la misma carpeta entre arranques). */
+export function configDePrueba(carpeta, extra = {}) {
+  return {
     raiz: join(carpeta, "archivos"),
     indice: join(carpeta, "indice", "index.sqlite"),
     metadatos: ".atenea",
@@ -223,6 +219,15 @@ export async function conServidor(cuerpo, { config: extra = {}, preparar = null 
     eventosMaximos: 8,
     ...extra,
   };
+}
+
+/**
+ * Monta el servidor entero en una carpeta temporal, en un puerto libre de 127.0.0.1, y lo cierra al terminar.
+ * Devuelve también `pedir`, que arma las peticiones firmadas como las mandaría la puerta.
+ */
+export async function conServidor(cuerpo, { config: extra = {}, preparar = null } = {}) {
+  const carpeta = carpetaTemporal();
+  const config = configDePrueba(carpeta, extra);
   const piezas = montar(config);
   if (preparar) await preparar(piezas);
   const direccion = await piezas.servidor.escuchar();

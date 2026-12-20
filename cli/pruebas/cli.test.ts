@@ -841,3 +841,69 @@ describe("la puerta que no dice los permisos", () => {
 		assert.equal(codigo, 0);
 	});
 });
+
+describe("espacios de trabajo y perfiles de sincronización", () => {
+	it("lista espacios, lista/descarga/sube y crea carpetas en un espacio", async () => {
+		const espacios = await atenea(["archivos", "espacios"]);
+		assert.equal(espacios.codigo, 0, espacios.error);
+		assert.match(espacios.salida, /boveda · Bóveda/);
+		assert.match(espacios.salida, /proyectos · Proyectos/);
+
+		const listado = await atenea(["archivos", "espacio", "proyectos", "listar"]);
+		assert.equal(listado.codigo, 0, listado.error);
+		assert.match(listado.salida, /carpeta · codigo/);
+		const peticion = puerta.peticiones.find((p) => p.ruta === "/api/v1/archivos/espacios/proyectos/listar");
+		assert.ok(peticion);
+
+		const descargado = await atenea(["archivos", "espacio", "proyectos", "descargar", "codigo/app.js", "--a", temporal.raiz]);
+		assert.equal(descargado.codigo, 0, descargado.error);
+		const { readFile } = await import("node:fs/promises");
+		assert.equal(await readFile(`${temporal.raiz}/app.js`, "utf8"), "console.log('hola');\n");
+
+		const local = `${temporal.raiz}/nuevo.txt`;
+		const { writeFile } = await import("node:fs/promises");
+		await writeFile(local, "subido al espacio\n", "utf8");
+		const subido = await atenea(["archivos", "espacio", "proyectos", "subir", local, "--ruta", "documentacion/nuevo.txt"]);
+		assert.equal(subido.codigo, 0, subido.error);
+		const envio = puerta.peticiones.find((p) => p.ruta === "/api/v1/archivos/espacios/proyectos/subir");
+		assert.equal(envio?.metodo, "PUT");
+		assert.equal(envio?.consulta.ruta, "documentacion/nuevo.txt");
+		assert.equal(envio?.cuerpoCrudo?.toString("utf8"), "subido al espacio\n");
+
+		const carpeta = await atenea(["archivos", "espacio", "proyectos", "carpeta", "nueva/carpeta"]);
+		assert.equal(carpeta.codigo, 0, carpeta.error);
+		const peticionCarpeta = puerta.peticiones.find((p) => p.ruta === "/api/v1/archivos/espacios/proyectos/carpeta");
+		assert.equal(peticionCarpeta?.cuerpo && (peticionCarpeta.cuerpo as { ruta?: string }).ruta, "nueva/carpeta");
+	});
+
+	it("consulta y configura perfiles de sincronización y pide el manifiesto", async () => {
+		const vacio = await atenea(["archivos", "sync-perfil"]);
+		assert.equal(vacio.codigo, 0, vacio.error);
+		assert.equal(vacio.salida, "");
+
+		const guardado = await atenea([
+			"archivos",
+			"sync-perfil",
+			"--dispositivo",
+			"movil",
+			"--espacio",
+			"proyectos",
+			"--ignorar",
+			"/*/codigo/*,node_modules"
+		]);
+		assert.equal(guardado.codigo, 0, guardado.error);
+		assert.match(guardado.salida, /movil · proyectos · activo · ignora \/\*\/codigo\/\*, node_modules/);
+		const peticion = puerta.peticiones.find((p) => p.ruta === "/api/v1/archivos/sync/perfiles/movil");
+		assert.equal(peticion?.metodo, "PUT");
+
+		const perfil = await atenea(["archivos", "sync-perfil", "--dispositivo", "movil"]);
+		assert.equal(perfil.codigo, 0, perfil.error);
+		assert.match(perfil.salida, /movil · proyectos/);
+
+		const manifiesto = await atenea(["archivos", "espacio", "proyectos", "manifiesto", "--dispositivo", "movil", "--json"]);
+		assert.equal(manifiesto.codigo, 0, manifiesto.error);
+		const datos = JSON.parse(manifiesto.salida) as { espacio: string; entradas: { ruta: string }[] };
+		assert.equal(datos.espacio, "proyectos");
+		assert.ok(datos.entradas.some((e) => e.ruta === "documentacion/guia.md"));
+	});
+});

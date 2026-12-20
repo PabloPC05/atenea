@@ -138,7 +138,7 @@ function comoObjeto(datos: unknown): Record<string, unknown> {
  */
 function elementos(datos: unknown): Elemento[] {
 	const objeto = comoObjeto(datos);
-	for (const clave of ["resultados", "correos", "elementos", "notas", "usos"] as const) {
+	for (const clave of ["resultados", "correos", "elementos", "entradas", "notas", "usos", "perfiles", "espacios"] as const) {
 		const valor = objeto[clave];
 		if (Array.isArray(valor)) return valor as Elemento[];
 	}
@@ -807,6 +807,265 @@ registrar({
 // `GET /id` y `GET /ruta` van de la ruta al ID y al revés, y lo que escribe va por `POST` (`/subir` en crudo).
 
 const ARCHIVOS = "/api/v1/archivos";
+
+/** Del posicional de `archivos espacio …`: el id del espacio y, si no se dio con opción, el resto (una ruta). */
+function espacioYResto(entrada: Entrada): { espacio: string; resto: string } {
+	const partes = entrada.pos.trim().split(/\s+/).filter(Boolean);
+	const espacio = partes[0] ?? "";
+	if (!espacio) throw new Fallo("falta el id del espacio", CODIGOS.uso);
+	return { espacio, resto: partes.slice(1).join(" ") };
+}
+
+const ID_ESPACIO = { nombre: "espacio", tipo: "texto" as const, descripcion: "el id del espacio", requerido: true };
+
+registrar({
+	clave: "archivos espacios",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_espacios",
+	resumen: "Los espacios de trabajo configurados (con la bóveda principal).",
+	permiso: "leer",
+	parametros: [],
+	peticiones: () => [{ metodo: "GET", ruta: `${ARCHIVOS}/espacios` }],
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		const lista = Array.isArray(comoObjeto(datos).espacios) ? (comoObjeto(datos).espacios as Record<string, unknown>[]) : [];
+		return {
+			datos,
+			lineas: lista.map((espacio) => {
+				const id = textoSimple(espacio.id);
+				const nombre = textoSimple(espacio.nombre);
+				const marcas = [espacio.soloLectura === true ? "solo lectura" : "", espacio.indexarIds === false ? "sin IDs" : ""].filter(Boolean);
+				return [id, nombre, ...marcas].filter(Boolean).join(" · ");
+			})
+		};
+	}
+});
+
+registrar({
+	clave: "archivos espacio listar",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_espacio_listar",
+	resumen: "Lista una carpeta de un espacio de trabajo.",
+	permiso: "leer",
+	posicional: { nombre: "espacio", descripcion: "el id del espacio (y la ruta si no se pasa --ruta)", varios: true, requerido: true },
+	parametros: [{ nombre: "ruta", tipo: "texto", descripcion: "la ruta dentro del espacio (por defecto, la raíz)" }],
+	peticiones: (entrada) => {
+		const { espacio, resto } = espacioYResto(entrada);
+		const ruta = texto(entrada.op, "ruta") ?? resto;
+		return [{ metodo: "GET", ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/listar`, consulta: { ruta } }];
+	},
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		const entradas = elementos(datos);
+		return {
+			datos,
+			lineas: entradas.map((entrada) => {
+				const tipo = textoSimple(entrada.tipo) || "archivo";
+				const ruta = textoSimple(entrada.ruta);
+				const tamano = typeof entrada.tamano === "number" ? ` · ${entrada.tamano} bytes` : "";
+				return `${tipo} · ${ruta}${tamano}`;
+			})
+		};
+	}
+});
+
+registrar({
+	clave: "archivos espacio descargar",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_espacio_descargar",
+	resumen: "Baja un archivo de un espacio de trabajo a este equipo.",
+	permiso: "leer",
+	posicional: { nombre: "espacio", descripcion: "el id del espacio (y la ruta si no se pasa --ruta)", varios: true, requerido: true },
+	parametros: [
+		{ nombre: "ruta", tipo: "texto", descripcion: "la ruta del archivo dentro del espacio" },
+		{ nombre: "a", tipo: "texto", descripcion: "dónde dejarlo: un archivo o una carpeta" },
+		{ nombre: "sobrescribir", tipo: "bool", descripcion: "si ya hay un archivo con ese nombre, lo cambia" }
+	],
+	peticiones: (entrada) => {
+		const { espacio, resto } = espacioYResto(entrada);
+		const ruta = texto(entrada.op, "ruta") ?? resto;
+		if (!ruta) throw new Fallo("di qué archivo bajar: --ruta <ruta> o como valor suelto", CODIGOS.uso);
+		return [{ metodo: "GET", ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/descargar`, consulta: { ruta } }];
+	},
+	ejecutar: async (entrada, cliente) => {
+		const { espacio, resto } = espacioYResto(entrada);
+		const ruta = texto(entrada.op, "ruta") ?? resto;
+		if (!ruta) throw new Fallo("di qué archivo bajar: --ruta <ruta> o como valor suelto", CODIGOS.uso);
+		const hecho = await bajarDocumento(cliente, {
+			ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/descargar`,
+			consulta: { ruta },
+			destino: texto(entrada.op, "a"),
+			sobrescribir: si(entrada.op, "sobrescribir")
+		});
+		return { datos: { espacio, ...hecho }, lineas: [`bajado · ${ruta} → ${hecho.ruta} · ${hecho.bytes} bytes · sha256 ${hecho.sha256}`] };
+	},
+	formatear: (respuestas) => ({ datos: datosDe(respuestas), lineas: [] })
+});
+
+registrar({
+	clave: "archivos espacio subir",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_espacio_subir",
+	resumen: "Sube un archivo a un espacio de trabajo (a una ruta exacta).",
+	permiso: "gestionar",
+	escritura: true,
+	participio: "subido",
+	posicional: { nombre: "espacio", descripcion: "el id del espacio (y el archivo local si no se pasa --archivo)", varios: true, requerido: true },
+	parametros: [
+		{ nombre: "ruta", tipo: "texto", descripcion: "la ruta de destino dentro del espacio" },
+		{ nombre: "archivo", tipo: "texto", descripcion: "el archivo local que subir (- para la entrada estándar)" },
+		{ nombre: "a", tipo: "texto", descripcion: "carpeta de destino, como alternativa a --ruta" },
+		{ nombre: "nombre", tipo: "texto", descripcion: "el nombre en el espacio (por defecto, el del archivo)" }
+	],
+	peticiones: (entrada) => {
+		const { espacio, resto } = espacioYResto(entrada);
+		const archivo = texto(entrada.op, "archivo") ?? resto;
+		const nombre = texto(entrada.op, "nombre") ?? (archivo ? basename(archivo) : "");
+		const ruta = texto(entrada.op, "ruta") ?? [texto(entrada.op, "a"), nombre].filter(Boolean).join("/");
+		if (!ruta) throw new Fallo("di la ruta de destino con --ruta (o --a y --nombre)", CODIGOS.uso);
+		return [
+			{
+				metodo: "PUT",
+				ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/subir`,
+				consulta: { ruta },
+				cuerpo: () => ({ contenido: `<${archivo ?? "archivo"}>` })
+			}
+		];
+	},
+	ejecutar: async (entrada, cliente, contexto) => {
+		const { espacio, resto } = espacioYResto(entrada);
+		const archivo = texto(entrada.op, "archivo") ?? resto;
+		if (!archivo) throw new Fallo("di qué archivo subir: --archivo <archivo> o como valor suelto", CODIGOS.uso);
+		const nombre = texto(entrada.op, "nombre") ?? (archivo === "-" ? "" : basename(archivo));
+		const ruta = texto(entrada.op, "ruta") ?? [texto(entrada.op, "a"), nombre].filter(Boolean).join("/");
+		if (!ruta) throw new Fallo("di la ruta de destino con --ruta (o --a y --nombre)", CODIGOS.uso);
+		let contenido: Buffer;
+		try {
+			contenido = archivo === "-" ? readFileSync(0) : readFileSync(archivo);
+		} catch (error) {
+			throw new Fallo(`no pude leer ${archivo} (${(error as NodeJS.ErrnoException).code ?? "error"})`, CODIGOS.uso);
+		}
+		const datos = await cliente.pedir({
+			metodo: "PUT",
+			ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/subir`,
+			consulta: { ruta },
+			cuerpo: contenido,
+			...(contexto.claveIdempotencia ? { claveIdempotencia: contexto.claveIdempotencia } : {})
+		});
+		return confirmacion([{ ok: true, datos }], "subido", ` · ${ruta}`);
+	},
+	formatear: (respuestas) => confirmacion(respuestas, "subido")
+});
+
+
+registrar({
+	clave: "archivos espacio carpeta",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_espacio_carpeta",
+	resumen: "Crea una carpeta dentro de un espacio de trabajo.",
+	permiso: "gestionar",
+	escritura: true,
+	participio: "creada",
+	posicional: { nombre: "espacio", descripcion: "el id del espacio y la ruta de la carpeta", varios: true, requerido: true },
+	parametros: [{ nombre: "ruta", tipo: "texto", descripcion: "la ruta de la carpeta a crear" }],
+	peticiones: (entrada) => {
+		const { espacio, resto } = espacioYResto(entrada);
+		const ruta = texto(entrada.op, "ruta") ?? resto;
+		if (!ruta) throw new Fallo("di qué carpeta crear: --ruta <ruta> o como valor suelto", CODIGOS.uso);
+		return [{ metodo: "POST", ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/carpeta`, cuerpo: () => ({ ruta }) }];
+	},
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		const ruta = textoSimple(comoObjeto(datos).ruta);
+		return { datos, lineas: [`creada${ruta ? ` · ${ruta}` : ""}`] };
+	}
+});
+
+registrar({
+	clave: "archivos espacio manifiesto",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_espacio_manifiesto",
+	resumen: "El inventario ligero de un espacio (con las reglas ignorar del dispositivo si se indica).",
+	permiso: "leer",
+	posicional: { nombre: "espacio", descripcion: "el id del espacio", varios: true, requerido: true },
+	parametros: [
+		{ nombre: "desde", tipo: "entero", min: 0, descripcion: "solo lo modificado desde ese instante (ms epoch)" },
+		{ nombre: "dispositivo", tipo: "texto", descripcion: "el dispositivo cuyo perfil de sincronización aplicar" }
+	],
+	peticiones: (entrada) => {
+		const { espacio } = espacioYResto(entrada);
+		return [
+			{
+				metodo: "GET",
+				ruta: `${ARCHIVOS}/espacios/${encodeURIComponent(espacio)}/manifiesto`,
+				consulta: { desde: entero(entrada.op, "desde"), dispositivo: texto(entrada.op, "dispositivo") }
+			}
+		];
+	},
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		return {
+			datos,
+			lineas: elementos(datos).map((entrada) => {
+				const tipo = textoSimple(entrada.tipo) || "archivo";
+				return `${tipo} · ${textoSimple(entrada.ruta)}`;
+			})
+		};
+	}
+});
+
+registrar({
+	clave: "archivos sync-perfil",
+	grupo: "archivos",
+	herramienta: "atenea_archivos_sync_perfil",
+	resumen: "Consulta o configura el perfil de sincronización selectiva de un dispositivo.",
+	permiso: "leer",
+	escritura: true,
+	posicional: { nombre: "dispositivo", descripcion: "el id del dispositivo (opcional; o con --dispositivo)", varios: true },
+	parametros: [
+		{ nombre: "dispositivo", tipo: "texto", descripcion: "el id del dispositivo" },
+		{ nombre: "espacio", tipo: "texto", descripcion: "el id del espacio que sincroniza" },
+		{ nombre: "ignorar", tipo: "lista", descripcion: "patrones glob a ignorar (se puede repetir o separar por comas)" },
+		{ nombre: "activo", tipo: "bool", descripcion: "marca el espacio como activo" },
+		{ nombre: "no_activo", tipo: "bool", descripcion: "marca el espacio como inactivo" },
+		{ nombre: "solo_lectura", tipo: "bool", descripcion: "marca el perfil como de solo lectura" }
+	],
+	peticiones: (entrada) => {
+		const dispositivo = texto(entrada.op, "dispositivo") ?? entrada.pos.trim();
+		const espacio = texto(entrada.op, "espacio");
+		const escribir = espacio !== undefined || lista(entrada.op, "ignorar") !== undefined || entrada.op.activo === true || si(entrada.op, "no_activo") || si(entrada.op, "solo_lectura");
+		if (escribir) {
+			if (!dispositivo) throw new Fallo("di de qué dispositivo es el perfil: --dispositivo <id>", CODIGOS.uso);
+			const cuerpo: Record<string, unknown> = {};
+			if (espacio !== undefined) cuerpo.espacio = espacio;
+			const ignorar = lista(entrada.op, "ignorar");
+			if (ignorar !== undefined) cuerpo.ignorar = ignorar;
+			if (si(entrada.op, "no_activo")) cuerpo.activo = false;
+			else if (si(entrada.op, "activo")) cuerpo.activo = true;
+			if (si(entrada.op, "solo_lectura")) cuerpo.solo_lectura = true;
+			if (!espacio) throw new Fallo("di qué espacio: --espacio <id>", CODIGOS.uso);
+			return [{ metodo: "PUT", ruta: `${ARCHIVOS}/sync/perfiles/${encodeURIComponent(dispositivo)}`, cuerpo: () => cuerpo }];
+		}
+		return [{ metodo: "GET", ruta: `${ARCHIVOS}/sync/perfiles`, consulta: dispositivo ? { dispositivo } : {} }];
+	},
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		const perfiles = Array.isArray(comoObjeto(datos).perfiles) ? (comoObjeto(datos).perfiles as Record<string, unknown>[]) : [];
+		return {
+			datos,
+			lineas: perfiles.map((perfil) => {
+				const ignorar = Array.isArray(perfil.ignorar) ? (perfil.ignorar as string[]) : [];
+				return [
+					textoSimple(perfil.dispositivo_id),
+					textoSimple(perfil.espacio_id),
+					perfil.activo === false ? "inactivo" : "activo",
+					...ignorar.length ? [`ignora ${ignorar.join(", ")}`] : []
+				].filter(Boolean).join(" · ");
+			})
+		};
+	}
+});
+
 
 registrar({
 	clave: "archivos recientes",

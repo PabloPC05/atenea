@@ -59,6 +59,19 @@
   font: inherit;
 }
 
+.acciones-cabecera[hidden] {
+  display: none;
+}
+
+.selector-espacio {
+  display: inline-flex;
+  align-items: center;
+}
+
+.selector-espacio select {
+  padding: 0.35rem 0.5rem;
+}
+
 .acciones-cabecera {
   display: flex;
   gap: 0.4rem;

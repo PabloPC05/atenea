@@ -356,7 +356,7 @@ if (!piezas) {
 				assert.equal(r.isError, false, texto(r));
 				const resultados = r.structuredContent?.resultados as Array<{ app: string; id: string; tipo: string }>;
 				assert.ok(resultados.some((x) => x.app === "correo" && /^c_[0-9a-hjkmnp-tv-z]{12}$/.test(x.id)), "un correo");
-				assert.ok(resultados.some((x) => x.app === "memoria" && x.id === "temas/universidad.md"), "una nota");
+				assert.ok(resultados.some((x) => x.app === "memoria" && x.id === "temas/proyectos.md"), "una nota");
 				const soloMemoria = await llamar(c, "atenea_buscar", { texto: "matrícula", en: ["memoria"], limite: 2 });
 				assert.ok((soloMemoria.structuredContent?.resultados as Array<{ app: string }>).every((x) => x.app === "memoria"));
 				assert.ok((soloMemoria.structuredContent?.resultados as unknown[]).length <= 2);
@@ -540,7 +540,7 @@ if (!piezas) {
 				const citaCorreo = (await llamar(c, "atenea_citar", { elemento: guardado.correoAna! })).structuredContent?.cita as string;
 				assert.match(citaDoc, /^\[doc: f_[0-9a-hjkmnp-tv-z]{8} · Facturas\/citada\.txt\]$/);
 				assert.match(citaCorreo, /^\[correo: c_[0-9a-hjkmnp-tv-z]{12} · \d{4}-\d{2}-\d{2} · «La tasa de la matrícula»\]$/);
-				assert.equal((await llamar(c, "atenea_citar", { elemento: "temas/universidad.md" })).structuredContent?.cita, "[[universidad]]");
+				assert.equal((await llamar(c, "atenea_citar", { elemento: "temas/proyectos.md" })).structuredContent?.cita, "[[proyectos]]");
 
 				const nota = await llamar(c, "atenea_memoria_crear", {
 					nota: "proyectos/con-citas.md",

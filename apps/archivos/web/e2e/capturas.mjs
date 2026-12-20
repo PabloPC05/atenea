@@ -21,10 +21,10 @@ const CAPTURAS = join(AQUI, '..', 'capturas');
 /** Una foto con su nombre, el tema y el tamaño. */
 const FOTOS = [
   { archivo: 'escritorio-claro.png', ruta: '/archivos/', tema: 'light', ancho: 1280, alto: 900 },
-  { archivo: 'escritorio-oscuro.png', ruta: '/archivos/Universidad', tema: 'dark', ancho: 1280, alto: 900 },
-  { archivo: 'escritorio-detalles.png', ruta: '/archivos/Universidad/tasa.pdf', tema: 'light', ancho: 1280, alto: 900, elemento: '.detalles' },
+  { archivo: 'escritorio-oscuro.png', ruta: '/archivos/Proyectos', tema: 'dark', ancho: 1280, alto: 900 },
+  { archivo: 'escritorio-detalles.png', ruta: '/archivos/Proyectos/tasa.pdf', tema: 'light', ancho: 1280, alto: 900, elemento: '.detalles' },
   { archivo: 'movil-claro.png', ruta: '/archivos/', tema: 'light', ancho: 390, alto: 844 },
-  { archivo: 'movil-oscuro.png', ruta: '/archivos/Universidad', tema: 'dark', ancho: 390, alto: 844 },
+  { archivo: 'movil-oscuro.png', ruta: '/archivos/Proyectos', tema: 'dark', ancho: 390, alto: 844 },
 ];
 
 const servidores = await arrancarServidores();

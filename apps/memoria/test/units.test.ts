@@ -129,7 +129,7 @@ describe("search query", () => {
 		// Ending in -s: the word without it; the exact one stays.
 		expect(buildFtsQuery("hipotecas")?.and).toBe('("hipotecas"* OR "hipoteca"*)');
 		// Ending in -es: both the -s and the -es forms.
-		expect(buildFtsQuery("universidades")?.and).toBe('("universidades"* OR "universidad"* OR "universidade"*)');
+		expect(buildFtsQuery("proyectoses")?.and).toBe('("proyectoses"* OR "proyectos"* OR "proyectose"*)');
 		// Words under four letters are not expanded (they are still prefix terms).
 		expect(buildFtsQuery("gas")?.and).toBe('"gas"*');
 		expect(buildFtsQuery("tos")?.and).toBe('"tos"*');
@@ -189,8 +189,8 @@ describe("paths and names", () => {
 
 	it("detects look-alike labels", () => {
 		expect(looksLikeSame("Seguro del Hogar", "seguro del hogar")).toBe(true);
-		// A single word is not enough: «universidad» is a topic of «universidad de verano», not the same note.
-		expect(looksLikeSame("Universidad", "universidad de verano")).toBe(false);
+		// A single word is not enough: «proyectos» is a topic of «proyectos de verano», not the same note.
+		expect(looksLikeSame("Proyectos", "proyectos de verano")).toBe(false);
 		expect(looksLikeSame("lentejas", "receta de lentejas")).toBe(false);
 		// Several words, all of them contained: the same thing with a longer title.
 		expect(looksLikeSame("piso de oviedo", "el piso de oviedo")).toBe(true);
@@ -294,7 +294,7 @@ describe("index schema and config", () => {
 });
 
 describe("legacy frontmatter", () => {
-	const LEGACY = '---\nname: Telefonía\ndescription: Líneas de casa: móvil y fibra\naliases: [móvil, internet]\n---\n# Telefonía\n\nVer [Universidad](../temas/universidad.md).\n';
+	const LEGACY = '---\nname: Telefonía\ndescription: Líneas de casa: móvil y fibra\naliases: [móvil, internet]\n---\n# Telefonía\n\nVer [Proyectos](../temas/proyectos.md).\n';
 
 	it("is read leniently but reported", () => {
 		const conv = parseConventions(CONVENTIONS);
@@ -307,7 +307,7 @@ describe("legacy frontmatter", () => {
 	});
 
 	it("still lets agents edit the body of a note with old frontmatter", async () => {
-		const env = await makeMemory({ "temas/telefonia.md": LEGACY.replace("../temas/universidad.md", "x") });
+		const env = await makeMemory({ "temas/telefonia.md": LEGACY.replace("../temas/proyectos.md", "x") });
 		try {
 			expect((env.memory.list({ folder: "temas" }) as { notes: { problems?: string[] }[] }).notes[0]?.problems).toHaveLength(1);
 			const r = await env.memory.edit(writer, { name: "telefonia", edits: [{ old_string: "# Telefonía", new_string: "# Telefonía y fibra" }], reason: "x" });

@@ -55,7 +55,19 @@ export type Documento = {
 
 export type Nota = { ruta: string; titulo: string; fecha: string; texto: string };
 
-export type Datos = { correo: Correo[]; archivos: Documento[]; carpetas: string[]; notas: Nota[] };
+export type EspacioJuguete = { id: string; nombre: string; indexarIds?: boolean; soloLectura?: boolean };
+export type ArchivoDeEspacio = { ruta: string; contenido?: string; tamano?: number; fecha?: string };
+
+export type Datos = {
+	correo: Correo[];
+	archivos: Documento[];
+	carpetas: string[];
+	notas: Nota[];
+	espacios?: EspacioJuguete[];
+	archivosDeEspacios?: Record<string, ArchivoDeEspacio[]>;
+	carpetasDeEspacios?: Record<string, string[]>;
+	perfilesSync?: Record<string, Record<string, { activo: boolean; ignorar: string[]; solo_lectura?: boolean }>>;
+};
 
 export type PeticionRegistrada = {
 	metodo: string;
@@ -222,6 +234,18 @@ export function datosDeJuguete(): Datos {
 			}
 		],
 		carpetas: ["", "Facturas", "Notas"],
+		espacios: [
+			{ id: "boveda", nombre: "Bóveda", indexarIds: true, soloLectura: false },
+			{ id: "proyectos", nombre: "Proyectos", indexarIds: false, soloLectura: false }
+		],
+		archivosDeEspacios: {
+			proyectos: [
+				{ ruta: "codigo/app.js", contenido: "console.log('hola');\n", tamano: 20, fecha: DIA },
+				{ ruta: "documentacion/guia.md", contenido: "# Guía\n", tamano: 8, fecha: DIA }
+			]
+		},
+		carpetasDeEspacios: { proyectos: ["codigo", "documentacion"] },
+		perfilesSync: { },
 		notas: [
 			{
 				ruta: "proyectos/alfa.md",
@@ -788,6 +812,244 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 
 		// --- archivos ---
 		if (app === "archivos") {
+			const espacios = datos.espacios ?? [{ id: "boveda", nombre: "Bóveda", indexarIds: true, soloLectura: false }];
+			const archivosDe = (id: string): ArchivoDeEspacio[] => {
+				if (!datos.archivosDeEspacios) datos.archivosDeEspacios = {};
+				if (!datos.archivosDeEspacios[id]) datos.archivosDeEspacios[id] = [];
+				return datos.archivosDeEspacios[id];
+			};
+			const carpetasDe = (id: string): string[] => {
+				if (!datos.carpetasDeEspacios) datos.carpetasDeEspacios = {};
+				if (!datos.carpetasDeEspacios[id]) datos.carpetasDeEspacios[id] = [];
+				return datos.carpetasDeEspacios[id];
+			};
+			if (resto === "/espacios" && metodo === "GET") {
+				contestar(200, { espacios: espacios.map((e) => ({ id: e.id, nombre: e.nombre, indexarIds: e.indexarIds ?? false, soloLectura: e.soloLectura ?? false })) });
+				return;
+			}
+			const enEspacio = /^\/espacios\/([^/]+)\/(listar|descargar|subir|carpeta|mover|borrar|manifiesto)$/.exec(resto);
+			if (enEspacio) {
+				const idEspacio = decodeURIComponent(enEspacio[1] as string);
+				const accion = enEspacio[2] as string;
+				const espacio = espacios.find((e) => e.id === idEspacio);
+				if (!espacio) {
+					responderError(respuesta, 404, "no_encontrado", `No existe el espacio «${idEspacio}».`);
+					return;
+				}
+				const ruta = consulta.ruta ?? "";
+				const archivos = archivosDe(idEspacio);
+				const carpetas = carpetasDe(idEspacio);
+				const nombreDeRuta = (r: string) => (r === "" ? "" : r);
+				if (accion === "listar" && metodo === "GET") {
+					const prefijo = ruta === "" ? "" : `${ruta}/`;
+					const entradas: Record<string, unknown>[] = [];
+					for (const rutaCarpeta of carpetas) {
+						if (!rutaCarpeta.startsWith(prefijo) || rutaCarpeta === ruta) continue;
+						const restoCarpeta = rutaCarpeta.slice(prefijo.length);
+						if (restoCarpeta === "" || restoCarpeta.includes("/")) continue;
+						entradas.push({ nombre: nombreDeRuta(restoCarpeta), ruta: rutaCarpeta, tipo: "carpeta", tamano: null, modificado: DIA });
+					}
+					for (const archivo of archivos) {
+						if (!archivo.ruta.startsWith(prefijo) || archivo.ruta === ruta) continue;
+						const restoArchivo = archivo.ruta.slice(prefijo.length);
+						if (restoArchivo === "" || restoArchivo.includes("/")) continue;
+						entradas.push({
+							nombre: restoArchivo,
+							ruta: archivo.ruta,
+							tipo: "archivo",
+							tamano: archivo.tamano ?? Buffer.byteLength(archivo.contenido ?? ""),
+							modificado: archivo.fecha ?? DIA
+						});
+					}
+					contestar(200, { espacio: idEspacio, ruta, entradas });
+					return;
+				}
+				if (accion === "descargar" && metodo === "GET") {
+					const archivo = archivos.find((a) => a.ruta === ruta);
+					if (!archivo) {
+						responderError(respuesta, 404, "no_encontrado", `No existe «${ruta}».`);
+						return;
+					}
+					const bytes = Buffer.from(archivo.contenido ?? "", "utf8");
+					respuesta.writeHead(200, {
+						"Content-Type": "application/octet-stream",
+						"Content-Length": String(bytes.byteLength),
+						"Content-Disposition": `attachment; filename="${archivo.ruta.split("/").pop() ?? "archivo"}"`,
+						ETag: `"${archivo.ruta}-${bytes.byteLength}"`,
+						"Last-Modified": new Date(DIA).toUTCString()
+					});
+					respuesta.end(bytes);
+					return;
+				}
+				if (accion === "subir" && metodo === "PUT") {
+					if (espacio.soloLectura) {
+						responderError(respuesta, 403, "sin_permiso", "El espacio es de solo lectura.");
+						return;
+					}
+					if (!ruta) {
+						responderError(respuesta, 400, "peticion_invalida", "Falta la ruta.");
+						return;
+					}
+					const existente = archivos.find((a) => a.ruta === ruta);
+					const contenido = crudo.toString("utf8");
+					if (existente) {
+						existente.contenido = contenido;
+						existente.tamano = crudo.byteLength;
+					} else {
+						archivos.push({ ruta, contenido, tamano: crudo.byteLength, fecha: DIA });
+					}
+					const partes = ruta.split("/");
+					partes.pop();
+					let camino = "";
+					for (const parte of partes) {
+						camino = camino === "" ? parte : `${camino}/${parte}`;
+						if (!carpetas.includes(camino)) carpetas.push(camino);
+					}
+					contestar(200, { espacio: idEspacio, ruta, tamano: crudo.byteLength });
+					return;
+				}
+				if (accion === "carpeta" && metodo === "POST") {
+					if (espacio.soloLectura) {
+						responderError(respuesta, 403, "sin_permiso", "El espacio es de solo lectura.");
+						return;
+					}
+					const cuerpoCarpeta = cuerpo as Record<string, unknown> | undefined;
+					const rutaCarpeta = typeof cuerpoCarpeta?.ruta === "string" ? cuerpoCarpeta.ruta : [cuerpoCarpeta?.carpeta, cuerpoCarpeta?.nombre].filter(Boolean).join("/");
+					if (!rutaCarpeta) {
+						responderError(respuesta, 400, "peticion_invalida", "Falta la ruta de la carpeta.");
+						return;
+					}
+					const partes = ("/" + rutaCarpeta).split("/").filter(Boolean);
+					let camino = "";
+					for (const parte of partes) {
+						camino = camino === "" ? parte : `${camino}/${parte}`;
+						if (!carpetas.includes(camino)) carpetas.push(camino);
+					}
+					contestar(200, { espacio: idEspacio, ruta: rutaCarpeta });
+					return;
+				}
+				if (accion === "mover" && metodo === "POST") {
+					if (espacio.soloLectura) {
+						responderError(respuesta, 403, "sin_permiso", "El espacio es de solo lectura.");
+						return;
+					}
+					const cuerpoMover = cuerpo as Record<string, unknown> | undefined;
+					const de = String(cuerpoMover?.de ?? cuerpoMover?.ruta ?? "");
+					const a = String(cuerpoMover?.a ?? cuerpoMover?.destino ?? "");
+					const archivo = archivos.find((x) => x.ruta === de);
+					if (!de || !a || !archivo) {
+						responderError(respuesta, 404, "no_encontrado", `No existe «${de}».`);
+						return;
+					}
+					archivo.ruta = a;
+					contestar(200, { espacio: idEspacio, de, ruta: a });
+					return;
+				}
+				if (accion === "borrar" && metodo === "DELETE") {
+					if (espacio.soloLectura) {
+						responderError(respuesta, 403, "sin_permiso", "El espacio es de solo lectura.");
+						return;
+					}
+					const indice = archivos.findIndex((x) => x.ruta === ruta);
+					if (indice >= 0) archivos.splice(indice, 1);
+					for (let i = carpetas.length - 1; i >= 0; i--) if (carpetas[i] === ruta || (carpetas[i] as string).startsWith(`${ruta}/`)) carpetas.splice(i, 1);
+					contestar(200, { espacio: idEspacio, ruta, borrado: true });
+					return;
+				}
+				if (accion === "manifiesto" && metodo === "GET") {
+					const dispositivo = consulta.dispositivo;
+					const perfil = dispositivo ? datos.perfilesSync?.[dispositivo]?.[idEspacio] : undefined;
+					const ignorar = perfil?.ignorar ?? [];
+					const coincide = (r: string, patron: string): boolean => {
+						const limpio = patron.replace(/^\/+/, "").replace(/\/+$/, "");
+						if (!limpio) return false;
+						const regex = new RegExp(`^${limpio.split("*").map((t) => t.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`);
+						if (limpio.includes("/")) return regex.test(r);
+						return r.split("/").some((parte) => regex.test(parte));
+					};
+					const entradas: Record<string, unknown>[] = [];
+					const activo = perfil?.activo !== false;
+					if (activo) {
+						for (const carpeta of carpetas) {
+							if (ignorar.some((p) => coincide(carpeta, p))) continue;
+							entradas.push({ ruta: carpeta, tipo: "carpeta", tamano: null, modificadoMs: Date.parse(DIA) });
+						}
+						for (const archivo of archivos) {
+							if (ignorar.some((p) => coincide(archivo.ruta, p))) continue;
+							entradas.push({ ruta: archivo.ruta, tipo: "archivo", tamano: archivo.tamano ?? 0, modificadoMs: Date.parse(archivo.fecha ?? DIA), huella: `${archivo.tamano ?? 0}-0` });
+						}
+					}
+					contestar(200, { espacio: idEspacio, generadoEn: new Date().toISOString(), entradas });
+					return;
+				}
+			}
+			if (resto === "/sync/perfiles" && metodo === "GET") {
+				const filtro = consulta.dispositivo;
+				const perfiles: Record<string, unknown>[] = [];
+				for (const [dispositivo, porEspacio] of Object.entries(datos.perfilesSync ?? {})) {
+					if (filtro && filtro !== dispositivo) continue;
+					for (const [espacioId, perfil] of Object.entries(porEspacio)) {
+						perfiles.push({
+							dispositivo_id: dispositivo,
+							espacio_id: espacioId,
+							espacio: espacioId,
+							activo: perfil.activo,
+							ignorar: perfil.ignorar,
+							ignorar_json: JSON.stringify(perfil.ignorar),
+							solo_lectura: perfil.solo_lectura === true,
+							actualizado_en: DIA
+						});
+					}
+				}
+				contestar(200, { perfiles });
+				return;
+			}
+			const perfilDe = /^\/sync\/perfiles\/([^/]+)$/.exec(resto);
+			if (perfilDe && metodo === "PUT") {
+				const dispositivo = decodeURIComponent(perfilDe[1] as string);
+				const cuerpoPerfil = (cuerpo ?? {}) as Record<string, unknown>;
+				if (!datos.perfilesSync) datos.perfilesSync = {};
+				const porEspacio = (datos.perfilesSync[dispositivo] ??= {});
+				if (typeof cuerpoPerfil.espacio === "string") {
+					const idEspacio = cuerpoPerfil.espacio;
+					const anterior = porEspacio[idEspacio];
+					porEspacio[idEspacio] = {
+						activo: typeof cuerpoPerfil.activo === "boolean" ? cuerpoPerfil.activo : (anterior?.activo ?? true),
+						ignorar: Array.isArray(cuerpoPerfil.ignorar) ? (cuerpoPerfil.ignorar as string[]) : (anterior?.ignorar ?? []),
+						solo_lectura: typeof cuerpoPerfil.solo_lectura === "boolean" ? cuerpoPerfil.solo_lectura : (anterior?.solo_lectura ?? false)
+					};
+				} else {
+					const fuente = cuerpoPerfil.espacios ?? cuerpoPerfil.perfiles ?? [];
+					for (const clave of Object.keys(porEspacio)) delete porEspacio[clave];
+					const entradas = Array.isArray(fuente) ? fuente : Object.entries(fuente as Record<string, unknown>).map(([id, v]) => (typeof v === "object" && v !== null ? { espacio: id, ...(v as Record<string, unknown>) } : { espacio: id, activo: Boolean(v) }));
+					for (const entrada of entradas) {
+						if (typeof entrada === "string") {
+							porEspacio[entrada] = { activo: true, ignorar: Array.isArray(cuerpoPerfil.ignorar) ? (cuerpoPerfil.ignorar as string[]) : [], solo_lectura: false };
+						} else if (entrada && typeof entrada === "object") {
+							const obj = entrada as Record<string, unknown>;
+							const idEspacio = String(obj.espacio ?? obj.espacio_id ?? obj.id ?? "");
+							if (!idEspacio) continue;
+							porEspacio[idEspacio] = {
+								activo: obj.activo !== false,
+								ignorar: Array.isArray(obj.ignorar) ? (obj.ignorar as string[]) : [],
+								solo_lectura: obj.solo_lectura === true
+							};
+						}
+					}
+				}
+				const perfiles = Object.entries(porEspacio).map(([espacioId, perfil]) => ({
+					dispositivo_id: dispositivo,
+					espacio_id: espacioId,
+					espacio: espacioId,
+					activo: perfil.activo,
+					ignorar: perfil.ignorar,
+					ignorar_json: JSON.stringify(perfil.ignorar),
+					solo_lectura: perfil.solo_lectura === true,
+					actualizado_en: DIA
+				}));
+				contestar(200, { perfiles });
+				return;
+			}
 			if (resto === "/buscar" && metodo === "GET") {
 				const encontrado = buscarEn("archivos", consulta.q ?? "", limite);
 				const dada = paginar(encontrado.resultados, consulta.despues, limite, "p");

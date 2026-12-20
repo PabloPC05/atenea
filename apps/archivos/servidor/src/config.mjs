@@ -3,8 +3,8 @@
 // Los secretos nunca van en variables de entorno —salen en los registros y en `ps`— así que la clave compartida con
 // la puerta se lee siempre de un archivo (credencial de systemd o secreto de Docker).
 
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 const DATOS = "/var/lib/atenea-archivos";
 
@@ -32,6 +32,109 @@ export function leerExclusiones(ruta) {
       throw new Error(`en ${ruta}, «${clave}» tiene que ser una lista de textos`);
     }
     salida[clave] = datos[clave];
+  }
+  return salida;
+}
+
+
+/**
+ * Los espacios de trabajo adicionales (`ATENEA_ARCHIVOS_ESPACIOS`): un JSON inline o la ruta de un archivo con una lista
+ * de `{ id, nombre, raiz, indexarIds?, soloLectura?, exclusiones? }`. Se valida entero al arrancar: un id que no vale,
+ * uno repetido, una raíz que no es absoluta o que no es (ni se puede crear) una carpeta, o unas exclusiones mal formadas
+ * paran el arranque en vez de dejar entrar algo que no se esperaba.
+ *
+ * La bóveda principal (`boveda`) no se configura aquí y su id está reservado.
+ */
+export function leerEspacios(valor) {
+  if (valor === undefined || valor === null || String(valor).trim() === "") return [];
+  const texto = String(valor).trim();
+  let datos;
+  if (texto.startsWith("[") || texto.startsWith("{")) {
+    try {
+      datos = JSON.parse(texto);
+    } catch (error) {
+      throw new Error(`no pude leer los espacios de la configuración: ${error.message}`);
+    }
+  } else {
+    try {
+      datos = JSON.parse(readFileSync(texto, "utf8"));
+    } catch (error) {
+      throw new Error(`no pude leer los espacios de ${texto}: ${error.message}`);
+    }
+  }
+  const lista = Array.isArray(datos) ? datos : datos && typeof datos === "object" && Array.isArray(datos.espacios) ? datos.espacios : null;
+  if (lista === null) throw new Error("los espacios tienen que ser una lista JSON (o un objeto con «espacios»)");
+
+  const salida = [];
+  const vistos = new Set();
+  for (const [indice, crudo] of lista.entries()) {
+    const donde = `el espacio ${indice + 1}`;
+    if (crudo === null || typeof crudo !== "object" || Array.isArray(crudo)) {
+      throw new Error(`${donde} tiene que ser un objeto JSON`);
+    }
+    if (typeof crudo.id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(crudo.id)) {
+      throw new Error(`${donde} tiene un id que no vale: tiene que ser [a-z0-9][a-z0-9_-]{0,39}`);
+    }
+    if (crudo.id === "boveda") throw new Error(`${donde} usa el id reservado «boveda»`);
+    if (vistos.has(crudo.id)) throw new Error(`el espacio «${crudo.id}» está repetido`);
+    vistos.add(crudo.id);
+    if (typeof crudo.nombre !== "string" || crudo.nombre.trim() === "") {
+      throw new Error(`el espacio «${crudo.id}» necesita un nombre`);
+    }
+    if (typeof crudo.raiz !== "string" || crudo.raiz.trim() === "" || !isAbsolute(crudo.raiz)) {
+      throw new Error(`la raíz del espacio «${crudo.id}» tiene que ser una ruta absoluta`);
+    }
+    if (crudo.indexarIds !== undefined && typeof crudo.indexarIds !== "boolean") {
+      throw new Error(`«indexarIds» del espacio «${crudo.id}» tiene que ser verdadero o falso`);
+    }
+    if (crudo.soloLectura !== undefined && typeof crudo.soloLectura !== "boolean") {
+      throw new Error(`«soloLectura» del espacio «${crudo.id}» tiene que ser verdadero o falso`);
+    }
+    const exclusiones = normalizarExclusionesDeEspacio(crudo.exclusiones, crudo.id);
+    const raiz = resolve(crudo.raiz);
+    // La raíz tiene que existir o poder crearse como carpeta; si ya hay algo que no es una carpeta, no vale.
+    try {
+      const info = statSync(raiz);
+      if (!info.isDirectory()) throw new Error(`la raíz del espacio «${crudo.id}» no es una carpeta`);
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        if (error.message?.includes("no es una carpeta")) throw error;
+        throw new Error(`no pude mirar la raíz del espacio «${crudo.id}» (${error.code ?? error.message})`);
+      }
+      try {
+        mkdirSync(raiz, { recursive: true });
+      } catch (creando) {
+        throw new Error(`no pude crear la raíz del espacio «${crudo.id}»: ${creando.message}`);
+      }
+    }
+    salida.push({
+      id: crudo.id,
+      nombre: crudo.nombre.trim(),
+      raiz,
+      indexarIds: crudo.indexarIds ?? false,
+      soloLectura: crudo.soloLectura ?? false,
+      exclusiones,
+    });
+  }
+  return salida;
+}
+
+/** Las exclusiones de un espacio: una lista de patrones o un objeto con `carpetas`, `nombres`, `prefijos` y `patrones`. */
+function normalizarExclusionesDeEspacio(crudo, id) {
+  const vacio = { carpetas: [], nombres: [], prefijos: [], patrones: [] };
+  if (crudo === undefined || crudo === null) return vacio;
+  if (Array.isArray(crudo)) {
+    if (!crudo.every((v) => typeof v === "string")) throw new Error(`las exclusiones del espacio «${id}» tienen que ser una lista de textos`);
+    return { ...vacio, patrones: [...crudo] };
+  }
+  if (typeof crudo !== "object") throw new Error(`las exclusiones del espacio «${id}» tienen que ser una lista o un objeto`);
+  const salida = { ...vacio };
+  for (const clave of ["carpetas", "nombres", "prefijos", "patrones"]) {
+    if (crudo[clave] === undefined) continue;
+    if (!Array.isArray(crudo[clave]) || !crudo[clave].every((v) => typeof v === "string")) {
+      throw new Error(`en las exclusiones del espacio «${id}», «${clave}» tiene que ser una lista de textos`);
+    }
+    salida[clave] = [...crudo[clave]];
   }
   return salida;
 }
@@ -111,6 +214,8 @@ export function cargarConfig(entorno = process.env) {
     esperaHashS: entero(entorno, "ATENEA_ARCHIVOS_ESPERA_HASH_SEGUNDOS", 60),
     /** Las carpetas que no se indexan (además de la papelera). Se puede añadir un archivo JSON con más. */
     exclusiones: texto(entorno, "ATENEA_ARCHIVOS_EXCLUSIONES", ""),
+    /** Los espacios de trabajo adicionales (la bóveda principal no va aquí): ya validados al arrancar. */
+    espacios: leerEspacios(entorno.ATENEA_ARCHIVOS_ESPACIOS),
     /** Si la web se puede enmarcar en un `iframe` del mismo origen (`frame-ancestors 'self'` en vez de `'none'`). */
     permitirMarcoMismoOrigen: si(entorno, "ATENEA_PERMITIR_MARCO_MISMO_ORIGEN"),
     /**

@@ -16,6 +16,7 @@ import {
   listarCarpeta,
   listarEnlaces,
   listarRecientes,
+  listarEspacios,
   pedir,
   revocarEnlace,
   textoDeDocumento,
@@ -26,6 +27,7 @@ import {
   verPapelera,
   type Documento,
   type Elemento,
+  type Espacio,
   type ElementoDePapelera,
   type Enlace,
   type Resultado,
@@ -50,7 +52,8 @@ import {
 } from './piezas';
 import { alClic, alMarcar, elegidos, SELECCION_VACIA, seleccionarTodo, type Seleccion } from './seleccion';
 import { asegurarCarpetas, Cancelada, subirArchivo, TROZO_POR_DEFECTO } from './subidas';
-import { carpetaDe, conBusqueda, ir, nombreDe, parsear, prefijo, urlDeCarpeta, urlDeVista, type Vista } from './rutas';
+import { carpetaDe, conBusqueda, espacioDe, ir, nombreDe, parsear, prefijo, urlDeCarpeta, urlDeEspacio, urlDeVista, type Vista } from './rutas';
+import { SelectorDeEspacio, VistaDeEspacio } from './espacio';
 import { avisarSinSesionAlPadre, estaEmbebido } from './embebido';
 
 // --- el estado de la pantalla --------------------------------------------------------------------------------
@@ -239,6 +242,9 @@ export function App() {
   const [subidas, setSubidas] = useState<TareaDeSubida[]>([]);
   const [soltando, setSoltando] = useState(false);
   const [busqueda, setBusqueda] = useState(consulta);
+  const [espacios, setEspacios] = useState<Espacio[]>([]);
+  const [espacioActual, setEspacioActual] = useState(() => espacioDe(window.location.search));
+  const enEspacio = espacioActual !== '' && espacioActual !== 'boveda';
 
   const generacion = useRef(0);
   /** Cuándo se empezó a leer lo que se ve: lo que pasó antes ya está en la pantalla. */
@@ -287,6 +293,10 @@ export function App() {
 
     setError(null);
     try {
+      if (enEspacio) {
+        pon({ clase: 'cargando' });
+        return;
+      }
       if (consulta.trim() !== '') {
         const encontrado = await buscar(consulta.trim());
         pon({ clase: 'busqueda', consulta: consulta.trim(), resultados: encontrado.resultados, total: encontrado.total });
@@ -327,7 +337,7 @@ export function App() {
       if (generacion.current !== mia) return;
       alFallo(fallo, (mensaje) => pon({ clase: 'error', mensaje }));
     }
-  }, [lugar]);
+  }, [lugar, enEspacio]);
 
   recargar.current = () => void cargar();
 
@@ -335,11 +345,27 @@ export function App() {
   useEffect(() => {
     const alCambiar = (): void => {
       setLugar(parsear(window.location.pathname, window.location.search));
+      setEspacioActual(espacioDe(window.location.search));
       setSeleccion(SELECCION_VACIA);
       setLateralAbierta(false);
     };
     window.addEventListener('popstate', alCambiar);
     return () => window.removeEventListener('popstate', alCambiar);
+  }, []);
+
+  // Los espacios configurados: con solo la bóveda el selector no se enseña.
+  useEffect(() => {
+    let vivo = true;
+    listarEspacios()
+      .then((lista) => {
+        if (vivo) setEspacios(lista);
+      })
+      .catch(() => {
+        /* sin espacios la bóveda sigue funcionando */
+      });
+    return () => {
+      vivo = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -912,8 +938,13 @@ export function App() {
     );
   })();
 
-  const tituloDeLaPantalla =
-    datos.clase === 'carpeta' ? nombreDe(datos.carpeta) || TITULO.carpeta : datos.clase === 'archivo' ? datos.documento.titulo : TITULO[vista.tipo];
+  const tituloDeLaPantalla = enEspacio
+    ? espacios.find((e) => e.id === espacioActual)?.nombre ?? espacioActual
+    : datos.clase === 'carpeta'
+      ? nombreDe(datos.carpeta) || TITULO.carpeta
+      : datos.clase === 'archivo'
+        ? datos.documento.titulo
+        : TITULO[vista.tipo];
 
   return (
     <div class="app">
@@ -935,6 +966,11 @@ export function App() {
             Archivos
           </a>
         )}
+        <SelectorDeEspacio
+          espacios={espacios}
+          actual={espacioActual}
+          alCambiar={(id) => ir(urlDeEspacio(id === 'boveda' ? '' : id, ''))}
+        />
         <form class="buscador" role="search" onSubmit={alBuscar}>
           <input
             type="search"
@@ -946,7 +982,7 @@ export function App() {
           />
           <button type="submit">Buscar</button>
         </form>
-        <div class="acciones-cabecera">
+        <div class="acciones-cabecera" hidden={enEspacio}>
           <button type="button" class="boton-principal" onClick={() => entradaArchivos.current?.click()}>
             <span class="icono">
               <Icono tipo="subir" />
@@ -1006,7 +1042,7 @@ export function App() {
           ) : null}
           {aviso !== null ? <p class="nota" role="status">{aviso}</p> : null}
 
-          {enCarpeta ? (
+          {enCarpeta && !enEspacio ? (
             <div class="acciones">
               <button type="button" onClick={() => entradaCarpeta.current?.click()}>
                 <span class="icono">
@@ -1061,7 +1097,15 @@ export function App() {
             </div>
           ) : null}
 
-          {contenido}
+          {enEspacio ? (
+            <VistaDeEspacio
+              espacioId={espacioActual}
+              espacio={espacios.find((e) => e.id === espacioActual) ?? null}
+              ruta={vista.tipo === 'carpeta' ? vista.carpeta : vista.tipo === 'ruta' ? vista.ruta : ''}
+            />
+          ) : (
+            contenido
+          )}
         </main>
       </div>
 

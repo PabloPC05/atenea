@@ -11,8 +11,8 @@ import { SETUP_GUIDE_URI, setupGuide } from "./setup-guide.js";
 export const SERVER_NAME = "cli-memoria";
 export const SERVER_VERSION = "0.1.0";
 
-const notePath = z.string().optional().describe("Repo-relative path, e.g. «temas/universidad.md». Give either path or name.");
-const noteName = z.string().optional().describe("Note name (file name without .md), e.g. «universidad» or «[[universidad]]».");
+const notePath = z.string().optional().describe("Repo-relative path, e.g. «temas/proyectos.md». Give either path or name.");
+const noteName = z.string().optional().describe("Note name (file name without .md), e.g. «proyectos» or «[[proyectos]]».");
 const reason = z.string().describe("One line saying why, in the user's language. Becomes the commit message.");
 const hash = z.string().describe("The `hash` returned by `read` for the version you are changing.");
 

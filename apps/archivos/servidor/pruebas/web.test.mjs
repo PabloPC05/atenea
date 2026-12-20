@@ -35,31 +35,31 @@ escribir(carpetaWeb, "index.html", '<!DOCTYPE html><html lang="es"><head><meta c
 escribir(carpetaWeb, "estaticos/index-abc123.js", "console.log('web');");
 escribir(carpetaWeb, "icono.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>");
 escribir(carpetaWeb, "compartido.css", ":root { --fondo: #fbfbfa; --texto: #1d1d1b; --acento: #2d5f4f; } body { background: var(--fondo); }");
-escribir(raizDocumentos, "Universidad/tasa.pdf", "%PDF-1.4\nuna tasa\n");
-escribir(raizDocumentos, "Universidad/acta.html", "<script>alert(1)</script>");
+escribir(raizDocumentos, "Proyectos/tasa.pdf", "%PDF-1.4\nuna tasa\n");
+escribir(raizDocumentos, "Proyectos/acta.html", "<script>alert(1)</script>");
 escribir(raizDocumentos, "secreto.txt", "no se puede servir esto");
 
 /** El índice de mentira: los documentos con su ID y su tamaño, como los daría el de verdad. */
 const documentos = new Map([
-  ["f_7k2m9xqa", { id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", tamano: 18_233, borrado: null }],
-  ["f_tasa0pdf", { id: "f_tasa0pdf", ruta: "Universidad/acta.html", tamano: 26, borrado: null }],
-  ["f_papelera", { id: "f_papelera", ruta: "Universidad/tasa.pdf", tamano: 18_233, borrado: "2026-11-30T10:00:00Z" }],
+  ["f_7k2m9xqa", { id: "f_7k2m9xqa", ruta: "Proyectos/tasa.pdf", tamano: 18_233, borrado: null }],
+  ["f_tasa0pdf", { id: "f_tasa0pdf", ruta: "Proyectos/acta.html", tamano: 26, borrado: null }],
+  ["f_papelera", { id: "f_papelera", ruta: "Proyectos/tasa.pdf", tamano: 18_233, borrado: "2026-11-30T10:00:00Z" }],
   // El documento de `tok-renombrado`, ya en otra ruta, y el que ocupa la ruta que se guardó al crear el enlace.
-  ["f_renombra", { id: "f_renombra", ruta: "Universidad/nueva.pdf", tamano: 4096, borrado: null }],
-  ["f_ocupante", { id: "f_ocupante", ruta: "Universidad/vieja.pdf", tamano: 48, borrado: null }],
+  ["f_renombra", { id: "f_renombra", ruta: "Proyectos/nueva.pdf", tamano: 4096, borrado: null }],
+  ["f_ocupante", { id: "f_ocupante", ruta: "Proyectos/vieja.pdf", tamano: 48, borrado: null }],
 ]);
 
 /** Los enlaces de mentira: uno vivo, uno caducado y uno ya gastado. */
 const enlaces = new Map([
-  ["tok-vivo", { id: "e_uno", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
-  ["tok-caducado", { id: "e_dos", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: "2020-01-01T00:00:00Z", usos: 1, usos_hechos: 0, revocado: null }],
-  ["tok-gastado", { id: "e_tres", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 1, revocado: null }],
-  ["tok-revocado", { id: "e_cuatro", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: "2026-11-30T10:00:00Z" }],
-  ["tok-subida", { id: "e_cinco", tipo: "subida", archivo_id: null, ruta: null, carpeta: "Universidad", nombre: "matricula.pdf", caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 5, usos_hechos: 0, revocado: null }],
+  ["tok-vivo", { id: "e_uno", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Proyectos/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-caducado", { id: "e_dos", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Proyectos/tasa.pdf", carpeta: null, nombre: null, caduca: "2020-01-01T00:00:00Z", usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-gastado", { id: "e_tres", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Proyectos/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 1, revocado: null }],
+  ["tok-revocado", { id: "e_cuatro", tipo: "descarga", archivo_id: "f_7k2m9xqa", ruta: "Proyectos/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: "2026-11-30T10:00:00Z" }],
+  ["tok-subida", { id: "e_cinco", tipo: "subida", archivo_id: null, ruta: null, carpeta: "Proyectos", nombre: "matricula.pdf", caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 5, usos_hechos: 0, revocado: null }],
   // El documento del enlace está en la papelera: la página se enseña, pero sin tamaño.
-  ["tok-papelera", { id: "e_siete", tipo: "descarga", archivo_id: "f_papelera", ruta: "Universidad/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
-  // El enlace se creó sobre `Universidad/vieja.pdf`; el documento se renombró y otro archivo ocupa esa ruta.
-  ["tok-renombrado", { id: "e_seis", tipo: "descarga", archivo_id: "f_renombra", ruta: "Universidad/vieja.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
+  ["tok-papelera", { id: "e_siete", tipo: "descarga", archivo_id: "f_papelera", ruta: "Proyectos/tasa.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
+  // El enlace se creó sobre `Proyectos/vieja.pdf`; el documento se renombró y otro archivo ocupa esa ruta.
+  ["tok-renombrado", { id: "e_seis", tipo: "descarga", archivo_id: "f_renombra", ruta: "Proyectos/vieja.pdf", carpeta: null, nombre: null, caduca: new Date(Date.now() + 3600_000).toISOString(), usos: 1, usos_hechos: 0, revocado: null }],
 ]);
 
 const indiceFalso = { porId: (id) => documentos.get(id) ?? null };
@@ -128,7 +128,7 @@ test("el index.html va con su <base>, la política de la suite y sin caché", as
 });
 
 test("una ruta honda vuelve a servir la web, para poder recargar el enlace", async () => {
-  for (const ruta of ["/Universidad/tasa.pdf", "/Universidad", "/recientes", "/papelera"]) {
+  for (const ruta of ["/Proyectos/tasa.pdf", "/Proyectos", "/recientes", "/papelera"]) {
     const respuesta = await pedir(ruta);
     assert.equal(respuesta.status, 200, `«${ruta}» tiene que ser la web`);
     const html = await respuesta.text();
@@ -171,7 +171,7 @@ test("los estáticos no siguen enlaces simbólicos", async () => {
   // archivo de fuera). Ahora lo abre `abrirDentro`, el mismo ayudante que abre un documento: `O_NOFOLLOW` y el
   // descriptor comprobado.
   const deFuera = escribir(raizDocumentos, "de-fuera.txt", "esto no se sirve desde la web");
-  const carpetaDeFuera = join(raizDocumentos, "Universidad");
+  const carpetaDeFuera = join(raizDocumentos, "Proyectos");
   symlinkSync(deFuera, join(carpetaWeb, "fuga.txt"));
   symlinkSync(carpetaDeFuera, join(carpetaWeb, "carpeta-enlazada"));
   try {
@@ -271,7 +271,7 @@ test("permitirMarcoMismoOrigen cambia la CSP de las páginas HTML a frame-ancest
 
 test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () => {
   // La API lista una carpeta en `/archivos` (sin prefijo). Con la cabecera de la puerta de la API, no es de la web.
-  const api = await fetch(`${servidor.base}/archivos?carpeta=Universidad`, { headers: { "x-atenea-ruta-original": "/api/v1/archivos/archivos?carpeta=Universidad" } });
+  const api = await fetch(`${servidor.base}/archivos?carpeta=Proyectos`, { headers: { "x-atenea-ruta-original": "/api/v1/archivos/archivos?carpeta=Proyectos" } });
   assert.equal(api.status, 404, "sin la cabecera de la web, la web no contesta");
   assert.equal((await api.json()).error.codigo, "ruta_desconocida");
 
@@ -280,7 +280,7 @@ test("lo que no viene por la web no se toca: la API sigue a lo suyo", async () =
   assert.equal(pelo.status, 404);
 
   // Una escritura no es de la web, aunque llegue por su prefijo.
-  const escritura = await pedir("/Universidad", { metodo: "POST" });
+  const escritura = await pedir("/Proyectos", { metodo: "POST" });
   assert.equal(escritura.status, 404);
 });
 
@@ -331,8 +331,8 @@ test("el index.html dice lo que ya se sabe de la ruta, y un estático que falta 
   // la consola cada vez que se recarga una carpeta. El servidor ya lo sabe: lo dice en un `<meta>` del `index.html`.
   for (const [ruta, tipo] of [
     ["/", "carpeta"],
-    ["/Universidad", "carpeta"],
-    ["/Universidad/tasa.pdf", "archivo"],
+    ["/Proyectos", "carpeta"],
+    ["/Proyectos/tasa.pdf", "archivo"],
     ["/no-existe", "nada"],
   ]) {
     const html = await (await pedir(ruta)).text();
@@ -392,7 +392,7 @@ test("un enlace de subida lo dice, y no promete un formulario que no hay", async
   assert.equal(respuesta.status, 200);
   const html = await respuesta.text();
   assert.match(html, /matricula\.pdf/);
-  assert.match(html, /Universidad/);
+  assert.match(html, /Proyectos/);
   assert.match(html, /PUT/);
 });
 
@@ -541,7 +541,7 @@ test("la portada de la puerta (X-Atenea-Portada, v0.7) llega al index.html en un
   }
 
   // La ruta que manda la puerta, en la raíz y en un enlace directo.
-  for (const ruta of ["/", "/Universidad", "/Universidad/tasa.pdf"]) {
+  for (const ruta of ["/", "/Proyectos", "/Proyectos/tasa.pdf"]) {
     assert.equal(meta(await (await pedir(ruta, { portada: "/atenea/" })).text()), "/atenea/", ruta);
   }
 

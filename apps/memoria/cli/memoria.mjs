@@ -507,7 +507,7 @@ function fragmentoDe(texto, primero, op) {
 
 const USO_LEER = "uso: memoria leer <nombre|ruta> [--seccion X | --lineas A-B] [--pagina N] [--todo]";
 
-// Palabras que no sirven para buscar (una frase como «correo de la universidad» se busca por «correo» y «universidad»).
+// Palabras que no sirven para buscar (una frase como «correo de la carpeta» se busca por «correo» y «proyectos»).
 const PALABRAS_VACIAS = new Set(["de", "del", "la", "las", "el", "los", "un", "una", "unos", "unas", "y", "o", "en", "con", "por", "para", "que", "mi", "mis", "tu", "tus", "su", "sus", "a", "al", "lo", "se", "es", "me", "te"]);
 
 /** Las palabras de una frase para buscarlas por separado: sin acentos, sin signos, sin palabras vacías y sin repetir. */

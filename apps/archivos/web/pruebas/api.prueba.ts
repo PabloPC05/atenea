@@ -30,9 +30,9 @@ afterEach(() => {
 
 describe('pedir', () => {
   test('va a la API de Archivos, en el mismo origen y con JSON', async () => {
-    const datos = await pedir<{ bien: boolean }>('/archivos?carpeta=Universidad');
+    const datos = await pedir<{ bien: boolean }>('/archivos?carpeta=Proyectos');
     expect(datos).toEqual({ bien: true });
-    expect(llamadas[0]?.url).toBe('/api/v1/archivos/archivos?carpeta=Universidad');
+    expect(llamadas[0]?.url).toBe('/api/v1/archivos/archivos?carpeta=Proyectos');
     expect((llamadas[0]?.opciones.headers as Record<string, string>).accept).toBe('application/json');
     expect(llamadas[0]?.opciones.method).toBe('GET');
   });
@@ -98,7 +98,7 @@ describe('los usos de un documento', () => {
         return respuesta(200, {
           id: 'f_7k2m9xqa',
           total: 1,
-          usos: [{ nota: 'temas/universidad.md', titulo: 'Universidad', linea: 12, texto: 'Fuentes: …', cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]' }],
+          usos: [{ nota: 'temas/proyectos.md', titulo: 'Proyectos', linea: 12, texto: 'Fuentes: …', cita: '[doc: f_7k2m9xqa · Proyectos/tasa.pdf]' }],
         });
       }),
     );
@@ -107,7 +107,7 @@ describe('los usos de un documento', () => {
     expect(llamadas[0]?.url).toBe('/api/v1/memoria/usos/f_7k2m9xqa');
     expect(usos.sinMemoria).toBe(false);
     expect(usos.usos).toHaveLength(1);
-    expect(usos.usos[0]?.nota).toBe('temas/universidad.md');
+    expect(usos.usos[0]?.nota).toBe('temas/proyectos.md');
   });
 
   test('sin memoria instalada (404) o sin que conteste (502), se dice y no se rompe', async () => {
@@ -170,12 +170,12 @@ describe('recientes y vaciar la papelera', () => {
       'fetch',
       vi.fn(async (url: string) => {
         llamadas.push({ url, opciones: {} });
-        return respuesta(200, { total: 1, elementos: [{ id: 'f_7k2m9xqa', tipo: 'archivo', titulo: 'tasa.pdf', ruta: 'Universidad/tasa.pdf', tamano: 123, fecha: '2026-11-20T10:00:00Z', en_papelera: false, sha256: null, ruta_web: '/archivos/Universidad/tasa.pdf', cita: '[doc: f_7k2m9xqa · Universidad/tasa.pdf]' }], siguiente: null });
+        return respuesta(200, { total: 1, elementos: [{ id: 'f_7k2m9xqa', tipo: 'archivo', titulo: 'tasa.pdf', ruta: 'Proyectos/tasa.pdf', tamano: 123, fecha: '2026-11-20T10:00:00Z', en_papelera: false, sha256: null, ruta_web: '/archivos/Proyectos/tasa.pdf', cita: '[doc: f_7k2m9xqa · Proyectos/tasa.pdf]' }], siguiente: null });
       }),
     );
     const datos = await listarRecientes('cursor-1');
     expect(llamadas[0]?.url).toBe('/api/v1/archivos/recientes?limite=200&despues=cursor-1');
-    expect(datos.elementos[0]?.ruta).toBe('Universidad/tasa.pdf');
+    expect(datos.elementos[0]?.ruta).toBe('Proyectos/tasa.pdf');
     expect(datos.siguiente).toBeNull();
   });
 
