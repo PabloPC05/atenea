@@ -229,6 +229,57 @@ test("previsualizar_regla es exclusiva, siempre simula (aunque llegue simular:fa
     }
 });
 
+test("regresión: previsualizar_regla distingue regla inexistente (404 no_esta), id omitido o malformado (400) y permisos (403)", async () => {
+    const s = await montar();
+    const api = await levantarApiDeJuguete({
+        llamar: s.motor.llamar,
+        idempotencia: s.almacen.idempotencia,
+        guardarIdempotencia: s.almacen.guardarIdempotencia,
+        reservarIdempotencia: s.almacen.reservarIdempotencia,
+        liberarIdempotencia: s.almacen.liberarIdempotencia
+    });
+    try {
+        const antes = s.foto();
+        const escriturasAntes = escriturasImap(s.imap.estado);
+
+        // Regla inexistente con id válido: 404 no_esta (el código 6 del contrato), también por dentro del motor.
+        const noEsta = await api.pedir("POST", "/api/v1/correo/acciones/previsualizar_regla", {
+            cuerpo: { id: "r_no_existe", simular: false }, permisos: ["gestionar"]
+        });
+        assert.equal(noEsta.estado, 404, JSON.stringify(noEsta.json));
+        assert.equal(noEsta.json.error.codigo, "no_esta");
+        assert.match(noEsta.json.error.mensaje, /no hay la regla r_no_existe/);
+        await assert.rejects(
+            () => s.motor.llamar("previsualizar_regla", { id: "r_no_existe", simular: false }),
+            e => e.http === 404 && e.codigoTexto === "no_esta" && /no hay la regla r_no_existe/.test(e.message)
+        );
+
+        // id omitido o malformado: sigue siendo 400 peticion_mal.
+        for (const cuerpo of [{}, { id: null }, { id: "" }, { id: "   " }, { id: "con espacio" }, { id: 12 }, { id: [] }, { id: {} }]) {
+            const r = await api.pedir("POST", "/api/v1/correo/acciones/previsualizar_regla", {
+                cuerpo, permisos: ["gestionar"]
+            });
+            assert.equal(r.estado, 400, `con ${JSON.stringify(cuerpo)}: ${JSON.stringify(r.json)}`);
+            assert.equal(r.json.error.codigo, "peticion_mal", `con ${JSON.stringify(cuerpo)}: ${JSON.stringify(r.json)}`);
+        }
+
+        // Permisos: sin `gestionar` es 403 sin_permiso, aunque la regla no exista (no filtra existencia).
+        for (const permisos of [["leer"], ["enviar"], []]) {
+            const r = await api.pedir("POST", "/api/v1/correo/acciones/previsualizar_regla", {
+                cuerpo: { id: "r_no_existe" }, permisos
+            });
+            assert.equal(r.estado, 403, `con ${JSON.stringify(permisos)}: ${JSON.stringify(r.json)}`);
+            assert.equal(r.json.error.codigo, "sin_permiso");
+        }
+
+        assert.deepEqual(s.foto(), antes, "ningún rechazo tocó mensajes, cola, reglas ni eventos");
+        assert.equal(escriturasImap(s.imap.estado), escriturasAntes);
+    } finally {
+        api.cerrar();
+        await s.cerrar();
+    }
+});
+
 test("simular está acotada: enseña como mucho 50 coincidencias aunque mire más correos", async () => {
     const carpeta = mkdtempSync(join(tmpdir(), "correo-reglas-simular-acotada-"));
     const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });

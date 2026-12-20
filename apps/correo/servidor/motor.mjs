@@ -2322,9 +2322,14 @@ export function crearMotor({
     /**
      * `previsualizar_regla`: la vista previa exclusiva de una regla existente. Mismos argumentos (`id`, `limite`) y misma
      * salida que `aplicar_regla` con `simular: true`, pero **siempre** simula: aunque llegue `simular: false`, no aplica nada.
+     * Una regla que no existe es `404 no_esta` (no `400 peticion_mal`): así el cliente distingue «no está» y le da el código 6
+     * del contrato. Un `id` omitido o malformado sigue siendo `400 peticion_mal` (lo primero lo corta `llamar`; lo segundo, aquí).
      */
     function previsualizarRegla(a = {}) {
-        return aplicarRegla({ ...a, simular: true });
+        const id = a.id;
+        if (typeof id !== "string" || !id || /\s/.test(id)) throw new FalloApi("el id de la regla no es válido: tiene que ser un texto sin espacios", 2);
+        if (!reglas().some(r => r.id === id)) throw new FalloApi(`no hay la regla ${id}`, 1, { http: 404, codigoTexto: "no_esta" });
+        return aplicarRegla({ ...a, id, simular: true });
     }
 
     // --- resolver y usos (contrato, §6) ------------------------------------------------------------------------------
