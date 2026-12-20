@@ -55,7 +55,16 @@ export type Documento = {
 
 export type Nota = { ruta: string; titulo: string; fecha: string; texto: string };
 
-export type Datos = { correo: Correo[]; archivos: Documento[]; carpetas: string[]; notas: Nota[] };
+export type Regla = {
+	id: string;
+	nombre: string;
+	activa: boolean;
+	cuenta?: string;
+	si: { de?: string; para?: string; asunto?: string; texto?: string; con_adjuntos?: boolean };
+	hacer: Record<string, unknown>;
+};
+
+export type Datos = { correo: Correo[]; archivos: Documento[]; carpetas: string[]; notas: Nota[]; reglas: Regla[] };
 
 export type PeticionRegistrada = {
 	metodo: string;
@@ -231,6 +240,15 @@ export function datosDeJuguete(): Datos {
 			},
 			{ ruta: "temas/cafe.md", titulo: "Café", fecha: "2026-11-19T07:00:00Z", texto: "# Café\n\nEspresso, filtrado y moka.\n" },
 			{ ruta: "inbox.md", titulo: "Bandeja", fecha: "2026-11-24T20:00:00Z", texto: "# Bandeja\n\nResponder a Bruno.\n" }
+		],
+		reglas: [
+			{
+				id: "r_facturas",
+				nombre: "Facturas de Bruno",
+				activa: true,
+				si: { de: "bruno@ejemplo.com", asunto: "Factura" },
+				hacer: { mover: "archivo", leido: true }
+			}
 		]
 	};
 }
@@ -317,6 +335,18 @@ function filaDeCorreo(correo: Correo) {
 /** La fila de una búsqueda (§7), con `ruta_web` a `null` cuando la app no tiene web (la memoria). */
 function filaDeBusqueda(parte: string, fila: { id: string; tipo: string; titulo: string; resumen: string; fecha: string; ruta_web: string | null }) {
 	return { app: parte, ...fila };
+}
+
+/** El criterio de coincidencia de una regla de juguete: las mismas condiciones «contiene» que Correo. */
+function cumpleRegla(correo: Correo, si: Regla["si"] = {}): boolean {
+	const texto = `${correo.asunto ?? ""}\n${correo.texto ?? ""}`.toLowerCase();
+	const contiene = (campo: unknown, valor: unknown) => String(campo ?? "").toLowerCase().includes(String(valor).toLowerCase());
+	if (si.de && !contiene(correo.de, si.de)) return false;
+	if (si.para && !contiene(correo.para, si.para)) return false;
+	if (si.asunto && !contiene(correo.asunto, si.asunto)) return false;
+	if (si.texto && !texto.includes(String(si.texto).toLowerCase())) return false;
+	if (si.con_adjuntos && !(correo.adjuntos ?? []).some((adjunto) => adjunto.nombre)) return false;
+	return true;
 }
 
 /** ¿El texto contiene todas las palabras (sin acentos ni mayúsculas)? */
@@ -771,6 +801,56 @@ export function levantarPuerta(opciones: Opciones = {}): Promise<PuertaDeJuguete
 					hechos.push(id);
 				}
 				contestar(200, { hechos, errores: [] });
+				return;
+			}
+			// Vista previa de una regla: solo con `simular: true`, sin escribir nada y con el mismo criterio `cumpleRegla`.
+			if ((resto === "/previsualizar_regla" || resto === "/acciones/previsualizar_regla") && metodo === "POST") {
+				if (cuerpoObjeto.simular !== true) {
+					responderError(respuesta, 400, "peticion_invalida", "previsualizar_regla solo vale con simular: true");
+					return;
+				}
+				const idRegla = texto("id");
+				const regla = datos.reglas.find((candidata) => candidata.id === idRegla);
+				if (!regla) {
+					responderError(respuesta, 404, "no_esta", `no hay la regla ${idRegla}`);
+					return;
+				}
+				const limitePedido = Number(cuerpoObjeto.limite ?? 300);
+				const limiteRegla = Number.isFinite(limitePedido) ? Math.min(Math.max(0, Math.floor(limitePedido)), 2000) : 300;
+				const cuentas = regla.cuenta ? [regla.cuenta] : [...new Set(datos.correo.map((correo) => correo.cuenta))];
+				let mirados = 0;
+				let total = 0;
+				const coincidencias: { id: string; id_c: string; cuenta: string; fecha: string; de: string; asunto: string }[] = [];
+				for (const cuenta of cuentas) {
+					const filas = datos.correo
+						.filter((correo) => correo.cuenta === cuenta && correo.carpeta === "entrada")
+						.sort((a, b) => (a.fecha < b.fecha ? 1 : a.fecha > b.fecha ? -1 : 0))
+						.slice(0, limiteRegla);
+					for (const correo of filas) {
+						mirados += 1;
+						if (!cumpleRegla(correo, regla.si)) continue;
+						total += 1;
+						if (coincidencias.length < 50) {
+							coincidencias.push({
+								id: correo.id,
+								id_c: correo.id,
+								cuenta: correo.cuenta,
+								fecha: correo.fecha,
+								de: correo.de,
+								asunto: correo.asunto
+							});
+						}
+					}
+				}
+				// Sin `contestar`: la simulación no se guarda en la idempotencia (como en Correo).
+				responderJson(respuesta, 200, {
+					simulado: true,
+					revisados: mirados,
+					mirados,
+					coincidencias,
+					mostrando: coincidencias.length,
+					total
+				});
 				return;
 			}
 			const resolucion = /^\/resolver\/([^/]+)$/.exec(resto);

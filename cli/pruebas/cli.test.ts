@@ -455,6 +455,135 @@ describe("escrituras: --si, --simular e idempotencia", () => {
 	});
 });
 
+describe("vista previa de reglas de Correo", () => {
+	const REGLA = "r_facturas";
+
+	it("pide la acción exclusiva previsualizar_regla con simular: true, sin efectos, y da salida humana", async () => {
+		const antes = JSON.stringify(puerta.datos);
+		const { codigo, salida, error } = await atenea(["correo", "previsualizar-regla", REGLA]);
+		assert.equal(codigo, 0, error);
+		const peticionesRegla = puerta.peticiones.filter((peticion) => /previsualizar_regla$/.test(peticion.ruta));
+		assert.equal(peticionesRegla.length, 1);
+		assert.equal(peticionesRegla[0]?.metodo, "POST");
+		assert.equal(peticionesRegla[0]?.ruta, "/api/v1/correo/previsualizar_regla");
+		assert.deepEqual(peticionesRegla[0]?.cuerpo, { id: REGLA, simular: true });
+		assert.equal(peticionesRegla[0]?.idempotencia, undefined, "una simulación no lleva Idempotency-Key");
+		assert.equal(puerta.peticiones.filter((peticion) => /aplicar_regla/.test(peticion.ruta)).length, 0, "nunca se reintenta con aplicar_regla");
+		assert.equal(JSON.stringify(puerta.datos), antes, "la vista previa no cambia correos, reglas ni nada");
+		assert.match(salida, /vista previa sin aplicar · 1 de 1 coincidencias · 2 revisados \(2 mirados\)/);
+		assert.match(salida, /c_3hq8z0v2k1ma · 2026-11-26 · ana@ejemplo\.com · bruno@ejemplo\.com — Factura de noviembre/);
+	});
+
+	it("--json devuelve la respuesta entera y --limite se manda a la puerta", async () => {
+		const { codigo, salida, error } = await atenea(["correo", "previsualizar-regla", REGLA, "--limite", "1", "--json"]);
+		assert.equal(codigo, 0, error);
+		const datos = JSON.parse(salida) as {
+			simulado: boolean;
+			revisados: number;
+			mirados: number;
+			coincidencias: { id: string; id_c: string; cuenta: string; fecha: string; de: string; asunto: string }[];
+			mostrando: number;
+			total: number;
+		};
+		assert.equal(datos.simulado, true);
+		assert.equal(datos.revisados, datos.mirados);
+		assert.equal(datos.mirados, 1);
+		assert.equal(datos.total, 1);
+		assert.equal(datos.mostrando, datos.coincidencias.length);
+		assert.deepEqual(datos.coincidencias.map((coincidencia) => coincidencia.id), ["c_3hq8z0v2k1ma"]);
+		const peticion = puerta.peticiones.find((candidata) => /previsualizar_regla$/.test(candidata.ruta));
+		assert.deepEqual(peticion?.cuerpo, { id: REGLA, simular: true, limite: 1 });
+	});
+
+	it("--limite admite de 1 a 2000 y fuera de rango es error de uso sin mandar nada", async () => {
+		const maximo = await atenea(["correo", "previsualizar-regla", REGLA, "--limite", "2000", "--json"]);
+		assert.equal(maximo.codigo, 0, maximo.error);
+		const peticion = puerta.peticiones.findLast((candidata) => /previsualizar_regla$/.test(candidata.ruta));
+		assert.deepEqual(peticion?.cuerpo, { id: REGLA, simular: true, limite: 2000 });
+
+		const enviadas = puerta.peticiones.length;
+		for (const malo of ["0", "2001"]) {
+			const { codigo, error } = await atenea(["correo", "previsualizar-regla", REGLA, "--limite", malo]);
+			assert.equal(codigo, 2);
+			assert.match(error, /--limite tiene que ser un entero entre 1 y 2000/);
+		}
+		assert.equal(puerta.peticiones.length, enviadas, "un límite inválido no manda nada");
+	});
+
+	it("la ventana por cuenta y las coincidencias salen como en la API", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({
+			datos: {
+				reglas: [
+					{ id: "r_entrada", nombre: "Todo Recibidos", activa: true, si: { para: "ana@ejemplo.com" }, hacer: { leido: true } }
+				]
+			}
+		});
+		const dos = await atenea(["correo", "previsualizar-regla", "r_entrada", "--limite", "2", "--json"]);
+		assert.equal(dos.codigo, 0, dos.error);
+		const datos = JSON.parse(dos.salida) as { mirados: number; total: number; coincidencias: { id: string }[] };
+		assert.equal(datos.mirados, 2);
+		assert.equal(datos.total, 2);
+		assert.deepEqual(datos.coincidencias.map((coincidencia) => coincidencia.id).sort(), ["c_3hq8z0v2k1ma", "c_9vt2xw4m7qla"]);
+
+		const uno = await atenea(["correo", "previsualizar-regla", "r_entrada", "--limite", "1", "--json"]);
+		assert.equal(uno.codigo, 0, uno.error);
+		const acotada = JSON.parse(uno.salida) as { mirados: number; total: number };
+		assert.equal(acotada.mirados, 1);
+		assert.equal(acotada.total, 1);
+
+		const humana = await atenea(["correo", "previsualizar-regla", "r_entrada"]);
+		assert.equal(humana.codigo, 0, humana.error);
+		assert.equal(humana.salida.trim().split("\n").length, 3, "cabecera y una línea por coincidencia");
+	});
+
+	it("exige permiso gestionar: con leer o enviar sale con 5 y no manda la vista previa", async () => {
+		for (const clave of [CLAVE_LEER, CLAVE_ENVIAR]) {
+			const { codigo, error } = await atenea(["correo", "previsualizar-regla", REGLA], { clave });
+			assert.equal(codigo, 5);
+			assert.match(error, /permiso «gestionar»/);
+		}
+		assert.equal(puerta.peticiones.filter((peticion) => /previsualizar_regla|aplicar_regla/.test(peticion.ruta)).length, 0);
+	});
+
+	it("--simular enseña la petición con simular: true y no habla con la puerta", async () => {
+		const antes = puerta.peticiones.length;
+		const { codigo, salida, error } = await atenea(["correo", "previsualizar-regla", REGLA, "--limite", "5", "--simular"]);
+		assert.equal(codigo, 0, error);
+		const datos = JSON.parse(salida) as {
+			simulado: boolean;
+			permiso: string;
+			peticiones: { metodo: string; url: string; cuerpo: unknown }[];
+		};
+		assert.equal(datos.simulado, true);
+		assert.equal(datos.permiso, "gestionar");
+		assert.equal(datos.peticiones[0]?.metodo, "POST");
+		assert.match(datos.peticiones[0]?.url ?? "", /\/api\/v1\/correo\/previsualizar_regla$/);
+		assert.deepEqual(datos.peticiones[0]?.cuerpo, { id: REGLA, simular: true, limite: 5 });
+		assert.equal(puerta.peticiones.length, antes, "con --simular no se manda nada");
+	});
+
+	it("un servidor antiguo sin la acción falla cerrado con 6 y no cae a aplicar_regla", async () => {
+		await puerta.cerrar();
+		puerta = await levantarPuerta({ fallos: { "/api/v1/correo/previsualizar_regla": 404 } });
+		const { codigo, salida, error } = await atenea(["correo", "previsualizar-regla", REGLA]);
+		assert.equal(codigo, 6);
+		assert.equal(salida, "");
+		assert.match(error, /falla a propósito \(404\)/);
+		assert.equal(puerta.peticiones.filter((peticion) => /previsualizar_regla$/.test(peticion.ruta)).length, 1);
+		assert.equal(puerta.peticiones.filter((peticion) => /aplicar_regla/.test(peticion.ruta)).length, 0, "no se puede reintentar con aplicar_regla");
+	});
+
+	it("una regla que no existe da 6 sin tocar nada", async () => {
+		const antes = JSON.stringify(puerta.datos);
+		const { codigo, salida, error } = await atenea(["correo", "previsualizar-regla", "r_no_existe"]);
+		assert.equal(codigo, 6);
+		assert.equal(salida, "");
+		assert.match(error, /no hay la regla r_no_existe/);
+		assert.equal(JSON.stringify(puerta.datos), antes);
+	});
+});
+
 describe("archivos y memoria", () => {
 	it("listar documentos y decir el ID de una ruta", async () => {
 		const listado = await atenea(["archivos", "listar", "--carpeta", "Facturas"]);

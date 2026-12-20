@@ -60,6 +60,8 @@ export type PeticionDeAccion = {
 	cuerpo?: (entrada: Entrada, contexto: Contexto) => unknown;
 	/** La `Idempotency-Key` de este paso, si no es la de `--clave-idempotencia` tal cual (las subidas por trozos la derivan). */
 	claveIdempotencia?: string;
+	/** `true` si es un POST sin efecto (una simulación): no lleva `Idempotency-Key` ni la puerta la guarda. */
+	sinIdempotencia?: boolean;
 };
 
 export type Accion = {
@@ -785,6 +787,58 @@ registrar({
 });
 
 registrar({
+	clave: "correo previsualizar-regla",
+	grupo: "correo",
+	herramienta: "atenea_correo_previsualizar_regla",
+	resumen: "Enseña qué correos casan con una regla por su id, sin aplicarla.",
+	permiso: "gestionar",
+	posicional: { nombre: "regla", descripcion: "el id de la regla que previsualizar", requerido: true },
+	parametros: [
+		{ nombre: "limite", tipo: "entero", min: 1, max: 2000, descripcion: "cuántos correos de Recibidos mira por cuenta (por defecto 300, máximo 2000)" }
+	],
+	// Acción exclusiva de simulación: nunca se reintenta con `aplicar_regla` (en un servidor antiguo la acción no existe
+	// y el 404 deja la vista previa en fallo cerrado, sin tocar nada). El cuerpo siempre pide `simular: true` y el permiso
+	// sigue siendo `gestionar`; sin `Idempotency-Key` porque no hay efecto que repetir.
+	peticiones: (entrada) => {
+		const limite = entero(entrada.op, "limite");
+		return [
+			{
+				metodo: "POST",
+				ruta: `${CORREO}/previsualizar_regla`,
+				sinIdempotencia: true,
+				cuerpo: () => ({
+					id: entrada.pos,
+					simular: true,
+					...(limite !== undefined ? { limite } : {})
+				})
+			}
+		];
+	},
+	formatear: (respuestas) => {
+		const datos = datosDe(respuestas);
+		const objeto = comoObjeto(datos);
+		const coincidencias = Array.isArray(objeto.coincidencias) ? objeto.coincidencias : [];
+		const numero = (valor: unknown, porDefecto: number): number => {
+			const n = typeof valor === "number" ? valor : typeof valor === "string" && valor !== "" ? Number(valor) : NaN;
+			return Number.isFinite(n) ? n : porDefecto;
+		};
+		const revisados = numero(objeto.revisados, numero(objeto.mirados, 0));
+		const mirados = numero(objeto.mirados, revisados);
+		const total = numero(objeto.total, coincidencias.length);
+		const mostrando = numero(objeto.mostrando, coincidencias.length);
+		const lineas = [`vista previa sin aplicar · ${mostrando} de ${total} coincidencias · ${revisados} revisados (${mirados} mirados)`];
+		for (const coincidencia of coincidencias) {
+			const fila = comoObjeto(coincidencia);
+			const id = textoSimple(fila.id) || textoSimple(fila.id_c);
+			const cabecera = [id, fechaCorta(fila.fecha), textoSimple(fila.cuenta), enUnaLinea(fila.de, 120)].filter((campo) => campo !== "").join(" · ");
+			const asunto = enUnaLinea(fila.asunto, 120);
+			lineas.push(asunto ? `${cabecera}${cabecera ? " — " : ""}${asunto}` : cabecera);
+		}
+		return { datos, lineas };
+	}
+});
+
+registrar({
 	clave: "correo borrar",
 	grupo: "correo",
 	herramienta: "atenea_correo_borrar",
@@ -1481,7 +1535,8 @@ export async function ejecutarAccion(
 							ruta: peticion.ruta,
 							...(peticion.consulta ? { consulta: peticion.consulta } : {}),
 							...(peticion.cuerpo ? { cuerpo: peticion.cuerpo(entrada, contexto) } : {}),
-							...(peticion.claveIdempotencia ? { claveIdempotencia: peticion.claveIdempotencia } : {})
+							...(peticion.claveIdempotencia ? { claveIdempotencia: peticion.claveIdempotencia } : {}),
+							...(peticion.sinIdempotencia ? { sinIdempotencia: true } : {})
 						})
 				})
 	};
@@ -1520,7 +1575,8 @@ export async function ejecutarAccion(
 						? { claveIdempotencia: peticion.claveIdempotencia }
 						: accion.escritura && contexto.claveIdempotencia
 							? { claveIdempotencia: contexto.claveIdempotencia }
-							: {})
+							: {}),
+					...(peticion.sinIdempotencia ? { sinIdempotencia: true } : {})
 				});
 				return { ok: true as const, datos };
 			} catch (error) {
