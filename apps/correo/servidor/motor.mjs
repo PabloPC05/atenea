@@ -69,7 +69,7 @@ const ESPERA_AL_DUENO = 8.64e15;
  */
 export const SOLO_LEER = new Set([
     "cuentas", "buscar", "correos", "leer", "hilo", "adjunto", "carpetas", "borradores", "leer_borrador", "preparar", "reglas",
-    "sin_confirmar", "salud", "envios", "resolver", "usos"
+    "sin_confirmar", "salud", "envios", "resolver", "usos", "previsualizar_regla"
 ]);
 
 /**
@@ -210,7 +210,8 @@ const OBLIGATORIO = {
     borrar_borrador: ["id"],
     editar_regla: ["id"],
     borrar_regla: ["id"],
-    aplicar_regla: ["id"]
+    aplicar_regla: ["id"],
+    previsualizar_regla: ["id"]
 };
 
 /**
@@ -2318,6 +2319,14 @@ export function crearMotor({
         return { revisados: mirados, aplicada_a: aplicados, mirados, aplicados, ...(errores.length ? { errores } : {}) };
     }
 
+    /**
+     * `previsualizar_regla`: la vista previa exclusiva de una regla existente. Mismos argumentos (`id`, `limite`) y misma
+     * salida que `aplicar_regla` con `simular: true`, pero **siempre** simula: aunque llegue `simular: false`, no aplica nada.
+     */
+    function previsualizarRegla(a = {}) {
+        return aplicarRegla({ ...a, simular: true });
+    }
+
     // --- resolver y usos (contrato, §6) ------------------------------------------------------------------------------
 
     /**
@@ -2422,6 +2431,7 @@ export function crearMotor({
             descartados: almacen.descartarSinConfirmar({ id: a.id ?? null, todas: a.todas === true })
         }),
         reglas, crear_regla: crearRegla, editar_regla: editarRegla, borrar_regla: borrarRegla, aplicar_regla: aplicarRegla,
+        previsualizar_regla: previsualizarRegla,
         /** `resolver` y `usos`: los del contrato (§6), para citar y para saber quién cita. */
         resolver, usos,
         /** `envios`: los envíos con su estado (retenidos, enviados, dudosos…). */

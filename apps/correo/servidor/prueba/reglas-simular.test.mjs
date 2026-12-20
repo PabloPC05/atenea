@@ -164,6 +164,71 @@ test("simular usar el mismo permiso, la misma ventana y el mismo predicado, y no
     }
 });
 
+test("previsualizar_regla es exclusiva, siempre simula (aunque llegue simular:false), pide gestionar y no tiene efectos", async () => {
+    const s = await montar();
+    const api = await levantarApiDeJuguete({
+        llamar: s.motor.llamar,
+        idempotencia: s.almacen.idempotencia,
+        guardarIdempotencia: s.almacen.guardarIdempotencia,
+        reservarIdempotencia: s.almacen.reservarIdempotencia,
+        liberarIdempotencia: s.almacen.liberarIdempotencia
+    });
+    try {
+        const regla = await s.llamar("crear_regla", {
+            nombre: "Facturas al archivo", de: "luis", asunto: "Factura",
+            mover: "Archivo", leido: true, destacado: true
+        });
+        const antes = s.foto();
+        const escriturasAntes = escriturasImap(s.imap.estado);
+        const esperada = await s.llamar("aplicar_regla", { id: regla.id, simular: true, limite: 2 });
+
+        // Permisos: la acción exclusiva pide `gestionar`, igual que aplicar o simular.
+        for (const permisos of [["leer"], ["enviar"], []]) {
+            const r = await api.pedir("POST", "/api/v1/correo/acciones/previsualizar_regla", {
+                cuerpo: { id: regla.id }, permisos
+            });
+            assert.equal(r.estado, 403, `con ${JSON.stringify(permisos)} debió ser 403: ${JSON.stringify(r.json)}`);
+            assert.equal(r.json.error.codigo, "sin_permiso");
+        }
+        assert.deepEqual(s.foto(), antes, "los 403 no tocaron nada");
+
+        // Uso normal: misma salida que `aplicar_regla` con `simular: true`, aunque se mande `simular: false`.
+        const previa = await api.pedir("POST", "/api/v1/correo/acciones/previsualizar_regla", {
+            cuerpo: { id: regla.id, limite: 2, simular: false }, permisos: ["gestionar"], idempotencia: "previa-1"
+        });
+        assert.equal(previa.estado, 200, JSON.stringify(previa.json));
+        assert.deepEqual(previa.json, esperada, "la salida es la misma que aplicar_regla con simular:true");
+        assert.equal(previa.json.simulado, true);
+        assert.equal(previa.json.mirados, 2);
+        assert.equal(previa.json.revisados, 2);
+        assert.equal(s.almacen.idempotencia({ clave: "previa-1", sujeto: "agente:pruebas", ruta: `previsualizar_regla ${regla.id}`, ahora: Date.now() }), null, "la vista previa no guarda idempotencia");
+        assert.deepEqual(s.foto(), antes, "no tocó mensajes, cola, reglas ni eventos");
+        assert.equal(escriturasImap(s.imap.estado), escriturasAntes, "no llegó ninguna escritura al IMAP");
+        assert.equal(s.smtp.recibidos.length, 0, "no se envió nada");
+
+        // También por dentro y en modo solo lectura (no escribe), siempre simulando.
+        const directa = await s.motor.motor.previsualizar_regla({ id: regla.id, simular: false });
+        assert.equal(directa.simulado, true);
+        assert.deepEqual(s.foto(), antes);
+    } finally {
+        api.cerrar();
+        await s.cerrar();
+    }
+
+    const solo = await montar({ soloLectura: true });
+    try {
+        const regla = solo.almacen.guardarRegla({ nombre: "Archivar", activa: true, si: { de: "luis" }, hacer: { mover: "Archivo", leido: true } });
+        const antes = solo.foto();
+        const previa = await solo.motor.llamar("previsualizar_regla", { id: regla.id, simular: false });
+        assert.equal(previa.simulado, true);
+        assert.equal(previa.total, 2);
+        assert.deepEqual(solo.foto(), antes);
+        assert.equal(escriturasImap(solo.imap.estado), 0);
+    } finally {
+        await solo.cerrar();
+    }
+});
+
 test("simular está acotada: enseña como mucho 50 coincidencias aunque mire más correos", async () => {
     const carpeta = mkdtempSync(join(tmpdir(), "correo-reglas-simular-acotada-"));
     const almacen = abrirAlmacen({ ruta: join(carpeta, "correo.db"), log: () => {} });
@@ -237,7 +302,7 @@ test("simular se puede pedir en modo solo lectura (no escribe), y el permiso sig
     }
 });
 
-test("pideSimulacion solo reconoce aplicar_regla, y cualquier valor verdadero pide simular (lado seguro)", () => {
+test("pideSimulacion reconoce aplicar_regla con simular y siempre previsualizar_regla", () => {
     for (const valor of [true, "true", 1, "1", {}, []]) {
         assert.equal(pideSimulacion("aplicar_regla", { simular: valor }), true, JSON.stringify(valor));
     }
@@ -245,6 +310,9 @@ test("pideSimulacion solo reconoce aplicar_regla, y cualquier valor verdadero pi
         assert.equal(pideSimulacion("aplicar_regla", { simular: valor }), false, JSON.stringify(valor));
     }
     assert.equal(pideSimulacion("aplicar_regla", {}), false);
+    assert.equal(pideSimulacion("previsualizar_regla", { simular: false }), true, "previsualizar_regla siempre simula");
+    assert.equal(pideSimulacion("previsualizar_regla", {}), true, "aunque no traiga simular");
+    assert.equal(pideSimulacion("previsualizar_regla", null), true);
     assert.equal(pideSimulacion("crear_regla", { simular: true }), false);
     assert.equal(pideSimulacion("aplicar_regla", null), false);
 });
