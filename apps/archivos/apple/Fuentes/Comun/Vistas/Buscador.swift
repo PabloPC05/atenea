@@ -56,14 +56,22 @@ struct BuscadorDeArchivos: ViewModifier {
             .overlay {
                 if !consulta.trimmingCharacters(in: .whitespaces).isEmpty {
                     ResultadosDeBusqueda(estado: estado, consulta: consulta, clase: $clase, modificado: $modificado) { accion = $0 }
-                        .background(Color(.systemBackground))
+                        .background(Color.ateneaFondo)
                 }
             }
+            #if os(iOS)
             .searchable(
                 text: $consulta,
                 placement: .navigationBarDrawer(displayMode: siempreVisible ? .always : .automatic),
                 prompt: carpeta.isEmpty ? "Buscar en tus archivos" : "Buscar en «\(RutaArchivos.titulo(carpeta))»"
             )
+            #else
+            .searchable(
+                text: $consulta,
+                placement: .toolbar,
+                prompt: carpeta.isEmpty ? "Buscar en tus archivos" : "Buscar en «\(RutaArchivos.titulo(carpeta))»"
+            )
+            #endif
             .modifier(Ambitos(ambito: $ambito, carpeta: carpeta))
             .task(id: [consulta, carpeta, ambito == .todo ? "todo" : "carpeta"]) {
                 // Se espera un poco a que se deje de escribir.
@@ -180,8 +188,8 @@ struct FichaDeFiltro<Opciones: View>: View {
             .foregroundStyle(valor != nil ? Color.accentColor : Color.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(valor != nil ? Color.accentColor.opacity(0.14) : Color(.secondarySystemBackground), in: Capsule())
-            .overlay { Capsule().strokeBorder(Color(.separator).opacity(valor != nil ? 0 : 0.6)) }
+            .background(valor != nil ? Color.accentColor.opacity(0.14) : Color.ateneaFondoSecundario, in: Capsule())
+            .overlay { Capsule().strokeBorder(Color.ateneaSeparador.opacity(valor != nil ? 0 : 0.6)) }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

@@ -2,6 +2,7 @@
 // Emparejar el aparato con la puerta: el QR o el código de 8 caracteres y la dirección de la instalación (contrato §4.2).
 
 import AteneaKit
+import Foundation
 import SwiftUI
 
 #if canImport(UIKit)
@@ -34,10 +35,10 @@ public struct VistaEmparejar: View {
                             .frame(width: 76, height: 76)
                             .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .accessibilityHidden(true)
-                        Text("Tus archivos, en este iPhone")
+                        Text("Tus archivos, en este \(Aparato.nombreDelSitio)")
                             .font(.title2.weight(.bold))
                             .multilineTextAlignment(.center)
-                        Text("Atenea corre en tu propio servidor. Abre su web, pide «añadir dispositivo» y escribe aquí la dirección y el código que te dé (o escanea su QR).")
+                        Text(Aparato.textoDeEmparejar)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -49,9 +50,11 @@ public struct VistaEmparejar: View {
 
                 Section {
                     TextField("https://ejemplo.com", text: $servidor)
+                        #if os(iOS)
                         .keyboardType(.URL)
                         .textContentType(.URL)
                         .textInputAutocapitalization(.never)
+                        #endif
                         .autocorrectionDisabled()
                         .accessibilityLabel("Dirección de la instalación")
                 } header: {
@@ -60,7 +63,9 @@ public struct VistaEmparejar: View {
 
                 Section {
                     TextField("ABCD-2345", text: $codigo)
+                        #if os(iOS)
                         .textInputAutocapitalization(.characters)
+                        #endif
                         .autocorrectionDisabled()
                         .font(.title3.monospaced())
                         .submitLabel(.go)
@@ -84,7 +89,7 @@ public struct VistaEmparejar: View {
                     }
                 }
 
-                Section("Nombre de este iPhone") {
+                Section("Nombre de este \(Aparato.nombreDelSitio)") {
                     TextField("Nombre", text: $nombre)
                         .accessibilityLabel("Nombre de este aparato")
                 }
@@ -109,7 +114,7 @@ public struct VistaEmparejar: View {
                 .padding(.vertical, 8)
             }
             .navigationTitle("Emparejar")
-            .navigationBarTitleDisplayMode(.inline)
+            .tituloCompacto()
             #if os(iOS)
             .sheet(isPresented: $escaneando) {
                 LectorQR { texto in
@@ -133,13 +138,35 @@ public struct VistaEmparejar: View {
     }
 }
 
-/// El nombre que se le da al aparato al emparejarlo.
+/// El nombre que se le da al aparato al emparejarlo y cómo se llama en los textos.
 public enum Aparato {
     @MainActor public static var nombreSugerido: String {
-        #if canImport(UIKit)
+        #if os(iOS)
         UIDevice.current.name
+        #elseif os(macOS)
+        Host.current().localizedName ?? "Mac"
         #else
         "Aparato"
+        #endif
+    }
+
+    /// Cómo se llama esta clase de aparato en los textos de las pantallas compartidas.
+    public static var nombreDelSitio: String {
+        #if os(iOS)
+        "iPhone"
+        #elseif os(macOS)
+        "Mac"
+        #else
+        "aparato"
+        #endif
+    }
+
+    /// Cómo se pide el código según lo que se puede hacer en cada aparato (en el Mac no hay cámara para el QR).
+    public static var textoDeEmparejar: String {
+        #if os(iOS)
+        "Atenea corre en tu propio servidor. Abre su web, pide «añadir dispositivo» y escribe aquí la dirección y el código que te dé (o escanea su QR)."
+        #else
+        "Atenea corre en tu propio servidor. Abre su web, pide «añadir dispositivo» y escribe aquí la dirección y el código de 8 caracteres que te dé."
         #endif
     }
 }

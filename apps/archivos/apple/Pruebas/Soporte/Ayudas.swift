@@ -2,7 +2,9 @@
 // Lo que comparten las pruebas: una credencial de juguete, un estado montado contra el juguete y esperar a que pase algo.
 
 import AteneaKit
+#if os(iOS)
 @testable import AteneaArchivos
+#endif
 import Foundation
 import XCTest
 

@@ -141,7 +141,7 @@ public struct VistaCompartirEnlace: View {
                 }
             }
             .navigationTitle("Compartir")
-            .navigationBarTitleDisplayMode(.inline)
+            .tituloCompacto()
             .toolbar {
                 if creado == nil {
                     ToolbarItem(placement: .cancellationAction) {
@@ -277,7 +277,7 @@ public struct VistaEnlaces: View {
                     titulo: estado.puedeCompartir ? "Nada compartido" : "Sin permiso para compartir",
                     detalle: estado.puedeCompartir
                         ? "Toca «⋯» en un archivo y elige «Compartir»: los enlaces salen aquí, con su caducidad y sus usos."
-                        : "Este iPhone puede ver tus archivos, pero no compartirlos: el dueño eligió sus permisos al emparejarlo."
+                        : "Este \(Aparato.nombreDelSitio) puede ver tus archivos, pero no compartirlos: el dueño eligió sus permisos al emparejarlo."
                 )
             }
         }

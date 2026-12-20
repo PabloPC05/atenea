@@ -7,7 +7,9 @@
 
 import AteneaKit
 import AteneaKitJuguete
+#if os(iOS)
 @testable import AteneaArchivos
+#endif
 import Foundation
 
 public final class ArchivosJuguete: @unchecked Sendable {

@@ -47,15 +47,15 @@ public struct VistaAjustes: View {
                     LabeledContent("Permisos", value: textoDePermisos(credencial.permisos))
                     LabeledContent("Emparejado", value: FechaCorta.larga(credencial.emparejado))
                 } else {
-                    Text("Este iPhone no está emparejado todavía.")
+                    Text("Este \(Aparato.nombreDelSitio) no está emparejado todavía.")
                         .foregroundStyle(.secondary)
                 }
                 if estado.necesitaEmparejar {
-                    Label("La instalación ya no reconoce este iPhone: empareja otra vez con un código nuevo.", systemImage: "exclamationmark.triangle.fill")
+                    Label("La instalación ya no reconoce este \(Aparato.nombreDelSitio): empareja otra vez con un código nuevo.", systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
                         .foregroundStyle(.orange)
                 }
-                Button(estado.emparejado ? "Emparejar otra instalación" : "Emparejar este iPhone") {
+                Button(estado.emparejado ? "Emparejar otra instalación" : "Emparejar este \(Aparato.nombreDelSitio)") {
                     alEmparejar()
                 }
             }
@@ -123,17 +123,17 @@ public struct VistaAjustes: View {
             }
 
             Section {
-                Text("Lo que marcas «Disponible sin conexión» se guarda en este iPhone y se abre sin red. El servidor manda: si un archivo cambia allí, se vuelve a bajar.")
+                Text("Lo que marcas «Disponible sin conexión» se guarda en este \(Aparato.nombreDelSitio) y se abre sin red. El servidor manda: si un archivo cambia allí, se vuelve a bajar.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 LabeledContent("Guardados sin conexión", value: "\(estado.marcados.count)")
             } header: {
-                Text("La copia en este iPhone")
+                Text("La copia en este \(Aparato.nombreDelSitio)")
             }
 
             if estado.emparejado {
                 Section {
-                    Button("Desemparejar este iPhone", role: .destructive) {
+                    Button("Desemparejar este \(Aparato.nombreDelSitio)", role: .destructive) {
                         estado.desemparejar()
                     }
                 } footer: {

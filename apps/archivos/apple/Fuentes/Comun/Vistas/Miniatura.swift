@@ -11,6 +11,8 @@ import SwiftUI
 
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 public extension EstadoApp {
@@ -68,6 +70,13 @@ public struct MiniaturaDeArchivo: View {
         )
         guard let representacion = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: peticion) else { return }
         let nueva = Image(uiImage: representacion.uiImage)
+        withAnimation(.easeOut(duration: 0.2)) { imagen = nueva }
+        #elseif canImport(AppKit)
+        let peticion = QLThumbnailGenerator.Request(
+            fileAt: url, size: CGSize(width: 360, height: 240), scale: escala, representationTypes: .thumbnail
+        )
+        guard let representacion = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: peticion) else { return }
+        let nueva = Image(nsImage: representacion.nsImage)
         withAnimation(.easeOut(duration: 0.2)) { imagen = nueva }
         #endif
     }
