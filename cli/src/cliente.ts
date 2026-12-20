@@ -22,6 +22,8 @@ export type Peticion = {
 	cuerpo?: unknown;
 	/** Si no se da en una escritura, se genera una y se reutiliza al reintentar. */
 	claveIdempotencia?: string;
+	/** Una petición POST que no tiene efecto (una vista previa) no lleva `Idempotency-Key`. */
+	sinIdempotencia?: boolean;
 };
 
 const AGENTE = "atenea/0.1";
@@ -116,7 +118,7 @@ export class Cliente {
 	/** Una petición a la puerta. Devuelve el cuerpo ya interpretado (o `undefined` si no traía). */
 	async pedir(peticion: Peticion, opciones: { reintentos?: number; esperaMs?: number } = {}): Promise<unknown> {
 		const intentos = (opciones.reintentos ?? 1) + 1;
-		const esEscritura = peticion.metodo !== "GET";
+		const esEscritura = peticion.metodo !== "GET" && !peticion.sinIdempotencia;
 		const claveIdempotencia = esEscritura ? (peticion.claveIdempotencia ?? randomUUID()) : undefined;
 		let ultimoFallo: Fallo | undefined;
 		for (let intento = 1; intento <= intentos; intento++) {

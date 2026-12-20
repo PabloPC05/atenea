@@ -36,6 +36,7 @@ const SINONIMOS: Record<string, string> = {
 	forward: "reenviar",
 	mark: "marcar",
 	move: "mover",
+	previsualizar_regla: "previsualizar-regla",
 	delete: "borrar",
 	write: "escribir",
 	append: "anexar",

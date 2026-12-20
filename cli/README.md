@@ -64,7 +64,7 @@ atenea citar <f_… | c_… | nota>      la cita lista para pegar en la memoria 
 atenea permisos                      quién es esta clave y qué puede
 atenea salud                         si la puerta está en pie (no hace falta clave)
 
-atenea correo   listar · leer · enviar · responder · reenviar · marcar · mover · borrar
+atenea correo   listar · leer · enviar · responder · reenviar · marcar · mover · borrar · previsualizar-regla
 atenea archivos listar · recientes · leer · id · ruta · subir · bajar · mover · borrar · vaciar-papelera · compartir · carpetas · carpeta
 atenea memoria  listar · leer · buscar · crear · escribir · anexar · editar · mover · borrar
 ```
@@ -79,6 +79,7 @@ atenea buscar "presupuesto" --en archivos --limite 5
 atenea leer f_3p8n2wqz --json
 atenea correo listar --carpeta entrada --limite 10
 atenea correo enviar --para ana@ejemplo.com --asunto "Hola" --texto - --si < cuerpo.txt
+atenea correo previsualizar-regla r_facturas --limite 100     # vista previa sin aplicar; pide gestionar
 atenea archivos subir ./informe.pdf --a Facturas            # pide permiso gestionar; del tamaño que sea
 atenea archivos bajar f_7k2m9xqa --a ~/Descargas             # a disco, según llega; no pisa nada sin --sobrescribir
 atenea buscar informe --limite 20                            # si hay más, el cursor sale por stderr…
@@ -90,7 +91,11 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
 ## Límites
 
 - **`--limite`, de 1 a 200** (contrato §5). Por encima o por debajo es un error de uso (2): lo comprueban el comando y la
-  herramienta del MCP, no solo el esquema JSON.
+  herramienta del MCP, no solo el esquema JSON. En `correo previsualizar-regla` el límite es el de Correo: de 1 a 2000
+  correos de Recibidos por cuenta (por defecto 300), y también es error de uso si se sale de ahí.
+- **`correo previsualizar-regla` no aplica nada y falla cerrado.** Llama solo a la acción `previsualizar_regla` con
+  `simular: true`, `id` y el `limite` opcional, pide `gestionar` y nunca reintenta con `aplicar_regla`: un servidor
+  anterior a esa acción contesta 404 y la orden sale con 6 sin tocar nada. La simulación no lleva `Idempotency-Key`.
 - **Una respuesta de más de 32 MiB se corta** con un mensaje y el código 1: una puerta comprometida o un error de una app no
   se comen la memoria del agente.
 - **Lo grande se sube por trozos, del tamaño que sea** (contrato §5): hasta 8 MiB, un `POST /subir` en crudo; por encima,
@@ -155,7 +160,7 @@ atenea memoria crear temas/cafe.md --texto - --json < nota.md         # o `escri
 | ninguno | `salud` (no hace falta clave) y `permisos` (contesta a cualquier clave válida). |
 | `leer` | `buscar`, `leer`, `usos`, `citar`, todos los `listar` y `buscar` de cada grupo, `archivos recientes`, `archivos id`, `archivos ruta`, `archivos carpetas`, `archivos bajar`. |
 | `enviar` | `correo enviar`, `correo responder`, `correo reenviar`, `archivos compartir`. |
-| `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos vaciar-papelera`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
+| `gestionar` | `correo marcar`, `correo mover`, `correo borrar`, `correo previsualizar-regla`, `archivos subir`, `archivos mover`, `archivos borrar`, `archivos vaciar-papelera`, `archivos carpeta`, `memoria crear`, `memoria escribir`, `memoria anexar`, `memoria editar`, `memoria mover`, `memoria borrar`. |
 
 El comando pregunta a la puerta quién llama (`GET /api/v1/dispositivos/quien`, contrato §4.3, que devuelve
 `{sujeto, tipo, nombre, permisos}` con los permisos en una cadena separada por comas) y, si no los tiene, falla con 5 **sin
@@ -184,6 +189,7 @@ comando no inventa ninguna:
 | Correo: responder / reenviar | `POST /api/v1/correo/responder` o `/reenviar` `{ "id", …lo de preparar, "texto"?, "para"? }` | igual que `enviar`. `preparar` (`POST /api/v1/correo/preparar` `{id, modo}`) da el destinatario, el asunto, el citado y las referencias; las personas (`para`, `cc`) las da como `{ name, address }` o como cadenas, y el comando las manda siempre como direcciones en cadena. **`reenviar` mete el original dentro del cuerpo** (lo que se dice, `---------- Mensaje reenviado ----------`, quién, asunto, adjuntos y el citado) y **con sus adjuntos** (`{ nombre, tipo, base64 }`, sacados con la acción `adjunto`; hasta 12 MiB en total, más no cabe en el cuerpo de la puerta y se dice sin mandar nada). |
 | Correo: marcar / mover | `POST /api/v1/correo/marcar` `{ "ids": […], "leido"?, "destacado"? }`, `POST /api/v1/correo/mover` `{ "ids": […], "destino" }` | `{ "hechos": […], "errores": [] }`. |
 | Correo: borrar | `POST /api/v1/correo/mover` `{ "ids": [<id>], "destino": "papelera" }` | Borrar es mover a la Papelera: la API no tiene `DELETE` de un correo. |
+| Correo: previsualizar regla | `POST /api/v1/correo/previsualizar_regla` (acción `previsualizar_regla`) `{ "id", "simular": true, "limite"? }` | `{ "simulado": true, "revisados", "mirados", "coincidencias": [ { "id", "id_c", "cuenta", "fecha", "de", "asunto" } ], "mostrando", "total" }`: la misma regla, ventana y criterio que `aplicar_regla` con `simular: true`, sin aplicar nada; `limite` por cuenta es 300 por defecto y 2000 como mucho, `coincidencias` se acota a 50 y `total` cuenta todas las de la ventana. Si la acción no existe (servidor anterior), es 404: no se cae a `aplicar_regla`. |
 | Archivos: listar | `GET /api/v1/archivos/archivos?carpeta=&limite=&despues=` | `{ "carpeta", "total", "truncado", "elementos", "siguiente" }`, con carpetas (`tipo: "carpeta"`) y archivos (`tipo: "archivo"`). |
 | Archivos: recientes | `GET /api/v1/archivos/recientes?limite=&despues=` | `{ "total", "elementos", "siguiente" }`: los documentos vivos por fecha de modificación, el más reciente primero. |
 | Archivos: leer | `GET /api/v1/archivos/leer?id=` | `{ "id", "ruta", "texto", "total", "desde", "siguiente" }`; 422 si no hay texto que sacar. |
@@ -211,7 +217,7 @@ Todo con `Authorization: Bearer <clave>` y, en las escrituras, `Idempotency-Key`
 ```sh
 cd cli
 npm install          # solo para comprobar tipos y lanzar las pruebas
-npm test             # 112 pruebas, caja negra, contra la puerta de juguete (más las de verdad, si se pueden)
+npm test             # 120 pruebas, caja negra, contra la puerta de juguete (más las de verdad, si se pueden)
 npm run comprobar    # tsc: los tipos
 ```
 
