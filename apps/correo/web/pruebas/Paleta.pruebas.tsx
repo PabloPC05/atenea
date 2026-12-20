@@ -177,6 +177,41 @@ describe("la paleta en la app", () => {
         expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull();
     });
 
+    it("regresión: clic en el título mantiene el foco dentro y Tab/Mayús+Tab no salen al fondo", async () => {
+        montar("/correo/ayuda");
+        const boton = await screen.findByRole("button", { name: "Carpetas y cuentas" });
+        boton.focus();
+        fireEvent.keyDown(boton, { key: "k", ctrlKey: true });
+        const campo = await screen.findByRole("combobox", { name: "Filtrar comandos" });
+        const titulo = screen.getByRole("heading", { name: "Paleta de comandos" });
+
+        // Un clic en el título (no interactivo) no deja el foco en <body>.
+        fireEvent.mouseDown(titulo);
+        fireEvent.click(titulo);
+        expect(document.activeElement).toBe(campo);
+
+        // Si otro elemento del fondo intenta llevarse el foco, vuelve al filtro.
+        const recibidos = screen.getByRole("link", { name: /Recibidos/ });
+        recibidos.focus();
+        expect(document.activeElement).toBe(campo);
+
+        // Aunque el foco esté en <body>, Tab y Mayús+Tab se quedan dentro del modal.
+        campo.blur();
+        expect(document.activeElement).toBe(document.body);
+        fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });
+        expect(document.activeElement).toBe(campo);
+        campo.blur();
+        fireEvent.keyDown(document.body, { key: "Tab" });
+        expect(document.activeElement).toBe(campo);
+
+        // Escribir sigue funcionando y Escape devuelve el foco a quien abrió la paleta.
+        fireEvent.input(campo, { target: { value: "enviad" } });
+        expect((campo as HTMLInputElement).value).toBe("enviad");
+        fireEvent.keyDown(campo, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Paleta de comandos" })).toBeNull());
+        expect(document.activeElement).toBe(boton);
+    });
+
     it("al redactar no interfiere: Ctrl/Cmd+K dentro de los campos no abre la paleta ni toca el texto", async () => {
         montar("/correo/escribir?modo=nuevo");
         const mensaje = (await screen.findByLabelText("Mensaje")) as HTMLTextAreaElement;

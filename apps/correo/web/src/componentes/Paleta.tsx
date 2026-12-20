@@ -15,11 +15,22 @@ export function Paleta({
     const [consulta, setConsulta] = useState("");
     const [activo, setActivo] = useState(0);
     const campo = useRef<HTMLInputElement | null>(null);
+    const caja = useRef<HTMLDivElement | null>(null);
     const filtrados = useMemo(() => filtrarComandos(comandos, consulta), [comandos, consulta]);
     const indiceActivo = filtrados.length === 0 ? -1 : Math.min(Math.max(activo, 0), filtrados.length - 1);
 
     useEffect(() => {
         campo.current?.focus();
+    }, []);
+
+    // Si algo intenta llevarse el foco fuera del modal (teclado, un clic raro o un script), vuelve al campo de filtro.
+    useEffect(() => {
+        const alMoverFoco = (e: FocusEvent) => {
+            const destino = e.target as Node | null;
+            if (destino && caja.current && !caja.current.contains(destino)) campo.current?.focus();
+        };
+        document.addEventListener("focusin", alMoverFoco, true);
+        return () => document.removeEventListener("focusin", alMoverFoco, true);
     }, []);
 
     useEffect(() => {
@@ -42,11 +53,19 @@ export function Paleta({
     return (
         <div class="dialogo" onClick={alCerrar}>
             <div
+                ref={caja}
                 class="dialogo__caja paleta"
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="paleta-titulo"
-                onClick={(e) => e.stopPropagation()}
+                onMouseDown={(e) => {
+                    // Un clic en el título o en un texto no interactivo no puede dejar el foco en <body>.
+                    if ((e.target as HTMLElement | null)?.tagName !== "INPUT") e.preventDefault();
+                }}
+                onClick={(e) => {
+                    e.stopPropagation();
+                    if (!(e.target as HTMLElement | null)?.closest('[role="option"]')) campo.current?.focus();
+                }}
                 onKeyDown={(e) => {
                     const tecla = e.key;
                     if (tecla === "ArrowDown") {
@@ -74,8 +93,10 @@ export function Paleta({
                         e.stopPropagation();
                         alCerrar();
                     } else if (tecla === "Tab") {
-                        // El foco se queda en el campo de filtro mientras la paleta está abierta.
+                        // El foco se queda en el campo de filtro mientras la paleta está abierta (también con Mayús).
                         e.preventDefault();
+                        e.stopPropagation();
+                        campo.current?.focus();
                     }
                 }}
             >

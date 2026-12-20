@@ -89,7 +89,11 @@ export function App() {
         const alPulsar = (e: KeyboardEvent) => {
             const conPaleta = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
             if (paletaAbierta) {
-                if (e.key === "Escape" || (conPaleta && !e.repeat)) {
+                if (e.key === "Tab") {
+                    // Aunque el foco se haya quedado en <body> (un clic en el título), Tab y Mayús+Tab no salen del modal.
+                    e.preventDefault();
+                    document.querySelector<HTMLInputElement>(".paleta__campo")?.focus();
+                } else if (e.key === "Escape" || (conPaleta && !e.repeat)) {
                     e.preventDefault();
                     setPaletaAbierta(false);
                 }

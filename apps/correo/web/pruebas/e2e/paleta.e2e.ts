@@ -43,6 +43,45 @@ test.describe("la paleta de comandos", () => {
         await expect(page.getByRole("dialog", { name: "Paleta de comandos" })).toHaveCount(0);
     });
 
+    test("regresión: clic en el título no deja el foco en BODY; Tab y Mayús+Tab se quedan dentro y Escape lo restaura", async ({ page }) => {
+        await page.goto(INICIO);
+        const recibidos = page.getByRole("navigation", { name: "Carpetas" }).getByRole("link", { name: /Recibidos/ });
+        await expect(recibidos).toBeVisible();
+        await recibidos.focus();
+        await page.keyboard.press("Control+K");
+
+        const dialogo = page.getByRole("dialog", { name: "Paleta de comandos" });
+        const campo = page.getByRole("combobox", { name: "Filtrar comandos" });
+        await expect(dialogo).toBeVisible();
+        await expect(campo).toBeFocused();
+
+        // Clic en el título no interactivo: el foco sigue dentro del modal (no en BODY).
+        await dialogo.getByRole("heading", { name: "Paleta de comandos" }).click();
+        await expect(campo).toBeFocused();
+        expect(await page.evaluate(() => document.querySelector('[role="dialog"]')?.contains(document.activeElement))).toBe(true);
+
+        // Tab y Mayús+Tab no salen al fondo.
+        await page.keyboard.press("Shift+Tab");
+        await expect(campo).toBeFocused();
+        await page.keyboard.press("Tab");
+        await expect(campo).toBeFocused();
+
+        // Se puede seguir escribiendo; Escape cierra y devuelve el foco al enlace original.
+        await page.keyboard.type("ir a");
+        await expect(campo).toHaveValue("ir a");
+        await page.keyboard.press("Escape");
+        await expect(dialogo).toHaveCount(0);
+        await expect(recibidos).toBeFocused();
+
+        // La interacción con opciones por clic sigue funcionando.
+        await page.keyboard.press("Control+K");
+        await expect(page.getByRole("combobox", { name: "Filtrar comandos" })).toBeFocused();
+        await page.getByRole("combobox", { name: "Filtrar comandos" }).fill("enviad");
+        await page.getByRole("dialog", { name: "Paleta de comandos" }).getByRole("option", { name: /Enviados/ }).click();
+        await expect(page).toHaveURL(/\/correo\/c\/enviados$/);
+        await expect(page.getByRole("dialog", { name: "Paleta de comandos" })).toHaveCount(0);
+    });
+
     test("sin acciones destructivas: no hay comando para archivar, borrar ni enviar", async ({ page }) => {
         await page.goto(INICIO);
         await page.getByRole("heading", { name: "Recibidos" }).click();
