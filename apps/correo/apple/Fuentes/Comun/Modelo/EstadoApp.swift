@@ -284,6 +284,7 @@ public final class EstadoApp {
                 cliente = ClienteCorreo(credencial: credencial)
             }
         }
+        await refrescarPendientes()
         guard emparejado else { return }
         // Lo escrito sin conexión la última vez se manda al arrancar (la bandeja, al llegar al servidor, vacía la cola).
         await cargarTodo()
@@ -367,6 +368,7 @@ public final class EstadoApp {
 
     /// Trae cuentas, carpetas y la bandeja.
     public func cargarTodo() async {
+        await refrescarPendientes()
         await cargarCuentas()
         await cargarCarpetas()
         await cargarBandeja()
@@ -404,6 +406,7 @@ public final class EstadoApp {
         guard let cliente else { return }
         cargando = true
         defer { cargando = false }
+        await refrescarPendientes()
         do {
             var cursor: String?
             let resultado: (mensajes: [MensajeResumen], total: Int)
@@ -435,22 +438,32 @@ public final class EstadoApp {
                 resultado = (pagina.mensajes, pagina.mensajes.count)
                 cursor = pagina.siguiente
             }
-            mensajes = resultado.mensajes
-            total = resultado.total
+            // Lo que se hizo sin conexión y aún espera en la cola manda sobre la foto vieja del servidor: si no se superpusiera
+            // aquí, una recarga al volver la red resucitaría lo archivado o pisaría lo marcado hasta que saliera la cola.
+            let efectos = await efectosPendientes()
+            let recibidos = resultado.mensajes
+            let visibles = aplicar(efectos, a: recibidos)
+            let quitados = recibidos.count - visibles.count
+            mensajes = visibles
+            total = max(visibles.count, resultado.total - quitados)
             siguiente = cursor
             sinConexion = false
             // Ha vuelto a funcionar: el «no he podido traer el correo» ya no es verdad.
             if aviso?.reintentable == true { cerrarAviso() }
             ultimaActualizacion = Date()
-            try await copia?.guardarBandeja(mensajes)
+            try await copia?.guardarBandeja(visibles)
+            await aplicarEfectosPendientesEnLaCopia(efectos)
             // Se ha llegado al servidor: si quedó algo de cuando no había conexión, ahora sale (y la bandeja se vuelve a pedir).
             await mandarLaColaSiHay()
         } catch {
             siguiente = nil
             await caerEnLaCopia(error) { copia in
-                self.mensajes = (try? await copia.bandeja()) ?? []
+                let efectos = await self.efectosPendientes()
+                let guardados = (try? await copia.bandeja()) ?? []
+                self.mensajes = self.filtrarPorCuenta(self.aplicar(efectos, a: guardados))
                 self.total = self.mensajes.count
             }
+            await refrescarPendientes()
         }
     }
 
@@ -470,13 +483,16 @@ public final class EstadoApp {
                 limite: tamanoDePagina,
                 despues: despues
             )
-            let conocidos = Set(mensajes.map { "\($0.cuenta)|\($0.id)" })
-            let nuevos = pagina.mensajes.filter { !conocidos.contains("\($0.cuenta)|\($0.id)") }
+            let efectos = await efectosPendientes()
+            let recibidos = aplicar(efectos, a: pagina.mensajes)
+            let conocidos = Set(mensajes.map { "\(CopiaCorreo.cuentaNormalizada($0.cuenta))|\($0.id)" })
+            let nuevos = recibidos.filter { !conocidos.contains("\(CopiaCorreo.cuentaNormalizada($0.cuenta))|\($0.id)") }
             mensajes.append(contentsOf: nuevos)
             total = mensajes.count
             siguiente = pagina.siguiente
             sinConexion = false
             try await copia?.guardarBandeja(nuevos)
+            await aplicarEfectosPendientesEnLaCopia(efectos)
             return nuevos.count
         } catch {
             if let error = error as? ErrorAtenea { avisar(error.mensaje, esError: true) } else { sinConexion = true }
@@ -494,54 +510,96 @@ public final class EstadoApp {
         ultimoAbierto = resumen
         aperturas += 1
         let esta = aperturas
-        if abierto?.id != resumen.id {
+        // El mismo `c_` puede estar en dos cuentas: para saber si es otro correo no basta con mirar el ID.
+        let otraCuenta = abierto.map { !CopiaCorreo.mismaCuenta($0.cuenta, resumen.cuenta) } ?? false
+        if abierto?.id != resumen.id || otraCuenta {
             abierto = Self.provisional(resumen)
             conversacion = []
         }
         errorAlAbrir = nil
-        guard let cliente else { return }
+        guard self.cliente != nil else { return }
         cargando = true
         abriendo = true
         defer {
             cargando = false
             if esta == aperturas { abriendo = false }
         }
+        let cuentaPedida = resumen.cuenta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : resumen.cuenta
         do {
             // `marcar_leido` escribe en el buzón y el servidor pide `gestionar`: sin ese permiso no se pide (daría 403 al abrir).
             let marcarLeido = !resumen.leido && puedeGestionar
             let completo: MensajeCompleto
             do {
-                completo = try await cliente.leer(id: resumen.id, marcarLeido: marcarLeido)
+                completo = try await leerMensaje(id: resumen.id, cuenta: cuentaPedida, marcarLeido: marcarLeido)
             } catch where Self.esSinConexion(error) {
                 // Una conexión que el servidor cerró justo cuando salía la petición (la que se reutiliza y estaba ociosa) se ve
                 // como «sin conexión»: se prueba una vez más antes de darlo por perdido. Leer es idempotente.
                 try await Task.sleep(for: .milliseconds(400))
                 guard esta == aperturas else { return }
-                completo = try await cliente.leer(id: resumen.id, marcarLeido: marcarLeido)
+                completo = try await leerMensaje(id: resumen.id, cuenta: cuentaPedida, marcarLeido: marcarLeido)
             }
             guard esta == aperturas else { return }
+            // Si el servidor contesta con el correo de otra cuenta (mismo `c_`, otro buzón), no se mezcla: se dice y se tira de la
+            // copia de la cuenta pedida si la hay.
+            if let cuentaPedida, !completo.cuenta.isEmpty, !CopiaCorreo.mismaCuenta(cuentaPedida, completo.cuenta) {
+                if let guardado = try? await copia?.completo(resumen.id, cuenta: cuentaPedida) {
+                    abierto = guardado
+                    let cuentaHilo = guardado.cuenta.isEmpty ? cuentaPedida : guardado.cuenta
+                    let deCopia = (try? await copia?.hilo(resumen.id, cuenta: cuentaHilo)) ?? []
+                    let hilo = Self.normalizarHilo(deCopia, actual: guardado, cuenta: cuentaHilo)
+                    conversacion = hilo.count > 1 ? hilo : []
+                    return
+                }
+                throw ErrorAtenea(
+                    codigo: "cuenta_no_coincide",
+                    mensaje: "El servidor devolvió el correo de otra cuenta: no se mezcla con esta.",
+                    estado: 409
+                )
+            }
             abierto = completo
             try await copia?.guardarCompleto(completo)
+            if !resumen.leido, let indice = mensajes.firstIndex(where: {
+                $0.id == resumen.id && (resumen.cuenta.isEmpty || CopiaCorreo.mismaCuenta($0.cuenta, resumen.cuenta))
+            }) {
+                mensajes[indice].leido = true
+            }
             if completo.mensajesEnHilo > 1 {
-                let hilo = (try? await cliente.hilo(id: resumen.id)) ?? []
+                let cuentaHilo = cuentaPedida ?? (completo.cuenta.isEmpty ? nil : completo.cuenta)
+                let crudo = (try? await pedirHilo(id: resumen.id, cuenta: cuentaHilo)) ?? []
                 guard esta == aperturas else { return }
-                conversacion = hilo
+                var hilo = Self.normalizarHilo(crudo, actual: completo, cuenta: cuentaHilo)
+                // Si el servidor no dio el hilo (corte justo después de `leer`, o una respuesta vacía), se tira del guardado.
+                if hilo.count <= 1, let cuentaHilo, let guardado = try? await copia?.hilo(resumen.id, cuenta: cuentaHilo) {
+                    let deCopia = Self.normalizarHilo(guardado, actual: completo, cuenta: cuentaHilo)
+                    if deCopia.count > 1 { hilo = deCopia }
+                }
+                guard esta == aperturas else { return }
+                conversacion = hilo.count > 1 ? hilo : []
+                if hilo.count > 1, let cuentaHilo {
+                    try? await copia?.guardarHilo(hilo, de: cuentaHilo, para: completo.id)
+                    try? await copia?.guardarMensajesDeHilo(hilo, actual: completo)
+                }
             } else {
                 conversacion = []
-            }
-            if !resumen.leido, let indice = mensajes.firstIndex(where: { $0.id == resumen.id }) {
-                mensajes[indice].leido = true
             }
         } catch {
             guard esta == aperturas else { return }
             if Self.esSinConexion(error) {
                 var enLaCopia = false
                 await caerEnLaCopia(error) { copia in
-                    if let guardado = try? await copia.completo(resumen.id) {
+                    if var guardado = try? await copia.completo(resumen.id, cuenta: cuentaPedida) {
+                        // Las marcas que esperan en la cola también mandan al leer de la copia (p. ej. una estrella sin conexión).
+                        let efectos = await self.efectosPendientes()
+                        self.aplicar(efectos, a: &guardado)
                         self.abierto = guardado
+                        let cuentaHilo = guardado.cuenta.isEmpty ? cuentaPedida : guardado.cuenta
+                        let guardadoHilo = (try? await copia.hilo(resumen.id, cuenta: cuentaHilo)) ?? []
+                        let hilo = Self.normalizarHilo(guardadoHilo, actual: guardado, cuenta: cuentaHilo)
+                        self.conversacion = hilo.count > 1 ? hilo : []
                         enLaCopia = true
+                    } else {
+                        self.conversacion = []
                     }
-                    self.conversacion = []
                 }
                 // Sin copia del cuerpo, se queda lo que traía la lista, y se dice (con «Reintentar»): no es el correo entero.
                 if !enLaCopia {
@@ -590,6 +648,138 @@ public final class EstadoApp {
         seleccionado = nil
     }
 
+    // MARK: - La copia, los hilos y lo que espera en la cola
+
+    private struct MarcaPendiente {
+        var leido: Bool?
+        var destacado: Bool?
+    }
+
+    private struct EfectosPendientes {
+        var movidos: Set<String> = []
+        var marcas: [String: MarcaPendiente] = [:]
+    }
+
+    /// Lee la cola sin enviarla y saca lo que todavía no se ha hecho en el servidor: qué correos se movieron y qué marcas
+    /// esperan. Así una recarga de la bandeja (o una vuelta sin red) no pisa lo hecho sin conexión.
+    private func efectosPendientes() async -> EfectosPendientes {
+        var efectos = EfectosPendientes()
+        guard let copia, let cola = try? await copia.copia.pendientes(limite: 1000) else { return efectos }
+        for cambio in cola {
+            guard let datos = try? JSONDecoder().decode([String: ValorJSON].self, from: cambio.datos) else { continue }
+            let ids = datos["ids"]?.lista?.compactMap(\.texto) ?? []
+            switch cambio.accion {
+            case "mover":
+                efectos.movidos.formUnion(ids)
+            case "marcar":
+                let leido = datos["leido"]?.booleano
+                let destacado = datos["destacado"]?.booleano
+                for id in ids {
+                    var marca = efectos.marcas[id] ?? MarcaPendiente()
+                    if let leido { marca.leido = leido }
+                    if let destacado { marca.destacado = destacado }
+                    efectos.marcas[id] = marca
+                }
+            default:
+                break
+            }
+        }
+        return efectos
+    }
+
+    private func aplicar(_ efectos: EfectosPendientes, a lista: [MensajeResumen]) -> [MensajeResumen] {
+        var salida = lista.filter { !efectos.movidos.contains($0.id) }
+        for indice in salida.indices {
+            guard let marca = efectos.marcas[salida[indice].id] else { continue }
+            if let leido = marca.leido { salida[indice].leido = leido }
+            if let destacado = marca.destacado { salida[indice].destacado = destacado }
+        }
+        return salida
+    }
+
+    private func aplicar(_ efectos: EfectosPendientes, a mensaje: inout MensajeCompleto) {
+        if let destacado = efectos.marcas[mensaje.id]?.destacado {
+            mensaje.destacado = destacado
+        }
+    }
+
+    /// Deja la copia como la pantalla: los movidos, fuera; las marcas pendientes, apuntadas (sin resucitar filas borradas).
+    private func aplicarEfectosPendientesEnLaCopia(_ efectos: EfectosPendientes) async {
+        guard let copia else { return }
+        if !efectos.movidos.isEmpty {
+            try? await copia.quitarDeLaBandeja(Array(efectos.movidos))
+        }
+        for (id, marca) in efectos.marcas where marca.leido != nil || marca.destacado != nil {
+            try? await copia.marcarEnLaBandeja([id], leido: marca.leido, destacado: marca.destacado)
+        }
+    }
+
+    /// Sin red, la bandeja de la copia se filtra por la cuenta elegida: una bandeja de Ana no enseña lo de Leo.
+    private func filtrarPorCuenta(_ lista: [MensajeResumen]) -> [MensajeResumen] {
+        guard let filtro = cuentaFiltrada, !filtro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return lista }
+        var aceptadas: Set<String> = [CopiaCorreo.cuentaNormalizada(filtro)]
+        if let cuenta = cuentas.first(where: {
+            CopiaCorreo.mismaCuenta($0.id, filtro) || CopiaCorreo.mismaCuenta($0.correo, filtro)
+        }) {
+            aceptadas.insert(CopiaCorreo.cuentaNormalizada(cuenta.correo))
+            aceptadas.insert(CopiaCorreo.cuentaNormalizada(cuenta.id))
+        }
+        return lista.filter { aceptadas.contains(CopiaCorreo.cuentaNormalizada($0.cuenta)) }
+    }
+
+    private func refrescarPendientes() async {
+        guard let copia else { return }
+        pendientes = (try? await copia.copia.cuantosPendientes()) ?? pendientes
+        descartados = (try? await copia.copia.cuantosDescartados()) ?? descartados
+    }
+
+    /// `leer` con la cuenta cuando se conoce: si el mismo `c_` está en dos buzones, el servidor sabe cuál se pidió.
+    private func leerMensaje(id: String, cuenta: String?, marcarLeido: Bool) async throws -> MensajeCompleto {
+        guard let cliente else {
+            throw ErrorAtenea(codigo: "sin_cliente", mensaje: "No hay cliente del correo.", estado: 500)
+        }
+        var argumentos: [String: ValorJSON] = ["id": .texto(id), "marcar_leido": .booleano(marcarLeido)]
+        if let cuenta, !cuenta.isEmpty { argumentos["cuenta"] = .texto(cuenta) }
+        return try await cliente.accion("leer", argumentos)
+    }
+
+    private func pedirHilo(id: String, cuenta: String?) async throws -> [MensajeDeHilo] {
+        guard let cliente else { return [] }
+        var argumentos: [String: ValorJSON] = ["id": .texto(id)]
+        if let cuenta, !cuenta.isEmpty { argumentos["cuenta"] = .texto(cuenta) }
+        return try await cliente.accion("hilo", argumentos)
+    }
+
+    /// Un hilo limpio: solo de esta cuenta, sin repetidos, con el mensaje abierto dentro y del más viejo al más nuevo.
+    static func normalizarHilo(_ hilo: [MensajeDeHilo], actual: MensajeCompleto, cuenta: String? = nil) -> [MensajeDeHilo] {
+        let esperada = (cuenta ?? actual.cuenta).trimmingCharacters(in: .whitespacesAndNewlines)
+        var normalizado = CopiaCorreo.normalizarHilo(hilo, cuenta: esperada)
+        if !actual.id.isEmpty {
+            let deActual = esperada.isEmpty ? actual.cuenta : esperada
+            let existe = normalizado.contains { mensaje in
+                mensaje.id == actual.id
+                    && (deActual.isEmpty || mensaje.cuenta.isEmpty || CopiaCorreo.mismaCuenta(mensaje.cuenta, deActual))
+            }
+            if !existe {
+                normalizado.append(MensajeDeHilo(
+                    id: actual.id,
+                    cuenta: deActual,
+                    fecha: actual.fecha,
+                    de: actual.de,
+                    para: actual.para.isEmpty ? [] : [actual.para],
+                    asunto: actual.asunto,
+                    texto: actual.texto
+                ))
+            }
+        }
+        return normalizado.enumerated().sorted { izquierda, derecha in
+            if izquierda.element.fecha == derecha.element.fecha {
+                return izquierda.offset < derecha.offset
+            }
+            return izquierda.element.fecha < derecha.element.fecha
+        }.map(\.element)
+    }
+
     // MARK: - Escribir
 
     /// Archiva (o manda a la papelera, o a una carpeta) unos mensajes.
@@ -636,7 +826,13 @@ public final class EstadoApp {
     /// Como `mover`: lo que el servidor dice que no se hizo vuelve a como estaba, y se dice.
     public func marcar(_ ids: [String], leido: Bool? = nil, destacado: Bool? = nil) async {
         guard !ids.isEmpty else { return }
-        let antes = Dictionary(mensajes.map { ($0.id, (leido: $0.leido, destacado: $0.destacado)) }, uniquingKeysWith: { a, _ in a })
+        func clave(_ mensaje: MensajeResumen) -> String {
+            "\(CopiaCorreo.cuentaNormalizada(mensaje.cuenta))|\(mensaje.id)"
+        }
+        let antes = Dictionary(
+            mensajes.map { (clave($0), (leido: $0.leido, destacado: $0.destacado)) },
+            uniquingKeysWith: { a, _ in a }
+        )
         let abiertoAntes = abierto
         aplicarMarca(ids, leido: leido, destacado: destacado)
         do {
@@ -646,7 +842,7 @@ public final class EstadoApp {
             sinConexion = false
             if let resultado, !resultado.errores.isEmpty {
                 for indice in mensajes.indices where noHechos.contains(mensajes[indice].id) {
-                    if let previo = antes[mensajes[indice].id] {
+                    if let previo = antes[clave(mensajes[indice])] {
                         mensajes[indice].leido = previo.leido
                         mensajes[indice].destacado = previo.destacado
                     }
@@ -1015,11 +1211,21 @@ public final class EstadoApp {
                 let datos = try JSONDecoder().decode([String: ValorJSON].self, from: cambio.datos)
                 let ids = datos["ids"]?.lista?.compactMap(\.texto) ?? []
                 let destino = datos["destino"]?.texto ?? ""
-                _ = try await cliente.mover(ids: ids, destino: destino)
+                let resultado = try await cliente.mover(ids: ids, destino: destino)
+                let noHechos = Set(resultado.noHechos)
+                try? await copia.quitarDeLaBandeja(ids.filter { !noHechos.contains($0) })
             case "marcar":
                 let datos = try JSONDecoder().decode([String: ValorJSON].self, from: cambio.datos)
                 let ids = datos["ids"]?.lista?.compactMap(\.texto) ?? []
-                _ = try await cliente.marcar(ids: ids, leido: datos["leido"]?.booleano, destacado: datos["destacado"]?.booleano)
+                let leido = datos["leido"]?.booleano
+                let destacado = datos["destacado"]?.booleano
+                let resultado = try await cliente.marcar(ids: ids, leido: leido, destacado: destacado)
+                let noHechos = Set(resultado.noHechos)
+                try? await copia.marcarEnLaBandeja(
+                    ids.filter { !noHechos.contains($0) },
+                    leido: leido,
+                    destacado: destacado
+                )
             default:
                 throw ErrorAtenea(codigo: "accion_desconocida", mensaje: "«\(cambio.accion)» no se sabe mandar", estado: 400)
             }
