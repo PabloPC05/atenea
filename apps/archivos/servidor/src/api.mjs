@@ -78,6 +78,10 @@ export function crearApi({ config, indice, operaciones, espacios, enlaces, versi
   const ruta = (metodo, patron, permiso, hacer, opciones = {}) => rutas.push({ metodo, patron, permiso, hacer, ...opciones });
   /** Los flujos de eventos abiertos de cada sujeto (para el tope de `ATENEA_ARCHIVOS_EVENTOS_MAXIMOS`). */
   const flujosAbiertos = new Map();
+  const dispositivoDe = (sujeto) => {
+    const propio = /^dispositivo:(.+)$/.exec(String(sujeto ?? ""));
+    return propio ? propio[1] : null;
+  };
 
   // --- ayudar ----------------------------------------------------------------------------------------------
 
@@ -660,20 +664,20 @@ export function crearApi({ config, indice, operaciones, espacios, enlaces, versi
   }
 
   /** PUT /espacios/:espacio/subir?ruta=…: guarda un archivo (el cuerpo ya está en el temporal). */
-  function subirAEspacio({ params, url, temporal }) {
+  function subirAEspacio({ params, url, temporal, sujeto }) {
     if (!temporal) throw malPeticion("No ha llegado ningún cuerpo que subir.");
     const rutaTexto = url.searchParams.get("ruta") ?? url.searchParams.get("archivo");
-    const fin = espacios.subir(params[0], rutaTexto, temporal);
+    const fin = espacios.subir(params[0], rutaTexto, temporal, { dispositivo: dispositivoDe(sujeto) });
     return { espacio: params[0], ruta: fin.ruta, tamano: fin.tamano };
   }
 
   /** POST /espacios/:espacio/carpeta: crea una carpeta (y sus padres si faltan). */
-  function crearCarpetaEnEspacio({ params, cuerpo }) {
-    return espacios.crearCarpeta(params[0], cuerpo);
+  function crearCarpetaEnEspacio({ params, cuerpo, sujeto }) {
+    return espacios.crearCarpeta(params[0], cuerpo, { dispositivo: dispositivoDe(sujeto) });
   }
 
   /** POST /espacios/:espacio/mover: mueve o renombra dentro del espacio. */
-  function moverEnEspacio({ params, cuerpo }) {
+  function moverEnEspacio({ params, cuerpo, sujeto }) {
     let de = cuerpo.de ?? cuerpo.ruta ?? cuerpo.origen;
     let a = cuerpo.a ?? cuerpo.destino ?? cuerpo.ruta_destino;
     if (de === undefined || de === null) throw malPeticion("Dime qué mover: «de» o «ruta».");
@@ -686,25 +690,25 @@ export function crearApi({ config, indice, operaciones, espacios, enlaces, versi
       const destino = carpeta === undefined || carpeta === null || String(carpeta) === "" ? base : `${String(carpeta).replace(/^\/+|\/+$/g, "")}/${base}`;
       a = destino;
     }
-    return espacios.mover(params[0], { de, a });
+    return espacios.mover(params[0], { de, a }, { dispositivo: dispositivoDe(sujeto) });
   }
 
   /** DELETE /espacios/:espacio/borrar?ruta=…: borra un archivo o una carpeta entera. */
-  function borrarEnEspacio({ params, url }) {
+  function borrarEnEspacio({ params, url, sujeto }) {
     const rutaTexto = url.searchParams.get("ruta");
     if (rutaTexto === null || rutaTexto.trim() === "") throw malPeticion("Falta el parámetro «ruta».");
-    return espacios.borrar(params[0], rutaTexto);
+    return espacios.borrar(params[0], rutaTexto, { dispositivo: dispositivoDe(sujeto) });
   }
 
   // --- perfiles de sincronización selectiva -------------------------------------------------------------------
 
   /** GET /sync/perfiles: todos (con `gestionar`) o los del propio dispositivo. */
   function verPerfiles({ url, sujeto, permisos }) {
-    const propio = /^dispositivo:(.+)$/.exec(String(sujeto ?? ""));
+    const propio = dispositivoDe(sujeto);
     const tieneGestionar = permisos instanceof Set ? permisos.has("gestionar") : false;
     let filtro = url.searchParams.get("dispositivo");
     if (propio) {
-      filtro = propio[1];
+      filtro = propio;
     } else if (!tieneGestionar) {
       throw sinPermiso("Ver todos los perfiles de sincronización necesita el permiso «gestionar».");
     }
@@ -712,7 +716,11 @@ export function crearApi({ config, indice, operaciones, espacios, enlaces, versi
   }
 
   /** PUT /sync/perfiles/:dispositivoId: guarda qué espacios y qué patrones sincroniza ese dispositivo. */
-  function guardarPerfil({ params, cuerpo }) {
+  function guardarPerfil({ params, cuerpo, sujeto }) {
+    const propio = dispositivoDe(sujeto);
+    if (propio && params[0] !== propio) {
+      throw sinPermiso(`El dispositivo «${propio}» solo puede modificar su propio perfil.`);
+    }
     return { perfiles: espacios.guardarPerfiles(params[0], cuerpo) };
   }
 
@@ -725,9 +733,9 @@ export function crearApi({ config, indice, operaciones, espacios, enlaces, versi
       if (!Number.isFinite(n) || n < 0) throw malPeticion("«desde» tiene que ser un número de milisegundos no negativo.");
       desde = n;
     }
-    const propio = /^dispositivo:(.+)$/.exec(String(sujeto ?? ""));
+    const propio = dispositivoDe(sujeto);
     // Un dispositivo no puede pedir el manifiesto con las reglas de otro: manda siempre su propio perfil.
-    const dispositivo = propio ? propio[1] : url.searchParams.get("dispositivo") || null;
+    const dispositivo = propio ?? (url.searchParams.get("dispositivo") || null);
     return espacios.manifiesto(params[0], { desde, dispositivo });
   }
 

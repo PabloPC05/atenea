@@ -308,6 +308,197 @@ test("un espacio de solo lectura rechaza toda escritura sin modificar datos y co
   }
 });
 
+test("un dispositivo no puede mutar lo que su perfil ignora, oculta o deja inactivo o de solo lectura", async () => {
+  const espacio = carpetaTemporal("atenea-perfiles-limites-");
+  try {
+    escribir(espacio, "publico/nota.txt", "nota");
+    escribir(espacio, "publico/.oculto", "oculto anidado");
+    escribir(espacio, ".git/config", "ORIGINAL-SERVER-GIT");
+    escribir(espacio, ".env", "SECRETO=original");
+    escribir(espacio, "privado.txt", "ORIGINAL-PRIVADO");
+    escribir(espacio, "ignorado/existente.txt", "ignorado original");
+    escribir(espacio, "carpeta-protegida/ignorado.txt", "hijo ignorado");
+    escribir(espacio, "carpeta-protegida/visible.txt", "hijo visible");
+
+    await conServidor(
+      async ({ pedir }) => {
+        const movil = { sujeto: "dispositivo:movil", permisos: "leer,enviar,gestionar" };
+        const guardado = await pedir({
+          metodo: "PUT",
+          ruta: "/sync/perfiles/movil",
+          cuerpo: { espacio: "proyectos", activo: true, ignorar: ["privado.txt", "ignorado", "carpeta-protegida/ignorado.txt"], solo_lectura: false },
+        });
+        assert.equal(guardado.estado, 200);
+
+        // Ocultos: ni se pisan, ni se crean, ni se renombran a un nombre visible, ni se borran.
+        for (const [metodo, ruta, cuerpo] of [
+          ["PUT", "/espacios/proyectos/subir?ruta=.git/config", "LOCAL-PISA"],
+          ["PUT", "/espacios/proyectos/subir?ruta=.env.local", "nuevo"],
+          ["PUT", "/espacios/proyectos/subir?ruta=.git/nuevo.txt", "nuevo"],
+          ["POST", "/espacios/proyectos/carpeta", { ruta: ".config" }],
+          ["POST", "/espacios/proyectos/carpeta", { carpeta: "publico", nombre: ".oculto2" }],
+          ["DELETE", "/espacios/proyectos/borrar?ruta=.env", null],
+          ["DELETE", "/espacios/proyectos/borrar?ruta=.git", null],
+          ["POST", "/espacios/proyectos/mover", { de: ".env", a: "publico/env.txt" }],
+          ["POST", "/espacios/proyectos/mover", { de: "publico/nota.txt", a: "publico/.nota" }],
+        ]) {
+          const respuesta = await pedir({ metodo, ruta, cuerpo, ...movil });
+          assert.equal(respuesta.estado, 400, `${metodo} ${ruta}`);
+        }
+        assert.equal(readFileSync(join(espacio, ".git/config"), "utf8"), "ORIGINAL-SERVER-GIT");
+        assert.equal(readFileSync(join(espacio, ".env"), "utf8"), "SECRETO=original");
+        assert.equal((await pedir({ ruta: "/espacios/proyectos/listar?ruta=.git" })).estado, 400);
+        assert.equal((await pedir({ ruta: "/espacios/proyectos/descargar?ruta=.env" })).estado, 400);
+        assert.equal(readFileSync(join(espacio, "publico/nota.txt"), "utf8"), "nota");
+        assert.ok(!existsSync(join(espacio, ".env.local")));
+        assert.ok(!existsSync(join(espacio, ".git/nuevo.txt")));
+        assert.ok(!existsSync(join(espacio, ".config")));
+        assert.ok(!existsSync(join(espacio, "config")), "no se renombra a config");
+        assert.ok(!existsSync(join(espacio, "publico/.oculto2")));
+        assert.ok(!existsSync(join(espacio, "publico/oculto2")), "no se renombra el nombre oculto");
+        assert.ok(!existsSync(join(espacio, "publico/env.txt")));
+        assert.ok(!existsSync(join(espacio, "publico/.nota")));
+
+        // Rutas ignoradas por el perfil, y sus ancestros y destinos, tampoco se mutan.
+        const ignorados = [
+          { metodo: "PUT", ruta: "/espacios/proyectos/subir?ruta=privado.txt", cuerpo: "PISADO", esperado: 400 },
+          { metodo: "PUT", ruta: "/espacios/proyectos/subir?ruta=ignorado/nuevo.txt", cuerpo: "nuevo", esperado: 400 },
+          { metodo: "POST", ruta: "/espacios/proyectos/carpeta", cuerpo: { ruta: "ignorado/nueva" }, esperado: 400 },
+          { metodo: "DELETE", ruta: "/espacios/proyectos/borrar?ruta=privado.txt", cuerpo: null, esperado: 404 },
+          { metodo: "POST", ruta: "/espacios/proyectos/mover", cuerpo: { de: "ignorado/existente.txt", a: "publico/movido.txt" }, esperado: 404 },
+          { metodo: "POST", ruta: "/espacios/proyectos/mover", cuerpo: { de: "publico/nota.txt", a: "ignorado/nota.txt" }, esperado: 400 },
+        ];
+        for (const { metodo, ruta, cuerpo, esperado } of ignorados) {
+          const respuesta = await pedir({ metodo, ruta, cuerpo, ...movil });
+          assert.equal(respuesta.estado, esperado, `${metodo} ${ruta}`);
+        }
+        assert.equal(readFileSync(join(espacio, "privado.txt"), "utf8"), "ORIGINAL-PRIVADO");
+        assert.equal(readFileSync(join(espacio, "ignorado/existente.txt"), "utf8"), "ignorado original");
+        assert.equal(readFileSync(join(espacio, "publico/nota.txt"), "utf8"), "nota");
+        assert.ok(!existsSync(join(espacio, "ignorado/nuevo.txt")));
+        assert.ok(!existsSync(join(espacio, "ignorado/nueva")));
+        assert.ok(!existsSync(join(espacio, "publico/movido.txt")));
+        assert.ok(!existsSync(join(espacio, "ignorado/nota.txt")));
+
+        // Borrar o mover una carpeta no puede arrastrar ocultos ni descendientes ignorados.
+        for (const peticion of [
+          { metodo: "DELETE", ruta: "/espacios/proyectos/borrar?ruta=publico" },
+          { metodo: "POST", ruta: "/espacios/proyectos/mover", cuerpo: { de: "publico", a: "publico2" } },
+          { metodo: "DELETE", ruta: "/espacios/proyectos/borrar?ruta=carpeta-protegida" },
+          { metodo: "POST", ruta: "/espacios/proyectos/mover", cuerpo: { de: "carpeta-protegida", a: "carpeta-otra" } },
+        ]) {
+          const respuesta = await pedir({ ...peticion, ...movil });
+          assert.equal(respuesta.estado, 400, `${peticion.metodo} ${peticion.ruta}`);
+        }
+        assert.equal(readFileSync(join(espacio, "publico/.oculto"), "utf8"), "oculto anidado");
+        assert.equal(readFileSync(join(espacio, "publico/nota.txt"), "utf8"), "nota");
+        assert.equal(readFileSync(join(espacio, "carpeta-protegida/ignorado.txt"), "utf8"), "hijo ignorado");
+        assert.equal(readFileSync(join(espacio, "carpeta-protegida/visible.txt"), "utf8"), "hijo visible");
+        assert.ok(!existsSync(join(espacio, "publico2")));
+        assert.ok(!existsSync(join(espacio, "carpeta-otra")));
+
+        // Perfil de solo lectura: toda escritura es 403, aunque la ruta sea visible.
+        const soloLectura = await pedir({
+          metodo: "PUT",
+          ruta: "/sync/perfiles/movil",
+          cuerpo: { espacio: "proyectos", solo_lectura: true },
+        });
+        assert.equal(soloLectura.estado, 200);
+        const escrituras = [
+          { metodo: "PUT", ruta: "/espacios/proyectos/subir?ruta=publico/nuevo.txt", cuerpo: "x" },
+          { metodo: "POST", ruta: "/espacios/proyectos/carpeta", cuerpo: { ruta: "publico/nueva" } },
+          { metodo: "POST", ruta: "/espacios/proyectos/mover", cuerpo: { de: "publico/nota.txt", a: "publico/otra.txt" } },
+          { metodo: "DELETE", ruta: "/espacios/proyectos/borrar?ruta=publico/nota.txt" },
+        ];
+        for (const peticion of escrituras) {
+          const respuesta = await pedir({ ...peticion, ...movil });
+          assert.equal(respuesta.estado, 403, `${peticion.metodo} ${peticion.ruta}`);
+          assert.equal(respuesta.datos.error.codigo, "sin_permiso");
+        }
+
+        // Perfil inactivo: toda escritura es 403 y el manifiesto queda vacío.
+        const inactivo = await pedir({
+          metodo: "PUT",
+          ruta: "/sync/perfiles/movil",
+          cuerpo: { espacio: "proyectos", activo: false, solo_lectura: false },
+        });
+        assert.equal(inactivo.estado, 200);
+        for (const peticion of escrituras) {
+          const respuesta = await pedir({ ...peticion, ...movil });
+          assert.equal(respuesta.estado, 403, `${peticion.metodo} ${peticion.ruta}`);
+        }
+        const manifiesto = await pedir({ ruta: "/espacios/proyectos/manifiesto", sujeto: "dispositivo:movil", permisos: "leer" });
+        assert.deepEqual(manifiesto.datos.entradas, []);
+        assert.equal(readFileSync(join(espacio, "publico/nota.txt"), "utf8"), "nota");
+        assert.ok(!existsSync(join(espacio, "publico/nuevo.txt")));
+        assert.ok(!existsSync(join(espacio, "publico/nueva")));
+        assert.ok(!existsSync(join(espacio, "publico/otra.txt")));
+
+        // Otro dispositivo sin perfil no hereda los límites del anterior.
+        const otro = await pedir({
+          metodo: "PUT",
+          ruta: "/espacios/proyectos/subir?ruta=publico/nota.txt",
+          cuerpo: "desde-portatil",
+          sujeto: "dispositivo:portatil",
+          permisos: "leer,enviar,gestionar",
+        });
+        assert.equal(otro.estado, 200);
+        assert.equal(readFileSync(join(espacio, "publico/nota.txt"), "utf8"), "desde-portatil");
+      },
+      { config: { espacios: [{ id: "proyectos", nombre: "Proyectos", raiz: espacio }] } },
+    );
+  } finally {
+    borrarCarpeta(espacio);
+  }
+});
+
+test("un dispositivo solo puede modificar su propio perfil de sincronización", async () => {
+  const espacio = carpetaTemporal("atenea-perfiles-ajenos-");
+  try {
+    escribir(espacio, "nota.txt", "nota");
+    await conServidor(
+      async ({ pedir }) => {
+        const portatil = await pedir({
+          metodo: "PUT",
+          ruta: "/sync/perfiles/portatil",
+          cuerpo: { espacio: "proyectos", activo: true, ignorar: ["original.txt"] },
+        });
+        assert.equal(portatil.estado, 200);
+
+        const ajeno = await pedir({
+          metodo: "PUT",
+          ruta: "/sync/perfiles/portatil",
+          cuerpo: { espacio: "proyectos", activo: false, ignorar: ["pisado.txt"] },
+          sujeto: "dispositivo:movil",
+          permisos: "leer,enviar,gestionar",
+        });
+        assert.equal(ajeno.estado, 403);
+        assert.equal(ajeno.datos.error.codigo, "sin_permiso");
+
+        const intacto = await pedir({ ruta: "/sync/perfiles?dispositivo=portatil" });
+        assert.equal(intacto.estado, 200);
+        assert.equal(intacto.datos.perfiles.length, 1);
+        assert.equal(intacto.datos.perfiles[0].activo, true);
+        assert.deepEqual(intacto.datos.perfiles[0].ignorar, ["original.txt"]);
+
+        const propio = await pedir({
+          metodo: "PUT",
+          ruta: "/sync/perfiles/movil",
+          cuerpo: { espacio: "proyectos", activo: true, ignorar: ["suyo.txt"] },
+          sujeto: "dispositivo:movil",
+          permisos: "leer,enviar,gestionar",
+        });
+        assert.equal(propio.estado, 200);
+        assert.deepEqual(propio.datos.perfiles.map((p) => p.dispositivo_id), ["movil"]);
+        assert.deepEqual(propio.datos.perfiles[0].ignorar, ["suyo.txt"]);
+      },
+      { config: { espacios: [{ id: "proyectos", nombre: "Proyectos", raiz: espacio }] } },
+    );
+  } finally {
+    borrarCarpeta(espacio);
+  }
+});
+
 async function arrancar(carpeta, extra) {
   const piezas = montar(configDePrueba(carpeta, extra));
   const direccion = await piezas.servidor.escuchar();
