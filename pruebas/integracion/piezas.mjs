@@ -81,6 +81,23 @@ async function npm(dir, argumentos, { env = {} } = {}) {
   return resultado;
 }
 
+const ARTEFACTOS = {
+  puerta: ['puerta', 'dist', 'main.js'],
+  memoria: ['dist', 'cli.js'],
+  correo: ['web', 'dist', 'index.html'],
+  archivos: ['web', 'dist', 'index.html'],
+};
+
+export function rutaArtefacto(nombre, dir) {
+  const partes = ARTEFACTOS[nombre];
+  return partes ? join(dir, ...partes) : null;
+}
+
+export function necesitaConstruccion(nombre, dir) {
+  const artefacto = rutaArtefacto(nombre, dir);
+  return artefacto !== null && !existsSync(artefacto);
+}
+
 /** Compila lo que haga falta, y solo lo que haga falta. Una compilación pesada a la vez (contrato §11). */
 export async function construirPiezas(piezas, { log = () => {}, sinConstruir = false } = {}) {
   if (sinConstruir) {
@@ -89,7 +106,7 @@ export async function construirPiezas(piezas, { log = () => {}, sinConstruir = f
   }
 
   const puerta = piezas.puerta;
-  if (!existsSync(join(puerta.dir, 'puerta', 'dist', 'main.js'))) {
+  if (necesitaConstruccion('puerta', puerta.dir)) {
     log(`· puerta (${puerta.commit.slice(0, 7)}): npm install y build`);
     if (!existsSync(join(puerta.dir, 'node_modules'))) {
       await npm(puerta.dir, ['install', '--no-audit', '--no-fund']);
@@ -98,7 +115,7 @@ export async function construirPiezas(piezas, { log = () => {}, sinConstruir = f
   }
 
   const memoria = piezas.memoria;
-  if (!existsSync(join(memoria.dir, 'dist', 'cli.js'))) {
+  if (necesitaConstruccion('memoria', memoria.dir)) {
     log(`· memoria (${memoria.commit.slice(0, 7)}): npm install y build`);
     if (!existsSync(join(memoria.dir, 'node_modules'))) {
       await npm(memoria.dir, ['install', '--no-audit', '--no-fund']);
@@ -109,7 +126,7 @@ export async function construirPiezas(piezas, { log = () => {}, sinConstruir = f
   for (const nombre of ['correo', 'archivos']) {
     const pieza = piezas[nombre];
     const web = join(pieza.dir, 'web');
-    if (!existsSync(join(web, 'dist', 'index.html'))) {
+    if (necesitaConstruccion(nombre, pieza.dir)) {
       log(`· ${nombre} (${pieza.commit.slice(0, 7)}): la web, npm install y build`);
       if (!existsSync(join(web, 'node_modules'))) {
         await npm(web, ['install', '--no-audit', '--no-fund']);

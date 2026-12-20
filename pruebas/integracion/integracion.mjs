@@ -45,6 +45,12 @@ import {
   prepararPieza,
   __dirname,
 } from './piezas.mjs';
+import {
+  comprobarPreflight,
+  comprobarRutasDePiezas,
+  formatearErroresPreflight,
+  resumenPreflight,
+} from './preflight.mjs';
 
 /* ---------------------------------------------------------------------------------------------------------- */
 /* Argumentos                                                                                                  */
@@ -91,6 +97,8 @@ if (opciones.ayuda || opciones.help || sueltos.includes('-h')) {
   process.exit(0);
 }
 
+if (opciones.playwright) opciones.playwright = resolve(opciones.playwright);
+
 const PIEZAS = {
   puerta: opciones.puerta ?? POR_DEFECTO.puerta,
   comando: opciones.comando ?? POR_DEFECTO.comando,
@@ -101,9 +109,19 @@ const PIEZAS = {
 const PUNTOS = opciones.puntos ? new Set(String(opciones.puntos).split(',').map((p) => p.trim())) : null;
 const CONSERVAR = opciones.conservar === '1' || opciones.conservar === 'true';
 const SIN_CONSTRUIR = opciones['sin-construir'] === '1';
+const SOLO_COMPROBAR = opciones['solo-comprobar'] === '1' || opciones['solo-comprobar'] === 'true';
 const SALIDA_JSON = opciones.json ?? null;
 // Por defecto, puertos que da el sistema (en la máquina trabajan otros a la vez); `--puertos=contrato` pide los 879x.
 const PUERTOS_LIBRES = opciones.puertos !== 'contrato';
+
+const preflight = await comprobarPreflight({
+  fuentes: PIEZAS,
+  puntos: PUNTOS,
+  sinConstruir: SIN_CONSTRUIR,
+  opciones,
+});
+const LISTO = preflight.errores.length === 0;
+if (LISTO) process.stdout.write(resumenPreflight(preflight.comprobaciones));
 
 /* ---------------------------------------------------------------------------------------------------------- */
 /* El informe de la prueba                                                                                     */
@@ -183,8 +201,8 @@ async function ejecutarComando(piezas, { clave, entorno = {}, argumentos = [] })
 /* El guion                                                                                                    */
 /* ---------------------------------------------------------------------------------------------------------- */
 
-const trabajo = opciones.trabajo ? resolve(opciones.trabajo) : mkdtempSync(join(tmpdir(), 'atenea-integracion-'));
-mkdirSync(trabajo, { recursive: true });
+const trabajo = LISTO && !SOLO_COMPROBAR ? (opciones.trabajo ? resolve(opciones.trabajo) : mkdtempSync(join(tmpdir(), 'atenea-integracion-'))) : null;
+if (trabajo) mkdirSync(trabajo, { recursive: true });
 
 const piezas = {};
 const procesos = {};
@@ -203,6 +221,12 @@ async function preparar() {
     piezas[nombre] = pieza;
     log(`· ${nombre}: ${pieza.rama} ${pieza.commit.slice(0, 7)} (${pieza.fuente.includes('#') ? pieza.fuente : pieza.dir})`);
   }
+
+  const rutasClonadas = comprobarRutasDePiezas({
+    piezas: Object.fromEntries(Object.entries(piezas).map(([nombre, pieza]) => [nombre, { fuente: pieza.fuente, dir: pieza.dir }])),
+    sinConstruir: SIN_CONSTRUIR,
+  });
+  if (rutasClonadas.errores.length > 0) throw new Error(formatearErroresPreflight(rutasClonadas.errores).trim());
 
   await construirPiezas(piezas, { log: (l) => log(l), sinConstruir: SIN_CONSTRUIR });
 
@@ -1068,8 +1092,13 @@ async function levantarSinPunto1() {
   return codigoDeArranque(procesos.puerta.salida());
 }
 
-main().catch(async (error) => {
-  process.stderr.write(`\nLa prueba se paró: ${error.stack ?? error.message}\n`);
-  await terminar();
+if (!LISTO) {
+  process.stderr.write(formatearErroresPreflight(preflight.errores));
   process.exitCode = 1;
-});
+} else if (!SOLO_COMPROBAR) {
+  main().catch(async (error) => {
+    process.stderr.write(`\nLa prueba se paró: ${error.stack ?? error.message}\n`);
+    await terminar();
+    process.exitCode = 1;
+  });
+}
