@@ -26,7 +26,7 @@ import { interpretarConsulta, lista, USOS_MOVER, corto, idGmail, randomHex, dire
 import { partirDe } from "./sincronizador.mjs";
 import { citaDe, idDeCorreo, normalizarMessageId } from "./ids.mjs";
 // Quién decide si una petición pide marcar como leído: la misma función para el permiso y para marcar de verdad.
-import { pideMarcarLeido } from "./permisos.mjs";
+import { pideMarcarLeido, pideSimulacion } from "./permisos.mjs";
 
 /**
  * El mensaje sin su cabecera `Bcc:` (Cco), para lo que sale a la red. El resto de bytes no se toca: se trabaja en latin1 para que
@@ -251,6 +251,9 @@ export function crearMotor({
     /** `true` si esta petición tendría que escribir en el proveedor o fuera. Se llama antes de tocar nada. */
     const prohibido = (accion, argumentos) => {
         if (!soloLectura) return false;
+        // `aplicar_regla` con `simular` no escribe nada: es una vista previa y se puede pedir también en solo lectura. El permiso
+        // sigue siendo el de siempre (`gestionar`), que lo comprueba la API antes de llegar aquí.
+        if (pideSimulacion(accion, argumentos)) return false;
         if (!SOLO_LEER.has(accion)) return true;
         // `leer` con `marcar_leido` es una escritura escondida: la decide la misma función que el permiso, así que no hay forma
         // de pedirla que se cuele. No se ignora en silencio: el que lo pide se entera.
@@ -2247,13 +2250,57 @@ export function crearMotor({
         return { aplicadas, ...(errores.length ? { errores } : {}) };
     }
 
-    /** `aplicar_regla`: pasar una regla por lo que ya hay en Recibidos. */
-    async function aplicarRegla(a = {}) {
+    /** La regla y la ventana de correos que mira `aplicar_regla`: la misma para aplicarla y para simularla. */
+    function prepararAplicacionDeRegla(a = {}) {
         const regla = reglas().find(r => r.id === a.id);
         if (!regla) throw new FalloApi(`no hay la regla ${a.id}`, 2);
         const limite = Math.min(Number(a.limite ?? 300), 2000);
         const cuentas = regla.cuenta ? [cuentaDe(regla.cuenta)].filter(Boolean) : almacen.cuentas();
+        return { regla, limite, cuentas };
+    }
+
+    /** Lo máximo que devuelve la vista previa de una regla: cuenta todas las coincidencias, pero enseña esta muestra. */
+    const MAX_VISTA_PREVIA = 50;
+
+    /** Una fila de la vista previa: lo justo para reconocer el correo, con el `c_` del contrato. */
+    function filaDeVistaPrevia(f) {
+        const id = f.id_c ?? f.id;
+        const cuenta = cuentaDeMensaje(f);
+        return {
+            id,
+            id_c: id,
+            cuenta: cuenta?.correo ?? f.cuenta,
+            fecha: new Date(f.fecha).toISOString(),
+            de: f.de_nombre ? `${f.de_nombre} <${f.de_correo}>` : f.de_correo,
+            asunto: f.asunto
+        };
+    }
+
+    /**
+     * `aplicar_regla`: pasar una regla por lo que ya hay en Recibidos. Con `simular: true`, la misma regla, la misma ventana y el
+     * mismo predicado (`cumple`), pero sin tocar nada: ni el proveedor, ni la copia, ni la cola, ni las reglas. La vista previa está
+     * acotada a `MAX_VISTA_PREVIA` coincidencias (en `coincidencias`); `total` dice cuántas casan en toda la ventana mirada.
+     */
+    async function aplicarRegla(a = {}) {
+        const { regla, limite, cuentas } = prepararAplicacionDeRegla(a);
         let mirados = 0;
+        if (pideSimulacion("aplicar_regla", a)) {
+            const coincidencias = [];
+            let total = 0;
+            for (const c of cuentas) {
+                const filas = almacen.listar({ cuenta: c.id, carpeta: "entrada", n: limite });
+                for (const f of filas) {
+                    mirados += 1;
+                    if (!cumple(f, regla.si)) continue;
+                    total += 1;
+                    if (coincidencias.length < MAX_VISTA_PREVIA) coincidencias.push(filaDeVistaPrevia(f));
+                }
+            }
+            return {
+                simulado: true, revisados: mirados, mirados,
+                coincidencias, mostrando: coincidencias.length, total
+            };
+        }
         let aplicados = 0;
         const errores = [];
         for (const c of cuentas) {

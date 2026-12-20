@@ -52,6 +52,14 @@ export function tienePermiso(permisos, cual) {
 }
 
 /**
+ * ¿La petición pide simular `aplicar_regla`? Es la misma decisión para el permiso, el modo solo lectura, la API (que no
+ * guarda idempotencia de una simulación) y el motor. Se reconoce como verdadero cualquier valor que JavaScript considere
+ * verdadero, igual que `pideMarcarLeido`: así una opción «simular» inesperada no se convierte en una aplicación de verdad.
+ * El permiso no cambia: sigue siendo `gestionar`, porque la acción es la misma y solo se pide una vista previa.
+ */
+export const pideSimulacion = (accion, argumentos) => accion === "aplicar_regla" && Boolean(argumentos?.simular);
+
+/**
  * `true` si estos permisos dejan hacer una acción con estos argumentos (los de más incluyen los de menos, y `leer` con
  * `marcar_leido` pide lo mismo que `marcar`: `gestionar`, porque escribe en el buzón).
  */
