@@ -21,7 +21,7 @@ export const DE_ENVIO = new Set([
 /** Las que cambian el buzón, las carpetas o las reglas. */
 export const DE_GESTION = new Set([
     "marcar", "mover", "etiquetar", "crear_carpeta", "renombrar_carpeta", "borrar_carpeta",
-    "crear_regla", "editar_regla", "borrar_regla", "aplicar_regla", "al_dia", "guardar_adjunto",
+    "crear_regla", "editar_regla", "borrar_regla", "aplicar_regla", "previsualizar_regla", "al_dia", "guardar_adjunto",
     "descartar_sin_confirmar", "crear_cuenta", "borrar_cuenta", "probar_cuenta"
 ]);
 
@@ -52,12 +52,14 @@ export function tienePermiso(permisos, cual) {
 }
 
 /**
- * ¿La petición pide simular `aplicar_regla`? Es la misma decisión para el permiso, el modo solo lectura, la API (que no
- * guarda idempotencia de una simulación) y el motor. Se reconoce como verdadero cualquier valor que JavaScript considere
+ * ¿La petición es una simulación de una regla? `previsualizar_regla` siempre lo es (aunque le llegue `simular: false`), y
+ * `aplicar_regla` lo es cuando `simular` es verdadero. Es la misma decisión para el permiso, el modo solo lectura, la API (que
+ * no guarda idempotencia de una simulación) y el motor. Se reconoce como verdadero cualquier valor que JavaScript considere
  * verdadero, igual que `pideMarcarLeido`: así una opción «simular» inesperada no se convierte en una aplicación de verdad.
  * El permiso no cambia: sigue siendo `gestionar`, porque la acción es la misma y solo se pide una vista previa.
  */
-export const pideSimulacion = (accion, argumentos) => accion === "aplicar_regla" && Boolean(argumentos?.simular);
+export const pideSimulacion = (accion, argumentos) =>
+    accion === "previsualizar_regla" || (accion === "aplicar_regla" && Boolean(argumentos?.simular));
 
 /**
  * `true` si estos permisos dejan hacer una acción con estos argumentos (los de más incluyen los de menos, y `leer` con

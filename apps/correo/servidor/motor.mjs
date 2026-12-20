@@ -69,7 +69,7 @@ const ESPERA_AL_DUENO = 8.64e15;
  */
 export const SOLO_LEER = new Set([
     "cuentas", "buscar", "correos", "leer", "hilo", "adjunto", "carpetas", "borradores", "leer_borrador", "preparar", "reglas",
-    "sin_confirmar", "salud", "envios", "resolver", "usos"
+    "sin_confirmar", "salud", "envios", "resolver", "usos", "previsualizar_regla"
 ]);
 
 /**
@@ -210,7 +210,8 @@ const OBLIGATORIO = {
     borrar_borrador: ["id"],
     editar_regla: ["id"],
     borrar_regla: ["id"],
-    aplicar_regla: ["id"]
+    aplicar_regla: ["id"],
+    previsualizar_regla: ["id"]
 };
 
 /**
@@ -2318,6 +2319,19 @@ export function crearMotor({
         return { revisados: mirados, aplicada_a: aplicados, mirados, aplicados, ...(errores.length ? { errores } : {}) };
     }
 
+    /**
+     * `previsualizar_regla`: la vista previa exclusiva de una regla existente. Mismos argumentos (`id`, `limite`) y misma
+     * salida que `aplicar_regla` con `simular: true`, pero **siempre** simula: aunque llegue `simular: false`, no aplica nada.
+     * Una regla que no existe es `404 no_esta` (no `400 peticion_mal`): así el cliente distingue «no está» y le da el código 6
+     * del contrato. Un `id` omitido o malformado sigue siendo `400 peticion_mal` (lo primero lo corta `llamar`; lo segundo, aquí).
+     */
+    function previsualizarRegla(a = {}) {
+        const id = a.id;
+        if (typeof id !== "string" || !id || /\s/.test(id)) throw new FalloApi("el id de la regla no es válido: tiene que ser un texto sin espacios", 2);
+        if (!reglas().some(r => r.id === id)) throw new FalloApi(`no hay la regla ${id}`, 1, { http: 404, codigoTexto: "no_esta" });
+        return aplicarRegla({ ...a, id, simular: true });
+    }
+
     // --- resolver y usos (contrato, §6) ------------------------------------------------------------------------------
 
     /**
@@ -2422,6 +2436,7 @@ export function crearMotor({
             descartados: almacen.descartarSinConfirmar({ id: a.id ?? null, todas: a.todas === true })
         }),
         reglas, crear_regla: crearRegla, editar_regla: editarRegla, borrar_regla: borrarRegla, aplicar_regla: aplicarRegla,
+        previsualizar_regla: previsualizarRegla,
         /** `resolver` y `usos`: los del contrato (§6), para citar y para saber quién cita. */
         resolver, usos,
         /** `envios`: los envíos con su estado (retenidos, enviados, dudosos…). */

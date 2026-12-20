@@ -91,6 +91,10 @@ test("las filas de API.md nombran lo que contestan las acciones (aplicar_regla, 
         assert.equal(previa.total, 2);
         assert.equal(previa.coincidencias.length, 2);
         nombraLosCampos("aplicar_regla", previa);
+        const exclusiva = await s.llamar("previsualizar_regla", { id: regla.id });
+        assert.equal(exclusiva.simulado, true);
+        assert.deepEqual(exclusiva, previa, "previsualizar_regla da la misma salida que aplicar_regla con simular:true");
+        nombraLosCampos("previsualizar_regla", exclusiva);
 
         const borrador = await s.llamar("guardar_borrador", { para: "luis@ejemplo.com", asunto: "B", texto: "x" });
         nombraLosCampos("guardar_borrador", borrador);

@@ -162,6 +162,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `editar_regla` | `gestionar` | `id` | la regla editada |
 | `borrar_regla` | `gestionar` | `id` | `{ borrada }` |
 | `aplicar_regla` | `gestionar` | `id` (y `limite`: cuántos correos de Recibidos mira por cuenta, 300 por defecto y 2000 como mucho; y `simular`: `true` para una vista previa) | Sin `simular`: `{ revisados, aplicada_a, mirados, aplicados, errores? }`: `revisados` = `mirados` (los que ha mirado) y `aplicada_a` = `aplicados` (a cuántos se la aplicó de verdad; los dos nombres valen lo mismo). Lo que no se pudo (modo solo lectura, un rechazo del proveedor, una escritura que quedó en la cola) va en `errores: [ { id, error } ]`, que solo está si hay alguno. Con `simular: true`: `{ simulado, revisados, mirados, coincidencias, mostrando, total }`, la vista previa de esa misma regla con el mismo permiso (`gestionar`), la misma ventana (`limite`) y el mismo criterio de coincidencia, sin mover, etiquetar, encolar, enviar ni tocar mensajes, cola, eventos ni reglas; `revisados` = `mirados`, `coincidencias` es la lista acotada (como mucho 50) de `{ id, id_c, cuenta, fecha, de, asunto }`, `mostrando` es lo que trae esa lista y `total` cuántos correos casan en la ventana mirada |
+| `previsualizar_regla` | `gestionar` | `id` (y `limite`, igual que `aplicar_regla`) | la vista previa exclusiva de una regla existente: la misma salida que `aplicar_regla` con `simular: true` (`{ simulado, revisados, mirados, coincidencias, mostrando, total }`). **Siempre** simula, aunque la petición mande `simular: false`, y no tiene ningún efecto sobre mensajes, colas, proveedores, eventos ni reglas. Si la regla no existe: `404 no_esta`; si `id` falta o no es válido: `400 peticion_mal`; sin permiso `gestionar`: `403 sin_permiso` |
 | `responder` | `enviar` | `id` (y `a_todos`) | como `enviar`, pero lo que falta lo pone `preparar`: con solo `id` y `texto` contesta a quien toca, desde la cuenta que recibió el correo, con `RE:`, `In-Reply-To`, `References` y el hilo. Lo que la petición trae (`para`, `cc`, `asunto`…) manda sobre lo calculado |
 | `reenviar` | `enviar` | `id`, `para` | como `enviar`, con el correo original **dentro** del texto (quién lo escribió, cuándo, de qué iba y su cuerpo) y **con sus adjuntos**. No lo mete dos veces si el `texto` ya lo trae (es lo que `preparar` da en `citado`). `sin_adjuntos: true` los deja fuera; con `adjuntos` propios (aunque sea `[]`) valen esos |
 | `resolver` | `leer` | `id` | la ficha para citar |
@@ -180,9 +181,17 @@ el servidor decide con la misma función que comprueba el permiso, así que lo q
 
 ### Vista previa de una regla
 
-`aplicar_regla` con `simular: true` enseña qué correos casan con una regla **existente** sin aplicarla: mismo permiso
-(`gestionar`), mismo `limite` por cuenta y el mismo criterio de coincidencia que la aplicación normal. No mueve, etiqueta, marca,
-encola, envía, anota eventos ni cambia contadores ni reglas (y por eso también se puede pedir en modo solo lectura).
+`aplicar_regla` con `simular: true` y `previsualizar_regla` enseñan qué correos casan con una regla **existente** sin aplicarla:
+mismo permiso (`gestionar`), mismos argumentos (`id` y `limite` por cuenta) y el mismo criterio de coincidencia que la aplicación
+normal. No mueven, etiquetan, marcan, encolan, envían, anotan eventos ni cambian contadores ni reglas (y por eso también se pueden
+pedir en modo solo lectura).
+
+`previsualizar_regla` es la forma exclusiva y segura para la vista previa: da exactamente la misma salida que `aplicar_regla` con
+`simular: true` y **siempre** simula aunque la petición traiga `simular: false`; así un cliente (por ejemplo la CLI) puede usarla
+sin depender de que el servidor haga caso a `simular`. `aplicar_regla` sin `simular` (o con un valor falso) sigue aplicando la
+regla como antes. En `previsualizar_regla`, una regla inexistente contesta `404 no_esta` (el cliente le da el código 6 del
+contrato); un `id` omitido, vacío o malformado (no es un texto sin espacios) sigue siendo `400 peticion_mal`, y la falta de
+permiso `gestionar` se comprueba antes que la existencia (`403 sin_permiso`).
 
 La respuesta cambia de forma a propósito para no confundirse con una aplicación real:
 
