@@ -159,3 +159,21 @@ pub struct EstadoConexion {
     pub quien: Option<atenea_contrato::Quien>,
     pub error: Option<String>,
 }
+
+/// Lee un ajuste booleano del perfil que llega como campo extra del contrato de #2
+/// (`activo`, `solo_lectura`/`soloLectura`). Devuelve `None` si no se especificó o no es booleano.
+pub(crate) fn ajuste_booleano_perfil(perfil: &PerfilSync, claves: &[&str]) -> Option<bool> {
+    claves
+        .iter()
+        .find_map(|clave| perfil.extra.get(*clave).and_then(Value::as_bool))
+}
+
+/// Un perfil sin `activo` explícito se considera activo, como en #2.
+pub(crate) fn perfil_activo(perfil: &PerfilSync) -> bool {
+    ajuste_booleano_perfil(perfil, &["activo"]).unwrap_or(true)
+}
+
+/// Un perfil sin `solo_lectura` explícito se considera de lectura y escritura, como en #2.
+pub(crate) fn perfil_solo_lectura(perfil: &PerfilSync) -> bool {
+    ajuste_booleano_perfil(perfil, &["solo_lectura", "soloLectura"]).unwrap_or(false)
+}

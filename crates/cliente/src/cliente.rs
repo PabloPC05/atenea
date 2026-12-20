@@ -20,8 +20,8 @@ use atenea_contrato::{
 
 use crate::error::ErrorCliente;
 use crate::tipos::{
-    Credencial, DescargaArchivo, EnviarCorreo, ResponderCorreo, RespuestaManifiesto,
-    ResultadoEspacios, ResultadoPerfilGuardado, ResultadoPerfiles,
+    ajuste_booleano_perfil, Credencial, DescargaArchivo, EnviarCorreo, ResponderCorreo,
+    RespuestaManifiesto, ResultadoEspacios, ResultadoPerfilGuardado, ResultadoPerfiles,
 };
 use crate::util::{
     ahora_iso, clave_aleatoria, decodificar_porcentaje, escapar_segmento, iso_de_ms,
@@ -1367,12 +1367,19 @@ impl Cliente {
             "/api/v1/archivos/sync/perfiles/{}",
             escapar_segmento(&dispositivo_id)
         );
-        let cuerpo = Cuerpo::Json(json!({
-            "espacio": perfil.espacio,
-            "activo": true,
-            "ignorar": perfil.ignorar,
-            "solo_lectura": false,
-        }));
+        let mut cuerpo = serde_json::Map::new();
+        cuerpo.insert("espacio".to_string(), json!(perfil.espacio));
+        cuerpo.insert("ignorar".to_string(), json!(perfil.ignorar));
+        // La API de #2 conserva `activo` y `solo_lectura` cuando no se envían; no los pisamos
+        // con valores por defecto si el perfil no los especifica.
+        if let Some(activo) = ajuste_booleano_perfil(perfil, &["activo"]) {
+            cuerpo.insert("activo".to_string(), json!(activo));
+        }
+        if let Some(solo_lectura) = ajuste_booleano_perfil(perfil, &["solo_lectura", "soloLectura"])
+        {
+            cuerpo.insert("solo_lectura".to_string(), json!(solo_lectura));
+        }
+        let cuerpo = Cuerpo::Json(Value::Object(cuerpo));
         let respuesta = match self
             .ejecutar(
                 reqwest::Method::PUT,
@@ -1485,9 +1492,22 @@ fn fusionar_perfil(guardado: &mut PerfilSync, valor: &Value) {
     if let Some(actualizado) = objeto
         .get("actualizado")
         .or_else(|| objeto.get("actualizadoEn"))
+        .or_else(|| objeto.get("actualizado_en"))
         .and_then(Value::as_str)
     {
         guardado.actualizado = Some(actualizado.to_string());
+    }
+    if let Some(activo) = objeto.get("activo").filter(|valor| valor.is_boolean()) {
+        guardado.extra.insert("activo".to_string(), activo.clone());
+    }
+    if let Some(solo_lectura) = objeto
+        .get("solo_lectura")
+        .or_else(|| objeto.get("soloLectura"))
+        .filter(|valor| valor.is_boolean())
+    {
+        guardado
+            .extra
+            .insert("solo_lectura".to_string(), solo_lectura.clone());
     }
 }
 

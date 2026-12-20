@@ -357,9 +357,15 @@ async fn archivos_y_espacios_y_perfiles() {
     assert_eq!(guardado.perfil.carpeta, "/tmp/proyectos");
     let cuerpo = juguete.estado.lock().unwrap().ultimo_perfil.clone().unwrap();
     assert_eq!(cuerpo["espacio"], "e_proyectos");
-    assert_eq!(cuerpo["activo"], true);
+    assert!(
+        cuerpo.get("activo").is_none(),
+        "sin especificar no se pisa «activo»: {cuerpo}"
+    );
     assert_eq!(cuerpo["ignorar"], serde_json::json!(["node_modules"]));
-    assert_eq!(cuerpo["solo_lectura"], false);
+    assert!(
+        cuerpo.get("solo_lectura").is_none(),
+        "sin especificar no se pisa «solo_lectura»: {cuerpo}"
+    );
     assert!(juguete
         .peticiones()
         .iter()
@@ -382,6 +388,80 @@ async fn archivos_y_espacios_y_perfiles() {
         .iter()
         .any(|(metodo, ruta)| metodo == "PUT"
             && ruta == "/api/v1/archivos/sync/perfiles/disp_9"));
+}
+
+#[tokio::test]
+async fn guardar_perfil_sync_preserva_ajustes_de_pr2_sin_pisar_los_omitidos() {
+    let juguete = Juguete::levantar().await;
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    // Perfil como lo devuelve #2: con activo y solo_lectura en los campos extra del contrato.
+    let perfil: atenea_contrato::PerfilSync = serde_json::from_value(serde_json::json!({
+        "id": "perfil-ajustes",
+        "nombre": "Ajustes",
+        "espacio": "e_proyectos",
+        "carpeta": "/tmp/ajustes",
+        "ignorar": ["node_modules"],
+        "dispositivo": "disp_1",
+        "activo": false,
+        "solo_lectura": true
+    }))
+    .unwrap();
+    let guardado = cliente.guardar_perfil_sync(&perfil).await.unwrap();
+    assert!(guardado.disponible);
+    let cuerpo = juguete.estado.lock().unwrap().ultimo_perfil.clone().unwrap();
+    assert_eq!(cuerpo["activo"], false);
+    assert_eq!(cuerpo["solo_lectura"], true);
+    assert_eq!(guardado.perfil.extra.get("activo"), Some(&serde_json::json!(false)));
+    assert_eq!(
+        guardado.perfil.extra.get("solo_lectura"),
+        Some(&serde_json::json!(true))
+    );
+
+    // Solo un ajuste especificado: el otro sigue omitido para que #2 conserve el suyo.
+    let mut parcial: atenea_contrato::PerfilSync = serde_json::from_value(serde_json::json!({
+        "id": "perfil-parcial",
+        "nombre": "Parcial",
+        "espacio": "e_proyectos",
+        "carpeta": "/tmp/parcial",
+        "dispositivo": "disp_1",
+        "activo": false
+    }))
+    .unwrap();
+    cliente.guardar_perfil_sync(&parcial).await.unwrap();
+    let cuerpo = juguete.estado.lock().unwrap().ultimo_perfil.clone().unwrap();
+    assert_eq!(cuerpo["activo"], false);
+    assert!(cuerpo.get("solo_lectura").is_none(), "{cuerpo}");
+
+    parcial.extra.remove("activo");
+    parcial
+        .extra
+        .insert("solo_lectura".to_string(), serde_json::json!(true));
+    cliente.guardar_perfil_sync(&parcial).await.unwrap();
+    let cuerpo = juguete.estado.lock().unwrap().ultimo_perfil.clone().unwrap();
+    assert!(cuerpo.get("activo").is_none(), "{cuerpo}");
+    assert_eq!(cuerpo["solo_lectura"], true);
+
+    // GET /sync/perfiles conserva los ajustes que manda #2.
+    juguete.estado.lock().unwrap().perfiles.push(serde_json::json!({
+        "dispositivo_id": "disp_1",
+        "espacio_id": "e_proyectos",
+        "espacio": "e_proyectos",
+        "activo": false,
+        "ignorar": [],
+        "solo_lectura": true,
+        "actualizado_en": "2026-12-17T10:00:00Z"
+    }));
+    let perfiles = cliente.perfiles_sync().await.unwrap();
+    let con_ajustes = perfiles
+        .perfiles
+        .iter()
+        .find(|p| p.espacio == "e_proyectos" && p.extra.get("activo") == Some(&serde_json::json!(false)))
+        .unwrap();
+    assert_eq!(
+        con_ajustes.extra.get("solo_lectura"),
+        Some(&serde_json::json!(true))
+    );
 }
 
 #[tokio::test]

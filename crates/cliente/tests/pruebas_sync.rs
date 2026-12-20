@@ -386,3 +386,129 @@ async fn carpeta_padre_ignorada_se_preserva() {
         .contains("proyecto/codigo"));
     assert!(juguete.archivo_espacio("e_documentos", "proyecto/codigo/main.rs").is_none());
 }
+
+#[tokio::test]
+async fn perfil_inactivo_no_planifica_ni_muta_el_servidor() {
+    let juguete = Juguete::levantar().await;
+    juguete.poner_archivo_espacio("e_proyectos", "remoto/guia.md", b"guia remota");
+    let local = tempfile::tempdir().unwrap();
+    fs::write(local.path().join("nuevo.txt"), b"nuevo local").unwrap();
+
+    let mut inactivo = perfil("perfil-inactivo", "e_proyectos", local.path(), Vec::new());
+    inactivo
+        .extra
+        .insert("activo".to_string(), serde_json::json!(false));
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let peticiones_antes = juguete.peticiones();
+    let plan = planificar_perfil(&cliente, &inactivo, &HashMap::new())
+        .await
+        .unwrap();
+    assert!(plan.disponible);
+    assert!(plan.acciones.is_empty(), "acciones: {:?}", plan.acciones);
+    assert!(plan.vinculos.is_empty());
+    assert!(plan.olvidar.is_empty());
+    assert!(plan.avisos.iter().any(|a| a.contains("inactivo")));
+    assert_eq!(
+        juguete.peticiones().len(),
+        peticiones_antes.len(),
+        "un perfil inactivo ni siquiera consulta al servidor"
+    );
+
+    let (_, resultado) = ejecutar_perfil(&cliente, &inactivo, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap();
+    assert_eq!(resultado.ejecucion.descargados, 0);
+    assert_eq!(resultado.ejecucion.subidos, 0);
+    assert!(resultado.ejecucion.conflictos.is_empty());
+    assert!(resultado.ejecucion.errores.is_empty());
+    assert!(resultado.ejecucion.acciones.is_empty());
+    assert!(resultado.estados.is_empty());
+    assert!(resultado.olvidar.is_empty());
+
+    assert_eq!(
+        fs::read(local.path().join("nuevo.txt")).unwrap(),
+        b"nuevo local"
+    );
+    assert!(!local.path().join("remoto/guia.md").exists());
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "remoto/guia.md"),
+        Some(b"guia remota".to_vec())
+    );
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "nuevo.txt")
+        .is_none());
+    assert_eq!(juguete.peticiones().len(), peticiones_antes.len());
+}
+
+#[tokio::test]
+async fn perfil_de_solo_lectura_descarga_pero_no_muta_el_servidor() {
+    let juguete = Juguete::levantar().await;
+    juguete.poner_archivo_espacio("e_proyectos", "remoto/guia.md", b"guia remota");
+    let local = tempfile::tempdir().unwrap();
+    fs::create_dir_all(local.path().join("carpeta_local")).unwrap();
+    fs::write(local.path().join("carpeta_local/nuevo.txt"), b"contenido").unwrap();
+    fs::write(local.path().join("suelto.txt"), b"suelto").unwrap();
+
+    let mut solo_lectura = perfil("perfil-ro", "e_proyectos", local.path(), Vec::new());
+    solo_lectura
+        .extra
+        .insert("solo_lectura".to_string(), serde_json::json!(true));
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let plan = planificar_perfil(&cliente, &solo_lectura, &HashMap::new())
+        .await
+        .unwrap();
+    assert!(plan.disponible);
+    assert!(plan.acciones.iter().any(|a| matches!(
+        a,
+        AccionSync::Descargar { ruta, .. } if ruta == "remoto/guia.md"
+    )));
+    assert!(
+        plan.acciones.iter().all(|a| !matches!(
+            a,
+            AccionSync::Subir { .. } | AccionSync::CrearCarpetaRemota { .. }
+        )),
+        "acciones: {:?}",
+        plan.acciones
+    );
+    assert!(plan.avisos.iter().any(|a| a.contains("solo lectura")));
+
+    let (_, resultado) = ejecutar_perfil(&cliente, &solo_lectura, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap();
+    assert!(
+        resultado.ejecucion.errores.is_empty(),
+        "errores: {:?}",
+        resultado.ejecucion.errores
+    );
+    assert_eq!(resultado.ejecucion.subidos, 0);
+    assert_eq!(resultado.ejecucion.descargados, 1);
+    assert_eq!(
+        fs::read(local.path().join("remoto/guia.md")).unwrap(),
+        b"guia remota"
+    );
+    assert_eq!(
+        fs::read(local.path().join("carpeta_local/nuevo.txt")).unwrap(),
+        b"contenido"
+    );
+    assert_eq!(
+        fs::read(local.path().join("suelto.txt")).unwrap(),
+        b"suelto"
+    );
+
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "remoto/guia.md"),
+        Some(b"guia remota".to_vec())
+    );
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "carpeta_local/nuevo.txt")
+        .is_none());
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "suelto.txt")
+        .is_none());
+    assert!(juguete
+        .peticiones()
+        .iter()
+        .all(|(metodo, _)| metodo == "GET"));
+}
