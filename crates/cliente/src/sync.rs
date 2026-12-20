@@ -232,6 +232,12 @@ fn es_metadato_del_servidor(ruta: &str) -> bool {
         .any(|segmento| segmento == ".atenea")
 }
 
+fn tiene_componente_oculto(ruta: &str) -> bool {
+    normalizar_ruta_relativa(ruta)
+        .split('/')
+        .any(|segmento| segmento.starts_with('.'))
+}
+
 fn es_temporal(ruta: &str) -> bool {
     normalizar_ruta_relativa(ruta)
         .split('/')
@@ -301,6 +307,9 @@ fn recorrer_local(
         } else {
             format!("{relativa}/{nombre}")
         };
+        if tiene_componente_oculto(&rel) {
+            continue;
+        }
         let ruta_disco = raiz.join(&rel);
         let metadatos = match fs::symlink_metadata(&ruta_disco) {
             Ok(m) => m,
@@ -350,6 +359,7 @@ pub fn instantanea_remota(
     for elemento in &manifiesto.elementos {
         let ruta = normalizar_ruta_relativa(&elemento.ruta);
         if ruta.is_empty()
+            || tiene_componente_oculto(&ruta)
             || es_metadato_del_servidor(&ruta)
             || es_copia_de_conflicto(&ruta)
             || evaluador.ignorar(&ruta)
@@ -1189,6 +1199,73 @@ pub async fn ejecutar_plan(
     })
 }
 
+fn dispositivo_de_perfil(perfil: &PerfilSync) -> Option<String> {
+    perfil
+        .dispositivo
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+async fn dispositivo_actual(
+    cliente: &Cliente,
+    perfil: &PerfilSync,
+) -> Result<Option<String>, ErrorCliente> {
+    if let Some(id) = dispositivo_de_perfil(perfil) {
+        return Ok(Some(id));
+    }
+    let quien = match cliente.quien().await {
+        Ok(quien) => quien,
+        Err(error) if error.es_no_disponible() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(quien
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            quien
+                .sujeto
+                .strip_prefix("dispositivo:")
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        }))
+}
+
+fn perfil_remoto_para<'a>(
+    perfiles: &'a [PerfilSync],
+    espacio: &str,
+    dispositivo: Option<&str>,
+) -> Option<&'a PerfilSync> {
+    let espacio = espacio.trim();
+    let dispositivo_local = dispositivo.map(str::trim).filter(|id| !id.is_empty());
+    perfiles.iter().find(|remoto| {
+        if remoto.espacio.trim() != espacio {
+            return false;
+        }
+        let dispositivo_remoto = remoto
+            .dispositivo
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                ["dispositivo_id", "dispositivoId"]
+                    .iter()
+                    .find_map(|clave| remoto.extra.get(*clave).and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+            });
+        match (dispositivo_local, dispositivo_remoto) {
+            (Some(local), Some(remoto)) => local == remoto,
+            _ => true,
+        }
+    })
+}
+
 /// Prepara el plan de un perfil: pide el manifiesto al servidor, escanea la carpeta local y
 /// calcula el diff. Si el servidor aún no expone espacios, devuelve un plan vacío con aviso.
 pub async fn planificar_perfil(
@@ -1212,7 +1289,46 @@ pub async fn planificar_perfil(
             perfil.nombre
         )));
     }
-    let evaluador = EvaluadorIgnorar::nuevo(&perfil.ignorar);
+
+    let perfiles_remotos = cliente.perfiles_sync().await?;
+    let perfil_remoto = if perfiles_remotos.disponible {
+        let hay_del_espacio = perfiles_remotos
+            .perfiles
+            .iter()
+            .any(|remoto| remoto.espacio.trim() == perfil.espacio.trim());
+        let dispositivo = if hay_del_espacio {
+            dispositivo_actual(cliente, perfil).await?
+        } else {
+            dispositivo_de_perfil(perfil)
+        };
+        perfil_remoto_para(
+            &perfiles_remotos.perfiles,
+            &perfil.espacio,
+            dispositivo.as_deref(),
+        )
+    } else {
+        None
+    };
+    if perfil_remoto
+        .map(|remoto| !perfil_activo(remoto))
+        .unwrap_or(false)
+    {
+        return Ok(PlanSync {
+            disponible: true,
+            avisos: vec![format!(
+                "El perfil «{}» está inactivo en el servidor; no se sincroniza.",
+                perfil.nombre
+            )],
+            ..PlanSync::default()
+        });
+    }
+    let solo_lectura = perfil_solo_lectura(perfil)
+        || perfil_remoto.map(perfil_solo_lectura).unwrap_or(false);
+    let mut patrones = perfil.ignorar.clone();
+    if let Some(remoto) = perfil_remoto {
+        patrones.extend(remoto.ignorar.iter().cloned());
+    }
+    let evaluador = EvaluadorIgnorar::nuevo(&patrones);
     let respuesta = cliente.manifiesto_espacio(&perfil.espacio).await?;
     if !respuesta.disponible {
         return Ok(PlanSync {
@@ -1230,7 +1346,7 @@ pub async fn planificar_perfil(
     if let Some(aviso) = respuesta.aviso {
         plan.avisos.push(aviso);
     }
-    if perfil_solo_lectura(perfil) {
+    if solo_lectura {
         let antes = plan.acciones.len();
         plan.acciones.retain(|accion| {
             !matches!(

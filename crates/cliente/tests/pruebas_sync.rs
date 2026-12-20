@@ -10,7 +10,7 @@ use std::fs;
 
 use atenea_contrato::PerfilSync;
 use atenea_cliente::sync::{ejecutar_perfil, planificar_perfil, AccionSync, EvaluadorIgnorar};
-use atenea_cliente::{CacheLocal, Cliente};
+use atenea_cliente::{CacheLocal, Cliente, ErrorCliente};
 use comun::Juguete;
 
 fn clave_de(juguete: &Juguete) -> String {
@@ -195,17 +195,26 @@ async fn sincronizacion_selectiva_por_espacio_con_ignorar() {
 }
 
 #[tokio::test]
-async fn conflicto_guarda_copia_sin_destruir_y_senala_git() {
+async fn conflicto_guarda_copia_sin_destruir_y_respeta_ocultos() {
     let juguete = Juguete::levantar().await;
     juguete.poner_archivo_espacio("e_conflictos", "documentos/guia.md", b"remoto v1");
-    juguete.poner_archivo_espacio("e_conflictos", ".git/config", b"git v1");
+    juguete.poner_archivo_espacio("e_conflictos", "configuracion/config", b"config remota v1");
+    juguete.poner_archivo_espacio("e_conflictos", ".git/config", b"git remoto v1");
+    juguete.poner_archivo_espacio("e_conflictos", ".env", b"SECRETO=remoto");
+    juguete.poner_archivo_espacio("e_conflictos", ".oculto/remoto.txt", b"oculto remoto");
 
     let local = tempfile::tempdir().unwrap();
+    fs::create_dir_all(local.path().join(".git")).unwrap();
+    fs::create_dir_all(local.path().join(".cache")).unwrap();
+    fs::write(local.path().join(".git/config"), b"git local v1").unwrap();
+    fs::write(local.path().join(".env"), b"LOCAL=env").unwrap();
+    fs::write(local.path().join(".cache/estado"), b"cache local").unwrap();
+
     let perfil = perfil("perfil-conflictos", "e_conflictos", local.path(), Vec::new());
     let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
     let cache = CacheLocal::en_memoria().unwrap();
 
-    // Primera sincronización: baja los dos archivos.
+    // Primera sincronización: solo baja los archivos visibles; los ocultos no se tocan.
     let (_, primero) = ejecutar_perfil(&cliente, &perfil, &HashMap::new(), false, "portatil")
         .await
         .unwrap();
@@ -214,40 +223,73 @@ async fn conflicto_guarda_copia_sin_destruir_y_senala_git() {
         "errores: {:?}",
         primero.ejecucion.errores
     );
-    assert_eq!(fs::read(local.path().join("documentos/guia.md")).unwrap(), b"remoto v1");
-    assert_eq!(fs::read(local.path().join(".git/config")).unwrap(), b"git v1");
+    assert_eq!(
+        fs::read(local.path().join("documentos/guia.md")).unwrap(),
+        b"remoto v1"
+    );
+    assert_eq!(
+        fs::read(local.path().join("configuracion/config")).unwrap(),
+        b"config remota v1"
+    );
+    assert_eq!(
+        fs::read(local.path().join(".git/config")).unwrap(),
+        b"git local v1"
+    );
+    assert_eq!(
+        fs::read(local.path().join(".env")).unwrap(),
+        b"LOCAL=env"
+    );
+    assert!(!local.path().join(".oculto/remoto.txt").exists());
+    assert_eq!(
+        juguete.archivo_espacio("e_conflictos", ".git/config"),
+        Some(b"git remoto v1".to_vec())
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_conflictos", ".env"),
+        Some(b"SECRETO=remoto".to_vec())
+    );
+    assert!(juguete
+        .archivo_espacio("e_conflictos", ".cache/estado")
+        .is_none());
     cache.guardar_estados(&primero.estados).unwrap();
 
-    // Los dos lados cambian.
+    // Los dos lados cambian lo visible; lo oculto sigue sin entrar en el plan.
     fs::write(local.path().join("documentos/guia.md"), b"local v2").unwrap();
-    fs::write(local.path().join(".git/config"), b"local git v2").unwrap();
+    fs::write(
+        local.path().join("configuracion/config"),
+        b"config local v2",
+    )
+    .unwrap();
+    fs::write(local.path().join(".git/config"), b"git local v2").unwrap();
     juguete.poner_archivo_espacio("e_conflictos", "documentos/guia.md", b"remoto v2");
-    juguete.poner_archivo_espacio("e_conflictos", ".git/config", b"git v2");
+    juguete.poner_archivo_espacio(
+        "e_conflictos",
+        "configuracion/config",
+        b"config remota v2",
+    );
+    juguete.poner_archivo_espacio("e_conflictos", ".git/config", b"git remoto v2");
 
     let estado = cache.cargar_estado(&perfil.id).unwrap();
     let plan = planificar_perfil(&cliente, &perfil, &estado).await.unwrap();
     assert_eq!(plan.conflictos, 2);
-    assert_eq!(plan.conflictos_en_git, 1);
-    assert!(
-        plan.avisos.iter().any(|a| a.contains(".git")),
-        "avisos: {:?}",
-        plan.avisos
-    );
+    assert_eq!(plan.conflictos_en_git, 0);
     assert_eq!(plan.acciones.len(), 2);
-    assert!(matches!(
-        &plan.acciones[0],
-        AccionSync::Conflicto { en_git: true, .. }
-    ));
+    assert!(plan
+        .acciones
+        .iter()
+        .all(|accion| !accion.ruta().starts_with('.')));
 
-    // Simulación: detecta el conflicto pero no escribe nada.
-    let (_, simulada) = ejecutar_perfil(&cliente, &perfil, &estado, true, "portatil").await.unwrap();
+    // Simulación: detecta los conflictos pero no escribe nada.
+    let (_, simulada) = ejecutar_perfil(&cliente, &perfil, &estado, true, "portatil")
+        .await
+        .unwrap();
     assert_eq!(simulada.ejecucion.conflictos.len(), 2);
     assert_eq!(
         fs::read(local.path().join("documentos/guia.md")).unwrap(),
         b"local v2"
     );
 
-    // Ejecución real: el servidor manda y la copia local se guarda como conflicto.
+    // Ejecución real: el servidor manda en lo visible y la copia local se guarda como conflicto.
     let (_, resuelto) = ejecutar_perfil(&cliente, &perfil, &estado, false, "portatil")
         .await
         .unwrap();
@@ -258,22 +300,28 @@ async fn conflicto_guarda_copia_sin_destruir_y_senala_git() {
     );
     assert_eq!(resuelto.ejecucion.conflictos.len(), 2);
     assert_eq!(
-        resuelto
-            .ejecucion
-            .conflictos
-            .iter()
-            .filter(|c| c.en_git)
-            .count(),
-        1
-    );
-    assert_eq!(
         fs::read(local.path().join("documentos/guia.md")).unwrap(),
         b"remoto v2"
     );
     assert_eq!(
-        fs::read(local.path().join(".git/config")).unwrap(),
-        b"git v2"
+        fs::read(local.path().join("configuracion/config")).unwrap(),
+        b"config remota v2"
     );
+    assert_eq!(
+        fs::read(local.path().join(".git/config")).unwrap(),
+        b"git local v2"
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_conflictos", ".git/config"),
+        Some(b"git remoto v2".to_vec())
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_conflictos", ".env"),
+        Some(b"SECRETO=remoto".to_vec())
+    );
+    assert!(juguete
+        .archivo_espacio("e_conflictos", ".cache/estado")
+        .is_none());
 
     let copia_guia: Vec<_> = fs::read_dir(local.path().join("documentos"))
         .unwrap()
@@ -287,16 +335,16 @@ async fn conflicto_guarda_copia_sin_destruir_y_senala_git() {
         b"local v2"
     );
 
-    let copia_git: Vec<_> = fs::read_dir(local.path().join(".git"))
+    let copia_config: Vec<_> = fs::read_dir(local.path().join("configuracion"))
         .unwrap()
         .filter_map(Result::ok)
         .map(|e| e.file_name().to_string_lossy().to_string())
         .filter(|n| n.starts_with("config.sync-conflict-"))
         .collect();
-    assert_eq!(copia_git.len(), 1, "copias git: {copia_git:?}");
+    assert_eq!(copia_config.len(), 1, "copias config: {copia_config:?}");
     assert_eq!(
-        fs::read(local.path().join(".git").join(&copia_git[0])).unwrap(),
-        b"local git v2"
+        fs::read(local.path().join("configuracion").join(&copia_config[0])).unwrap(),
+        b"config local v2"
     );
 
     // El estado deja el conflicto resuelto y no se repite en la siguiente pasada.
@@ -511,4 +559,241 @@ async fn perfil_de_solo_lectura_descarga_pero_no_muta_el_servidor() {
         .peticiones()
         .iter()
         .all(|(metodo, _)| metodo == "GET"));
+}
+
+#[tokio::test]
+async fn perfil_remoto_inactivo_no_sincroniza_ni_pide_manifiesto() {
+    let juguete = Juguete::levantar().await;
+    juguete.poner_archivo_espacio("e_proyectos", "remoto.txt", b"remoto");
+    juguete.poner_perfil_remoto(serde_json::json!({
+        "dispositivo_id": "disp_1",
+        "espacio_id": "e_proyectos",
+        "espacio": "e_proyectos",
+        "activo": false,
+        "ignorar": [],
+        "solo_lectura": false,
+    }));
+    let local = tempfile::tempdir().unwrap();
+    fs::write(local.path().join("nuevo.txt"), b"local-nuevo").unwrap();
+    let perfil = perfil("perfil-remoto-inactivo", "e_proyectos", local.path(), Vec::new());
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let (plan, resultado) = ejecutar_perfil(&cliente, &perfil, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap();
+    assert!(plan.disponible);
+    assert!(plan.acciones.is_empty(), "acciones: {:?}", plan.acciones);
+    assert!(resultado.ejecucion.acciones.is_empty());
+    assert!(resultado.ejecucion.avisos.iter().any(|a| a.contains("inactivo")));
+    assert!(resultado.ejecucion.errores.is_empty());
+    assert_eq!(
+        fs::read(local.path().join("nuevo.txt")).unwrap(),
+        b"local-nuevo"
+    );
+    assert!(!local.path().join("remoto.txt").exists());
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "nuevo.txt")
+        .is_none());
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "remoto.txt"),
+        Some(b"remoto".to_vec())
+    );
+    let peticiones = juguete.peticiones();
+    assert!(peticiones
+        .iter()
+        .any(|(metodo, ruta)| metodo == "GET" && ruta == "/api/v1/archivos/sync/perfiles"));
+    assert!(peticiones
+        .iter()
+        .all(|(_, ruta)| !ruta.contains("/manifiesto")));
+}
+
+#[tokio::test]
+async fn perfil_remoto_de_solo_lectura_descarga_pero_no_muta_el_servidor() {
+    let juguete = Juguete::levantar().await;
+    juguete.poner_archivo_espacio("e_proyectos", "remoto.txt", b"remoto");
+    // Perfiles de otro dispositivo u otro espacio no deben imponerse a este perfil.
+    juguete.poner_perfil_remoto(serde_json::json!({
+        "dispositivo_id": "disp_2",
+        "espacio_id": "e_proyectos",
+        "espacio": "e_proyectos",
+        "activo": true,
+        "ignorar": [],
+        "solo_lectura": false,
+    }));
+    juguete.poner_perfil_remoto(serde_json::json!({
+        "dispositivo_id": "disp_1",
+        "espacio_id": "e_documentos",
+        "espacio": "e_documentos",
+        "activo": false,
+        "ignorar": [],
+        "solo_lectura": false,
+    }));
+    juguete.poner_perfil_remoto(serde_json::json!({
+        "dispositivo_id": "disp_1",
+        "espacio_id": "e_proyectos",
+        "espacio": "e_proyectos",
+        "activo": true,
+        "ignorar": [],
+        "solo_lectura": true,
+    }));
+    let local = tempfile::tempdir().unwrap();
+    fs::write(local.path().join("nuevo.txt"), b"local-nuevo").unwrap();
+    let mut perfil = perfil("perfil-remoto-ro", "e_proyectos", local.path(), Vec::new());
+    perfil.dispositivo = Some("disp_1".to_string());
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let (plan, resultado) = ejecutar_perfil(&cliente, &perfil, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap();
+    assert!(
+        plan.acciones.iter().all(|a| !matches!(
+            a,
+            AccionSync::Subir { .. } | AccionSync::CrearCarpetaRemota { .. }
+        )),
+        "acciones: {:?}",
+        plan.acciones
+    );
+    assert!(resultado.ejecucion.errores.is_empty());
+    assert_eq!(resultado.ejecucion.descargados, 1);
+    assert_eq!(resultado.ejecucion.subidos, 0);
+    assert!(resultado
+        .ejecucion
+        .avisos
+        .iter()
+        .any(|a| a.contains("solo lectura")));
+    assert_eq!(
+        fs::read(local.path().join("remoto.txt")).unwrap(),
+        b"remoto"
+    );
+    assert_eq!(
+        fs::read(local.path().join("nuevo.txt")).unwrap(),
+        b"local-nuevo"
+    );
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "nuevo.txt")
+        .is_none());
+}
+
+#[tokio::test]
+async fn exclusiones_locales_y_remotas_se_unen_para_no_sobrescribir_remotos() {
+    let juguete = Juguete::levantar().await;
+    juguete.poner_archivo_espacio("e_proyectos", "privado-importante.txt", b"ORIGINAL-SERVIDOR");
+    juguete.poner_archivo_espacio("e_proyectos", "remoto/r.txt", b"ORIGINAL-REMOTO");
+    juguete.poner_perfil_remoto(serde_json::json!({
+        "dispositivo_id": "disp_1",
+        "espacio_id": "e_proyectos",
+        "espacio": "e_proyectos",
+        "activo": true,
+        "ignorar": ["privado-importante.txt", "remoto/*"],
+        "solo_lectura": false,
+    }));
+    let local = tempfile::tempdir().unwrap();
+    fs::write(local.path().join("privado-importante.txt"), b"LOCAL-PISA").unwrap();
+    fs::write(local.path().join("local-ignorado.txt"), b"LOCAL-IGNORADO").unwrap();
+    fs::write(local.path().join("nuevo.txt"), b"local-nuevo").unwrap();
+    let perfil = perfil(
+        "perfil-union",
+        "e_proyectos",
+        local.path(),
+        vec!["local-ignorado.txt".to_string()],
+    );
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let (_, resultado) = ejecutar_perfil(&cliente, &perfil, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap();
+    assert!(
+        resultado.ejecucion.errores.is_empty(),
+        "errores: {:?}",
+        resultado.ejecucion.errores
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "privado-importante.txt"),
+        Some(b"ORIGINAL-SERVIDOR".to_vec())
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "remoto/r.txt"),
+        Some(b"ORIGINAL-REMOTO".to_vec())
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "nuevo.txt"),
+        Some(b"local-nuevo".to_vec())
+    );
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "local-ignorado.txt")
+        .is_none());
+    assert_eq!(
+        fs::read(local.path().join("privado-importante.txt")).unwrap(),
+        b"LOCAL-PISA"
+    );
+    assert_eq!(
+        fs::read(local.path().join("local-ignorado.txt")).unwrap(),
+        b"LOCAL-IGNORADO"
+    );
+    assert!(!local.path().join("remoto/r.txt").exists());
+}
+
+#[tokio::test]
+async fn error_real_al_leer_perfil_remoto_no_realiza_escrituras() {
+    let juguete = Juguete::levantar().await;
+    juguete.con_error_perfiles(Some(500));
+    juguete.poner_archivo_espacio("e_proyectos", "remoto.txt", b"remoto");
+    let local = tempfile::tempdir().unwrap();
+    fs::write(local.path().join("nuevo.txt"), b"local-nuevo").unwrap();
+    let perfil = perfil("perfil-error", "e_proyectos", local.path(), Vec::new());
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let error = ejecutar_perfil(&cliente, &perfil, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, ErrorCliente::Http { estado: 500, .. }),
+        "error: {error:?}"
+    );
+    assert!(!local.path().join("remoto.txt").exists());
+    assert_eq!(
+        fs::read(local.path().join("nuevo.txt")).unwrap(),
+        b"local-nuevo"
+    );
+    assert!(juguete
+        .archivo_espacio("e_proyectos", "nuevo.txt")
+        .is_none());
+    assert!(juguete
+        .peticiones()
+        .iter()
+        .all(|(metodo, _)| metodo == "GET"));
+    assert!(juguete
+        .peticiones()
+        .iter()
+        .any(|(metodo, ruta)| metodo == "GET" && ruta == "/api/v1/archivos/sync/perfiles"));
+}
+
+#[tokio::test]
+async fn sin_soporte_de_perfiles_remotos_sincroniza_solo_con_los_locales() {
+    let juguete = Juguete::levantar().await;
+    juguete.con_perfiles(false);
+    juguete.poner_archivo_espacio("e_proyectos", "remoto.txt", b"remoto");
+    let local = tempfile::tempdir().unwrap();
+    fs::write(local.path().join("nuevo.txt"), b"local-nuevo").unwrap();
+    let perfil = perfil("perfil-compat", "e_proyectos", local.path(), Vec::new());
+    let cliente = Cliente::nuevo(&juguete.url, Some(&clave_de(&juguete))).unwrap();
+
+    let (_, resultado) = ejecutar_perfil(&cliente, &perfil, &HashMap::new(), false, "portatil")
+        .await
+        .unwrap();
+    assert!(
+        resultado.ejecucion.errores.is_empty(),
+        "errores: {:?}",
+        resultado.ejecucion.errores
+    );
+    assert_eq!(resultado.ejecucion.descargados, 1);
+    assert_eq!(resultado.ejecucion.subidos, 1);
+    assert_eq!(
+        fs::read(local.path().join("remoto.txt")).unwrap(),
+        b"remoto"
+    );
+    assert_eq!(
+        juguete.archivo_espacio("e_proyectos", "nuevo.txt"),
+        Some(b"local-nuevo".to_vec())
+    );
 }
