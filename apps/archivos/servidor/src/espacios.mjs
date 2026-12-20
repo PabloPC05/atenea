@@ -120,6 +120,47 @@ function excluidaCadena(rutaRel, exclusiones, ignorar = []) {
   return false;
 }
 
+/** Una ruta con algún tramo que empieza por `.` queda fuera del manifiesto y no se toca por la API de espacios. */
+function esRutaOculta(rutaRel) {
+  return rutaRel.split("/").some((trozo) => trozo.trim().startsWith("."));
+}
+
+/** Un nombre crudo (antes de sanearlo) que intenta guardar algo oculto en algún tramo. */
+function esNombreOculto(nombreCrudo) {
+  return String(nombreCrudo ?? "")
+    .split(/[\\/]/)
+    .some((trozo) => trozo.trim().startsWith("."));
+}
+
+function rechazarRutaOculta(rutaRel) {
+  if (esRutaOculta(rutaRel)) {
+    throw malPeticion(`«${rutaRel}» es una ruta oculta: no se expone en el manifiesto ni se puede cambiar por la API de espacios.`);
+  }
+}
+
+/** ¿La carpeta abierta tiene dentro algo que el manifiesto no enseña (oculto, excluido o ignorado por el perfil)? */
+function subarbolProtegido(carpetaAbierta, relDir, exclusiones, ignorar) {
+  for (const entrada of carpetaAbierta.entradas()) {
+    if (entrada.name.startsWith(".")) return true;
+    const relHija = unirRuta(relDir, entrada.name);
+    if (excluida(relHija, exclusiones, ignorar) || excluidaCadena(relHija, exclusiones, ignorar)) return true;
+    if (entrada.isSymbolicLink()) continue;
+    if (!entrada.isDirectory()) continue;
+    let sub;
+    try {
+      sub = carpetaAbierta.subcarpeta(entrada.name);
+    } catch {
+      return true;
+    }
+    try {
+      if (subarbolProtegido(sub, relHija, exclusiones, ignorar)) return true;
+    } finally {
+      closeSync(sub.fd);
+    }
+  }
+  return false;
+}
+
 /** Los patrones de un perfil guardado (`ignorar_json`) como lista de textos. */
 function ignorarDeFila(fila) {
   if (!fila) return [];
@@ -171,8 +212,25 @@ export function crearEspacios({ config, indice, operaciones }) {
 
   const publica = (e) => ({ id: e.id, nombre: e.nombre, indexarIds: e.indexarIds, soloLectura: e.soloLectura });
 
-  const asegurarEscritura = (espacio) => {
+  const reglasDePerfil = (espacio, dispositivo) => {
+    if (dispositivo === null || dispositivo === undefined || dispositivo === "") {
+      return { inactivo: false, soloLectura: false, ignorar: [] };
+    }
+    const perfil = perfilDe(validarDispositivo(dispositivo), espacio.id);
+    if (!perfil) return { inactivo: false, soloLectura: false, ignorar: [] };
+    return { inactivo: !perfil.activo, soloLectura: perfil.solo_lectura, ignorar: perfil.ignorar };
+  };
+
+  const asegurarEscritura = (espacio, dispositivo = null) => {
     if (espacio.soloLectura) throw sinPermiso(`El espacio «${espacio.id}» es de solo lectura.`);
+    const reglas = reglasDePerfil(espacio, dispositivo);
+    if (reglas.inactivo) {
+      throw sinPermiso(`El perfil del dispositivo «${dispositivo}» para el espacio «${espacio.id}» está inactivo.`);
+    }
+    if (reglas.soloLectura) {
+      throw sinPermiso(`El perfil del dispositivo «${dispositivo}» para el espacio «${espacio.id}» es de solo lectura.`);
+    }
+    return reglas;
   };
 
   /** La carpeta de un espacio, abierta y comprobada (con sus tramos creados si `crear`). */
@@ -218,6 +276,7 @@ export function crearEspacios({ config, indice, operaciones }) {
   function listar(id, rutaCruda = "") {
     const espacio = obtener(id);
     const rel = limpiarRuta(rutaCruda ?? "");
+    rechazarRutaOculta(rel);
     if (excluidaCadena(rel, espacio.exclusiones)) throw noEsta(`No existe la carpeta «${rel}».`);
     const abierta = abrirCarpetaDentro(espacio.raiz, rel);
     try {
@@ -253,6 +312,7 @@ export function crearEspacios({ config, indice, operaciones }) {
     const espacio = obtener(id);
     const rel = limpiarRuta(rutaCruda ?? "");
     if (rel === "") throw malPeticion("La carpeta raíz no es un documento.");
+    rechazarRutaOculta(rel);
     if (excluidaCadena(rel, espacio.exclusiones)) throw noEsta(`No existe el archivo «${rel}».`);
     const enDisco = rutaEnDisco(espacio.raiz, rel);
     if (!enDisco) throw noEsta(`No existe el archivo «${rel}».`);
@@ -261,13 +321,14 @@ export function crearEspacios({ config, indice, operaciones }) {
   }
 
   /** Copia el temporal de la subida al destino de forma atómica (temporal en la misma carpeta y `rename`). */
-  function subir(id, rutaCruda, temporal) {
+  function subir(id, rutaCruda, temporal, { dispositivo = null } = {}) {
     const espacio = obtener(id);
-    asegurarEscritura(espacio);
+    const reglas = asegurarEscritura(espacio, dispositivo);
     if (!temporal) throw malPeticion("No ha llegado ningún cuerpo que subir.");
     const rel = limpiarRuta(rutaCruda ?? "");
     if (rel === "") throw malPeticion("Dime la ruta del archivo que subir.");
-    if (excluidaCadena(rel, espacio.exclusiones)) throw malPeticion(`Esa ruta está excluida del espacio «${espacio.id}».`);
+    rechazarRutaOculta(rel);
+    if (excluidaCadena(rel, espacio.exclusiones, reglas.ignorar)) throw malPeticion(`Esa ruta está excluida del espacio «${espacio.id}».`);
     const nombre = nombreDe(rel);
     const carpetaRel = carpetaDe(rel);
     const padre = abrirCarpeta(espacio.raiz, carpetaRel, { crear: true });
@@ -315,19 +376,26 @@ export function crearEspacios({ config, indice, operaciones }) {
     }
   }
 
-  function crearCarpeta(id, { ruta: rutaCruda, carpeta: carpetaCruda = null, nombre: nombreCrudo = null }) {
+  function crearCarpeta(id, { ruta: rutaCruda, carpeta: carpetaCruda = null, nombre: nombreCrudo = null }, { dispositivo = null } = {}) {
     const espacio = obtener(id);
-    asegurarEscritura(espacio);
+    const reglas = asegurarEscritura(espacio, dispositivo);
     let rel;
-    if (rutaCruda !== undefined && rutaCruda !== null && String(rutaCruda).trim() !== "") rel = limpiarRuta(rutaCruda);
-    else {
+    if (rutaCruda !== undefined && rutaCruda !== null && String(rutaCruda).trim() !== "") {
+      rel = limpiarRuta(rutaCruda);
+      rechazarRutaOculta(rel);
+    } else {
       const base = limpiarRuta(carpetaCruda ?? "");
+      rechazarRutaOculta(base);
+      if (esNombreOculto(nombreCrudo)) {
+        throw malPeticion(`«${nombreCrudo}» es un nombre oculto: no se renombra ni se puede crear por la API de espacios.`);
+      }
       const nombre = sanearNombre(nombreCrudo ?? "");
       if (!nombre) throw malPeticion("Hace falta un nombre para la carpeta.");
       rel = unirRuta(base, nombre);
     }
     if (rel === "") throw malPeticion("La carpeta raíz ya existe.");
-    if (excluidaCadena(rel, espacio.exclusiones)) throw malPeticion(`Esa ruta está excluida del espacio «${espacio.id}».`);
+    rechazarRutaOculta(rel);
+    if (excluidaCadena(rel, espacio.exclusiones, reglas.ignorar)) throw malPeticion(`Esa ruta está excluida del espacio «${espacio.id}».`);
     const padre = abrirCarpeta(espacio.raiz, carpetaDe(rel), { crear: true });
     try {
       const nombre = sanearNombre(nombreDe(rel));
@@ -344,14 +412,16 @@ export function crearEspacios({ config, indice, operaciones }) {
     }
   }
 
-  function mover(id, { de: deCrudo, a: aCrudo }) {
+  function mover(id, { de: deCrudo, a: aCrudo }, { dispositivo = null } = {}) {
     const espacio = obtener(id);
-    asegurarEscritura(espacio);
+    const reglas = asegurarEscritura(espacio, dispositivo);
     const de = limpiarRuta(deCrudo ?? "");
     const a = limpiarRuta(aCrudo ?? "");
     if (de === "" || a === "") throw malPeticion("Dime la ruta de origen y la de destino.");
-    if (excluidaCadena(de, espacio.exclusiones)) throw noEsta(`No existe «${de}».`);
-    if (excluidaCadena(a, espacio.exclusiones)) throw malPeticion(`Esa ruta está excluida del espacio «${espacio.id}».`);
+    rechazarRutaOculta(de);
+    rechazarRutaOculta(a);
+    if (excluidaCadena(de, espacio.exclusiones, reglas.ignorar)) throw noEsta(`No existe «${de}».`);
+    if (excluidaCadena(a, espacio.exclusiones, reglas.ignorar)) throw malPeticion(`Esa ruta está excluida del espacio «${espacio.id}».`);
     if (de !== a && a.startsWith(`${de}/`)) throw malPeticion("No se puede mover una carpeta dentro de sí misma.");
     if (de === a) return { de, ruta: a, espacio: espacio.id };
     const padreOrigen = abrirCarpetaDentro(espacio.raiz, carpetaDe(de));
@@ -359,6 +429,16 @@ export function crearEspacios({ config, indice, operaciones }) {
       const info = padreOrigen.info(nombreDe(de));
       if (info === null) throw noEsta(`No existe «${de}».`);
       if (info.esEnlace) throw malPeticion(`«${de}» es un enlace simbólico: no es un documento del espacio.`);
+      if (info.esCarpeta) {
+        const sub = padreOrigen.subcarpeta(nombreDe(de));
+        try {
+          if (subarbolProtegido(sub, de, espacio.exclusiones, reglas.ignorar)) {
+            throw malPeticion(`«${de}» contiene rutas protegidas y no se puede mover.`);
+          }
+        } finally {
+          closeSync(sub.fd);
+        }
+      }
       const padreDestino = abrirCarpeta(espacio.raiz, carpetaDe(a), { crear: true });
       try {
         const nombreDestino = sanearNombre(nombreDe(a));
@@ -374,20 +454,30 @@ export function crearEspacios({ config, indice, operaciones }) {
     }
   }
 
-  function borrar(id, rutaCruda) {
+  function borrar(id, rutaCruda, { dispositivo = null } = {}) {
     const espacio = obtener(id);
-    asegurarEscritura(espacio);
+    const reglas = asegurarEscritura(espacio, dispositivo);
     const rel = limpiarRuta(rutaCruda ?? "");
     if (rel === "") throw malPeticion("No se puede borrar la raíz del espacio.");
-    if (excluidaCadena(rel, espacio.exclusiones)) throw noEsta(`No existe «${rel}».`);
+    rechazarRutaOculta(rel);
+    if (excluidaCadena(rel, espacio.exclusiones, reglas.ignorar)) throw noEsta(`No existe «${rel}».`);
     const padre = abrirCarpetaDentro(espacio.raiz, carpetaDe(rel));
     try {
       const nombre = nombreDe(rel);
       const info = padre.info(nombre);
       if (info === null) throw noEsta(`No existe «${rel}».`);
       if (info.esEnlace) throw malPeticion(`«${rel}» es un enlace simbólico: no es un documento del espacio.`);
-      if (info.esCarpeta) rmSync(padre.en(nombre), { recursive: true, force: true });
-      else rmSync(padre.en(nombre), { force: true });
+      if (info.esCarpeta) {
+        const sub = padre.subcarpeta(nombre);
+        try {
+          if (subarbolProtegido(sub, rel, espacio.exclusiones, reglas.ignorar)) {
+            throw malPeticion(`«${rel}» contiene rutas protegidas y no se puede borrar.`);
+          }
+        } finally {
+          closeSync(sub.fd);
+        }
+        rmSync(padre.en(nombre), { recursive: true, force: true });
+      } else rmSync(padre.en(nombre), { force: true });
       return { ruta: rel, borrado: true, espacio: espacio.id };
     } finally {
       closeSync(padre.fd);

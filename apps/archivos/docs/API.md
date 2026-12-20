@@ -394,6 +394,15 @@ espacios con `indexarIds: false` no escriben en la base de IDs `f_…` ni genera
 | `DELETE` | `/espacios/:espacio/borrar?ruta=` | `gestionar` | Borra un archivo o una carpeta entera. **403** si el espacio es de solo lectura. |
 | `GET` | `/espacios/:espacio/manifiesto?desde=&dispositivo=` | `leer` | El inventario ligero de archivos y carpetas visibles: `{ espacio, generadoEn, entradas: [{ ruta, tipo, tamano, modificadoMs, huella? }] }`. Aplica las exclusiones del espacio y las reglas `ignorar` del perfil del dispositivo indicado (o del propio sujeto `dispositivo:<id>`). `desde` (ms epoch) deja solo lo modificado en ese momento o después. `huella` es una huella ligera de tamaño y fecha (no un sha256). |
 
+En las rutas de mutación de un espacio (`subir`, `carpeta`, `mover`, `borrar`), si el sujeto es `dispositivo:<id>`
+se aplican también las reglas de su perfil para ese espacio: un perfil inactivo o `solo_lectura: true` rechaza la
+escritura con **403**, y las rutas ignoradas por el perfil (o con un ancestro ignorado) se rechazan igual que las
+exclusiones del espacio. El destino de un movimiento también tiene que estar permitido, y no se puede borrar ni mover
+una carpeta que contenga rutas ignoradas, excluidas u ocultas. Las rutas ocultas (cualquier tramo que empiece por `.`)
+se rechazan explícitamente con **400** en las rutas de espacios, tanto de lectura como de escritura, en lugar de
+saneárselas o renombrarlas, porque el manifiesto no las expone. La Bóveda sigue funcionando igual a través de sus rutas
+propias; los endpoints de espacios no cambian su comportamiento.
+
 Las entradas del manifiesto respetan los patrones con estilo `.stignore`:
 
 - Un patrón sin `/` (como `node_modules` o `target`) coincide con cualquier tramo de la ruta y excluye esa carpeta y todo
@@ -414,7 +423,7 @@ Cada dispositivo puede tener un perfil por espacio en la tabla `perfiles_sync` d
 | Método | Ruta | Permiso | Qué hace |
 |---|---|---|---|
 | `GET` | `/sync/perfiles?dispositivo=` | `leer` (y `gestionar` para ver todos) | Devuelve `{ perfiles: [{ dispositivo_id, espacio_id, espacio, activo, ignorar, ignorar_json, solo_lectura, actualizado_en }] }`. Un sujeto `dispositivo:<id>` solo consulta los suyos (aunque pida otro en la consulta); una sesión con `gestionar` ve todos o filtra con `?dispositivo=`. |
-| `PUT` | `/sync/perfiles/:dispositivoId` | `gestionar` | Guarda qué espacios sincroniza el dispositivo y sus reglas `ignorar`. Acepta `{ espacios: [{ espacio, activo?, ignorar?, solo_lectura? }] }` (o `perfiles`), `{ espacios: ["proyectos", ...], ignorar: [...] }`, un objeto `{ proyectos: { activo, ignorar } }`, o un solo `{ espacio, activo?, ignorar?, solo_lectura? }` para actualizar solo ese espacio sin tocar los demás. |
+| `PUT` | `/sync/perfiles/:dispositivoId` | `gestionar` | Guarda qué espacios sincroniza el dispositivo y sus reglas `ignorar`. Acepta `{ espacios: [{ espacio, activo?, ignorar?, solo_lectura? }] }` (o `perfiles`), `{ espacios: ["proyectos", ...], ignorar: [...] }`, un objeto `{ proyectos: { activo, ignorar } }`, o un solo `{ espacio, activo?, ignorar?, solo_lectura? }` para actualizar solo ese espacio sin tocar los demás. Un sujeto `dispositivo:<id>` solo puede modificar su propio perfil: intentar cambiar el de otro dispositivo devuelve **403**. |
 
 Ejemplo:
 
@@ -734,6 +743,7 @@ Lo que se prueba, por si hay que mirarlo:
 | `pruebas/carrera.test.mjs` | La carrera entre comprobar y abrir: un proceso aparte cambia el archivo por un enlace simbólico mientras se pide, 250 veces por ruta, y no puede salir el archivo de fuera por `/descargar`, `/leer`, `/buscar` ni por la ruta pública sin firma. Un archivo que se va es un 404, no un 500. |
 | `pruebas/carrera-operaciones.test.mjs` | La misma carrera, en las operaciones que escriben: copiar (un archivo y una carpeta), mover, la papelera, recuperar, subir, crear una carpeta, adoptar y escanear, y `/id`. Cada una, una vez sin atacante (tiene que funcionar) y luego muchas con el atacante girando: ni lo de fuera entra en la raíz, ni se escribe o se borra nada fuera, ni el índice se queda con sus datos. |
 | `pruebas/espacios.test.mjs` | Configuración y validación de espacios, anti-traversal y enlaces, solo lectura, subida atómica, no contaminación de IDs `f_…`, perfiles por dispositivo y patrones `ignorar` (conservando la carpeta padre con `/*`). |
+| `pruebas/perfiles.test.mjs` | Aislamiento de perfiles entre dispositivos, límites de `ignorar`/`solo_lectura`/inactivo en las mutaciones de espacios, protección de ancestros, destinos, subárboles con ignorados u ocultos, rechazo explícito de rutas ocultas sin renombrar, un dispositivo no modifica perfiles ajenos y persistencia tras reiniciar. |
 | `pruebas/rutas.test.mjs` | Que `lstatDentro` no siga un enlace (ni dé el tamaño de lo que hay detrás), que un enlace en un tramo de en medio no se abra ni se mire, que dos formas del mismo nombre en una carpeta den siempre la misma respuesta, y que abrir y cerrar carpetas mil veces no deje descriptores abiertos. |
 | `pruebas/fallos.test.mjs` | Que un `ENOENT` es un 404 del contrato y no un 500 con su traza, que lo que sí es un fallo del servidor se apunta, que una respuesta empezada se corta en vez de dejar al cliente esperando, y que devolver el uso de un enlace con el índice ya cerrado no rompe. |
 | `pruebas/humo.test.mjs` | Que arranca de verdad (`/salud`, 401 sin firma, parar) y que git no se está tragando ningún fichero del servidor. |
