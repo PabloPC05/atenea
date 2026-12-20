@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
-// AteneaKit contra la **puerta de verdad**: la del clon de `atenea` (rama fase-1) que arranca
-// `atenea-correo/apple/pruebas-reales/arrancar.sh`, en 127.0.0.1.
+// AteneaKit contra la **puerta de verdad**: la de este mismo repo (`puerta/`) que arranca
+// `apps/correo/apple/pruebas-reales/arrancar.sh`, en 127.0.0.1.
 //
 // No hay juguete de por medio: el código de emparejamiento lo crea la puerta, la clave la da la puerta, la búsqueda junta las apps de
 // la puerta y los eventos son los suyos. Lo único de software es el autenticador de WebAuthn con el que el guion de las pruebas abre
@@ -30,7 +30,7 @@ enum PuertaReal {
 
     static var motivo: String {
         "Faltan ATENEA_REAL_SERVIDOR, ATENEA_REAL_CONTROL o ATENEA_REAL_TESTIGO: arranca las pruebas reales con " +
-            "atenea-correo/apple/guion/pruebas-reales.sh, que los pone."
+            "apps/correo/apple/guion/pruebas-reales.sh, que los pone."
     }
 
     /// Una petición al control de las pruebas (el que tiene la sesión del dueño).

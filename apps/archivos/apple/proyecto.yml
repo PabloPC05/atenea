@@ -1,7 +1,7 @@
 # Especificación de XcodeGen para la app de Archivos de Atenea (iPhone) y su extensión de compartir.
 #
-# No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit (por defecto, el
-# repo `atenea` de al lado) y genera el proyecto. El proyecto generado no va en git: se rehace en cada compilación.
+# No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit del monorepo (o
+# `ATENEAKIT_RUTA`) y genera el proyecto. El proyecto generado no va en git: se rehace en cada compilación.
 
 name: AteneaArchivos
 

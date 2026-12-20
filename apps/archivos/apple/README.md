@@ -8,14 +8,15 @@ enlace que caduca, copias la cita para la memoria y te llevas lo que quieras **s
   (`Compartir`). Lo común en `Fuentes/Comun`, lo del iPhone en `Fuentes/iOS` y la extensión en `Fuentes/Compartir`. Solo iPhone: la app
   de Mac tipo Drive es otra cosa y va más adelante.
 - **SwiftUI**, iOS 26 (las actuales menos una, contrato §10), Swift 6 con concurrencia estricta.
-- Depende de **`AteneaKit`** (`atenea/apple/AteneaKit`): el cliente de la puerta, el emparejamiento, el Llavero, los IDs y las citas, la
+- Depende de **`AteneaKit`** (`../../../apple/AteneaKit` desde esta carpeta): el cliente de la puerta, el emparejamiento, el Llavero, los IDs y las citas, la
   copia local y la cola. La estructura, los guiones y el estilo son los de la app de Correo.
 - Proyecto generado con **XcodeGen** y compilado con `xcodebuild` **sin firmar**.
 
 ## Cómo se compila y se prueba
 
-`AteneaKit` se toma del clon de `atenea` de al lado (`../../atenea/apple/AteneaKit` desde aquí); si está en otro sitio,
-`ATENEAKIT_RUTA=…`. Todo va en el simulador **iPhone 17e** (`DESTINO_IOS=…` para otro).
+`AteneaKit` se toma del monorepo (`../../../apple/AteneaKit` desde `apps/archivos/apple`); si está en otro sitio,
+`ATENEAKIT_RUTA=…` (con comillas si la ruta tiene espacios). Si falta `Package.swift`, el guion lo dice y sale con error.
+Todo va en el simulador **iPhone 17e** (`DESTINO_IOS=…` para otro).
 
 ```sh
 ./guion/generar-proyecto.sh     # deja AteneaArchivos.xcodeproj (no va en git)
@@ -25,6 +26,7 @@ enlace que caduca, copias la cita para la memoria y te llevas lo que quieras **s
 pruebas-reales/arrancar.sh --limpio && ./guion/pruebas-reales.sh && pruebas-reales/parar.sh   # contra la puerta y Archivos de verdad
 pruebas-reales/arrancar.sh --limpio && node pruebas-reales/muestras.mjs && ./guion/capturas.sh /ruta && pruebas-reales/parar.sh
                                 # capturas de todas las pantallas en claro, oscuro y letra muy grande (ver «El diseño»)
+./guion/pruebas-rutas.sh        # resuelve las rutas del generador y del arnés en Linux, sin Xcode
 ```
 
 `DERIVADO=…` cambia la carpeta de `DerivedData` (por defecto, `apple/DerivedData`, fuera de git).

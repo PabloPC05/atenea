@@ -20,8 +20,9 @@ enum ServidoresReales {
     static var hay: Bool { servidor != nil && control != nil && testigo != nil }
 
     static var motivo: String {
-        "Faltan ATENEA_REAL_SERVIDOR, ATENEA_REAL_CONTROL o ATENEA_REAL_TESTIGO: pasa las pruebas con guion/pruebas-reales.sh " +
-            "(después de pruebas-reales/arrancar.sh, que levanta la puerta y el servidor de Archivos de verdad)."
+        "Faltan ATENEA_REAL_SERVIDOR, ATENEA_REAL_CONTROL o ATENEA_REAL_TESTIGO: pasa las pruebas con " +
+            "apps/archivos/apple/guion/pruebas-reales.sh (después de apps/archivos/apple/pruebas-reales/arrancar.sh, " +
+            "que levanta la puerta y el servidor de Archivos de verdad)."
     }
 
     @discardableResult

@@ -8,15 +8,23 @@
  * Escucha solo en 127.0.0.1, el inspector pide el testigo de `trabajo/testigo` y los puertos salen en `trabajo/juguetes.json`.
  */
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const SERVIDORES = process.env.ATENEA_SERVIDORES ?? ''
+function resolverCorreoRepo() {
+  if (process.env.ATENEA_CORREO_REPO) return process.env.ATENEA_CORREO_REPO
+  const base = process.env.ATENEA_SERVIDORES
+  if (!base) return ''
+  const delMonorepo = join(base, 'apps/correo')
+  if (existsSync(join(delMonorepo, 'servidor'))) return delMonorepo
+  return join(base, 'atenea-correo')
+}
+const CORREO_REPO = resolverCorreoRepo()
 const TRABAJO = process.env.ATENEA_TRABAJO ?? ''
-if (!SERVIDORES || !TRABAJO) {
-  console.error('Faltan ATENEA_SERVIDORES o ATENEA_TRABAJO.')
+if (!CORREO_REPO || !TRABAJO) {
+  console.error('Faltan ATENEA_CORREO_REPO o ATENEA_TRABAJO.')
   process.exit(2)
 }
 
@@ -286,12 +294,12 @@ function iguales(a, b) {
 }
 
 async function principal() {
-  const rutaImap = pathToFileURL(join(SERVIDORES, 'atenea-correo/servidor/prueba/imap-juguete.mjs')).href
-  const rutaSmtp = pathToFileURL(join(SERVIDORES, 'atenea-correo/servidor/prueba/smtp-juguete.mjs')).href
+  const rutaImap = pathToFileURL(join(CORREO_REPO, 'servidor/prueba/imap-juguete.mjs')).href
+  const rutaSmtp = pathToFileURL(join(CORREO_REPO, 'servidor/prueba/smtp-juguete.mjs')).href
   const { levantarImapJuguete } = await import(rutaImap)
   const { levantarSmtpJuguete } = await import(rutaSmtp)
   // El lector de MIME del propio servidor, para que el inspector diga qué llevaba cada mensaje enviado.
-  mime = await import(pathToFileURL(join(SERVIDORES, 'atenea-correo/servidor/mime.mjs')).href)
+  mime = await import(pathToFileURL(join(CORREO_REPO, 'servidor/mime.mjs')).href)
 
   const correos = correosDe(Date.now())
   const imap = await levantarImapJuguete({

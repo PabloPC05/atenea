@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0
 // Lo que necesitan las pruebas de la app contra los servidores de verdad: el control de las pruebas reales
-// (`atenea-correo/apple/pruebas-reales/`) y un emparejamiento con un código que da la puerta.
+// (`apps/correo/apple/pruebas-reales/`) y un emparejamiento con un código que da la puerta.
 //
 // Si no están las variables, las pruebas se saltan: `guion/pruebas-reales.sh` las pone.
 
@@ -21,7 +21,7 @@ enum ServidoresReales {
 
     static var motivo: String {
         "Faltan ATENEA_REAL_SERVIDOR, ATENEA_REAL_CONTROL o ATENEA_REAL_TESTIGO: pasa las pruebas con " +
-            "atenea-correo/apple/guion/pruebas-reales.sh (que arranca la puerta y el correo de verdad y los pone)."
+            "apps/correo/apple/guion/pruebas-reales.sh (que arranca la puerta y el correo de verdad y los pone)."
     }
 
     static func pedirControl(_ ruta: String, metodo: String = "POST", cuerpo: [String: Any] = [:]) async throws -> [String: Any] {

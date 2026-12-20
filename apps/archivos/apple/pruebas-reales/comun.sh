@@ -7,11 +7,15 @@
 set -eu
 
 AQUI=$(cd "$(dirname "$0")" && pwd)
-# La puerta sale del repo `atenea` (rama fase-1): por defecto, el clon de al lado del de este repo. Solo se lee (`git archive`).
-ATENEA_REPO=${ATENEA_REPO:-$AQUI/../../../atenea}
-ATENEA_RAMA_PUERTA=${ATENEA_RAMA_PUERTA:-origin/fase-1}
-# El servidor de Archivos es el de este mismo repo.
-SERVIDOR_ARCHIVOS=${SERVIDOR_ARCHIVOS:-$AQUI/../../servidor}
+# La puerta sale de este mismo repo (en el monorepo, `puerta/` en la raíz; por defecto, el commit actual). Solo se lee (`git archive`).
+if [ -z "${ATENEA_REPO:-}" ]; then
+    ATENEA_REPO=$(cd "$AQUI/../../../.." && pwd)
+fi
+ATENEA_RAMA_PUERTA=${ATENEA_RAMA_PUERTA:-HEAD}
+# El servidor de Archivos es el de este mismo repo, en apps/archivos/servidor.
+if [ -z "${SERVIDOR_ARCHIVOS:-}" ]; then
+    SERVIDOR_ARCHIVOS=$(cd "$AQUI/../../servidor" && pwd)
+fi
 TRABAJO=${ATENEA_TRABAJO:-$AQUI/trabajo}
 PIDS="$TRABAJO/pids"
 NODE=${NODE:-/opt/homebrew/bin/node}
@@ -21,7 +25,8 @@ PUERTO_ARCHIVOS=${PUERTO_ARCHIVOS:-8891}
 PUERTO_CONTROL=${PUERTO_CONTROL:-8899}
 PUERTA_FUENTE="$TRABAJO/puerta-fuente"
 
-export AQUI ATENEA_REPO SERVIDOR_ARCHIVOS TRABAJO PIDS NODE PUERTO_PUERTA PUERTO_ARCHIVOS PUERTO_CONTROL PUERTA_FUENTE
+export AQUI ATENEA_REPO ATENEA_RAMA_PUERTA SERVIDOR_ARCHIVOS TRABAJO PIDS NODE PUERTO_PUERTA PUERTO_ARCHIVOS PUERTO_CONTROL \
+    PUERTA_FUENTE
 
 decir() { printf '%s\n' "$*"; }
 morir() { printf '%s\n' "$*" >&2; exit 1; }
