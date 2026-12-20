@@ -11,20 +11,28 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const SERVIDORES = process.env.ATENEA_SERVIDORES ?? ''
+function resolverPuertaRepo() {
+  if (process.env.ATENEA_PUERTA_REPO) return process.env.ATENEA_PUERTA_REPO
+  if (process.env.ATENEA_REPO) return process.env.ATENEA_REPO
+  const base = process.env.ATENEA_SERVIDORES
+  if (!base) return ''
+  if (existsSync(join(base, 'puerta'))) return base
+  return join(base, 'atenea')
+}
+const PUERTA_REPO = resolverPuertaRepo()
 const TRABAJO = process.env.ATENEA_TRABAJO ?? ''
 const PUERTA = process.env.ATENEA_PUERTA ?? 'http://127.0.0.1:8790'
 const PUERTO_CONTROL = Number(process.env.ATENEA_CONTROL_PUERTO ?? 8799)
 const NODE = process.env.NODE ?? process.execPath
 const PUERTO_IMAP = Number(process.env.PUERTO_IMAP ?? 0)
 const PUERTO_SMTP = Number(process.env.PUERTO_SMTP ?? 0)
-if (!SERVIDORES || !TRABAJO || !PUERTO_IMAP || !PUERTO_SMTP) {
-  console.error('Faltan ATENEA_SERVIDORES, ATENEA_TRABAJO, PUERTO_IMAP o PUERTO_SMTP.')
+if (!PUERTA_REPO || !TRABAJO || !PUERTO_IMAP || !PUERTO_SMTP) {
+  console.error('Faltan ATENEA_PUERTA_REPO, ATENEA_TRABAJO, PUERTO_IMAP o PUERTO_SMTP.')
   process.exit(2)
 }
 
@@ -70,7 +78,7 @@ async function pedir(ruta, { metodo = 'GET', cuerpo = null, clave = null, cookie
 
 /** El código de arranque que da la instalación por su orden de la máquina (contrato §4.1). */
 function codigoDeArranque() {
-  const salida = execFileSync(NODE, [join(SERVIDORES, 'atenea/puerta/dist/main.js'), 'orden', 'codigo-arranque'], {
+  const salida = execFileSync(NODE, [join(PUERTA_REPO, 'puerta/dist/main.js'), 'orden', 'codigo-arranque'], {
     env: { ...process.env, ATENEA_CONFIG: configuracionDeLaPuerta },
     encoding: 'utf8',
   })
@@ -81,7 +89,7 @@ function codigoDeArranque() {
 
 /** Abre la sesión del dueño: primera passkey de software y su cookie. Es el camino de verdad de `/auth/*`. */
 async function abrirSesion() {
-  const { crearAutenticador } = await import(pathToFileURL(join(SERVIDORES, 'atenea/puerta/dist/pruebas/autenticador.js')).href)
+  const { crearAutenticador } = await import(pathToFileURL(join(PUERTA_REPO, 'puerta/dist/pruebas/autenticador.js')).href)
   const codigo = codigoDeArranque()
   const opciones = await pedir('/auth/registro/opciones', { metodo: 'POST', cuerpo: { codigo } })
   if (opciones.estado !== 200) throw new Error(`La puerta no dio las opciones de registro: ${opciones.estado} ${opciones.texto}`)
@@ -408,7 +416,7 @@ const servidor = createServer((req, res) => {
   if (req.method === 'POST' && (url.pathname === '/puerta/parar' || url.pathname === '/puerta/arrancar')) {
     const guion = url.pathname.endsWith('parar') ? 'parar-puerta.sh' : 'arrancar-puerta.sh'
     try {
-      execFileSync('sh', [join(new URL('.', import.meta.url).pathname, guion)], { stdio: 'pipe' })
+      execFileSync('sh', [join(fileURLToPath(new URL('.', import.meta.url)), guion)], { stdio: 'pipe' })
       return responder(200, { hecho: guion })
     } catch (error) {
       return responder(500, { error: { codigo: 'no_se_pudo', mensaje: String(error.message ?? error), salida: String(error.stderr ?? '') } })

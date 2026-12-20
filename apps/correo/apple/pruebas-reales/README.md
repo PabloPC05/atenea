@@ -1,8 +1,8 @@
 # Pruebas reales de la app de Correo
 
 Aquí se levanta **de verdad** lo que la app necesita para probarse: los servidores del contrato (§3), en `127.0.0.1` y sin tocar
-nada de fuera. Nada de juguetes en el mismo proceso de la prueba: la puerta y el servidor del correo son los suyos, clonados aparte
-y compilados desde aquí.
+nada de fuera. Nada de juguetes en el mismo proceso de la prueba: la puerta y el servidor del correo son los del monorepo y se
+compilan desde aquí.
 
 ```
 juguetes.mjs   IMAP y SMTP de mentira, en procesos propios (el servidor del correo habla con ellos por TCP)
@@ -15,8 +15,10 @@ arrancar-puerta.sh / parar-puerta.sh   la puerta sola (para probar que la app ag
 
 ## Lo que hace falta
 
-- Los clones de los servidores en `../../../servidores` (o en `ATENEA_SERVIDORES`), **en la rama `fase-1`**: `atenea` (la puerta,
-  en `puerta/`) y `atenea-correo` (el servidor, en `servidor/`). Solo se leen y se compilan; no se tocan.
+- La puerta y el servidor de este monorepo, sin clones hermanos: `puerta/` en la raíz y `apps/correo/servidor/`. Solo se leen y se
+  compilan; no se tocan. Se pueden cambiar con `ATENEA_REPO=…` (raíz de la puerta) y `ATENEA_CORREO_REPO=…` (carpeta que contiene
+  `servidor/`), entre comillas si la ruta tiene espacios. `ATENEA_SERVIDORES=…` sigue valiendo si apunta a clones `atenea/` y
+  `atenea-correo/` (o al monorepo).
 - Node (el de casa, `/opt/homebrew/bin/node`, o `NODE=…`).
 - Nada de red: todo escucha en `127.0.0.1`, en los puertos 8790 (puerta), 8791 (correo), 8798 (inspector) y 8799 (control).
 

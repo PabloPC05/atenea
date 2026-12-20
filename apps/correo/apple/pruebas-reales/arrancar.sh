@@ -4,8 +4,9 @@
 #   ./arrancar.sh            # arranca (si ya había datos, los reutiliza)
 #   ./arrancar.sh --limpio   # borra trabajo/ antes: datos, copia y cuentas nuevas
 #
-# Los clones de los servidores se esperan en `../../../servidores` (o `ATENEA_SERVIDORES`): la puerta en `atenea` (rama fase-1) y el
-# servidor en `atenea-correo` (rama fase-1). No se tocan: solo se compilan y se arrancan desde aquí.
+# En el monorepo, la puerta es la de este mismo repo (`puerta/`, en la raíz) y el servidor es `apps/correo/servidor`: no se tocan,
+# solo se compilan y se arrancan desde aquí. Se puede cambiar con `ATENEA_REPO` (raíz de la puerta) y `ATENEA_CORREO_REPO` (carpeta
+# con `servidor/`), o con `ATENEA_SERVIDORES` si apunta a clones `atenea/` y `atenea-correo/`.
 set -eu
 . "$(dirname "$0")/comun.sh"
 
@@ -16,8 +17,8 @@ case "${1:-}" in
     *) morir "No conozco «$1»: es --limpio o nada." ;;
 esac
 
-[ -d "$SERVIDORES/atenea/puerta" ] || morir "No encuentro la puerta en $SERVIDORES/atenea. Clónala en servidores/ (rama fase-1) o di dónde con ATENEA_SERVIDORES."
-[ -d "$SERVIDORES/atenea-correo/servidor" ] || morir "No encuentro el servidor en $SERVIDORES/atenea-correo. Clónalo en servidores/ (rama fase-1)."
+[ -d "$PUERTA_REPO/puerta" ] || morir "No encuentro la puerta en $PUERTA_REPO/puerta. En el monorepo es la raíz; di otra con ATENEA_REPO=... (o ATENEA_PUERTA_REPO=...)."
+[ -f "$CORREO_REPO/servidor/servidor.mjs" ] || morir "No encuentro el servidor de Correo en $CORREO_REPO/servidor/servidor.mjs. Di otra con ATENEA_CORREO_REPO=... (o ATENEA_SERVIDORES=...)."
 
 if [ "$LIMPIAR" = 1 ]; then
     parar control; parar puerta; parar correo; parar juguetes
@@ -31,12 +32,12 @@ preparar_testigo
 preparar_clave
 
 # La puerta, compilada (solo si falta: compilar es lo caro y ya está hecho casi siempre).
-if [ ! -f "$SERVIDORES/atenea/puerta/dist/main.js" ]; then
+if [ ! -f "$PUERTA_REPO/puerta/dist/main.js" ]; then
     decir "Compilando la puerta (una vez)…"
-    if [ ! -d "$SERVIDORES/atenea/node_modules" ]; then
-        (cd "$SERVIDORES/atenea" && npm install --no-audit --no-fund) || morir "No he podido instalar lo de la puerta."
+    if [ ! -d "$PUERTA_REPO/node_modules" ]; then
+        (cd "$PUERTA_REPO" && npm install --no-audit --no-fund) || morir "No he podido instalar lo de la puerta."
     fi
-    (cd "$SERVIDORES/atenea" && npm run build) || morir "No he podido compilar la puerta."
+    (cd "$PUERTA_REPO" && npm run build) || morir "No he podido compilar la puerta."
 fi
 
 # La configuración de la puerta: el origen de las passkeys es el de juguete del contrato; se escucha en 127.0.0.1 sin TLS, que es lo
@@ -78,9 +79,11 @@ puerto_libre "$PUERTO_CONTROL"
 
 # 1. Los juguetes: IMAP y SMTP en puertos que da el sistema, y el inspector en el suyo.
 ATENEA_SERVIDORES="$SERVIDORES"
+ATENEA_PUERTA_REPO="$PUERTA_REPO"
+ATENEA_CORREO_REPO="$CORREO_REPO"
 ATENEA_TRABAJO="$TRABAJO"
 PUERTO_INSPECTOR="$PUERTO_INSPECTOR"
-export ATENEA_SERVIDORES ATENEA_TRABAJO PUERTO_INSPECTOR
+export ATENEA_SERVIDORES ATENEA_PUERTA_REPO ATENEA_CORREO_REPO ATENEA_TRABAJO PUERTO_INSPECTOR
 arrancar juguetes "$NODE" "$AQUI/juguetes.mjs"
 esperar_url juguetes "http://127.0.0.1:$PUERTO_INSPECTOR/salud" || exit 1
 PUERTO_IMAP=$("$NODE" -e 'const f=require("node:fs");process.stdout.write(String(JSON.parse(f.readFileSync(process.argv[1],"utf8")).imap))' "$TRABAJO/juguetes.json")
@@ -98,7 +101,7 @@ ATENEA_CORREO_IDLE=0
 ATENEA_URL="http://127.0.0.1:$PUERTO_PUERTA"
 export ATENEA_CORREO_DATOS ATENEA_CLAVE_PUERTA ATENEA_CORREO_HOST ATENEA_CORREO_PUERTO ATENEA_CORREO_RETENCION \
     ATENEA_CORREO_CADA_IMAP ATENEA_CORREO_IDLE ATENEA_URL
-arrancar correo "$NODE" "$SERVIDORES/atenea-correo/servidor/servidor.mjs"
+arrancar correo "$NODE" "$CORREO_REPO/servidor/servidor.mjs"
 esperar_url correo "http://127.0.0.1:$PUERTO_CORREO/salud" || exit 1
 decir "El servidor de Correo escucha en http://127.0.0.1:$PUERTO_CORREO."
 

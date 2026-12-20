@@ -1,6 +1,6 @@
 #!/bin/sh
-# Arranca todo lo de verdad, en 127.0.0.1: el servidor de Archivos de este repo, la puerta del repo `atenea` (rama fase-1) y el
-# control de las pruebas.
+# Arranca todo lo de verdad, en 127.0.0.1: el servidor de Archivos de este repo, la puerta de este mismo repo (en el monorepo,
+# `puerta/` en la raíz) y el control de las pruebas.
 #
 #   ./arrancar.sh            # arranca (si ya había datos, los reutiliza)
 #   ./arrancar.sh --limpio   # borra los datos de antes (la puerta compilada se queda: compilarla es lo caro)
@@ -14,8 +14,10 @@ case "${1:-}" in
     *) morir "No conozco «$1»: es --limpio o nada." ;;
 esac
 
-[ -d "$ATENEA_REPO/.git" ] || morir "No encuentro el repo de la puerta en $ATENEA_REPO: dilo con ATENEA_REPO=/ruta/al/clon/de/atenea."
-[ -f "$SERVIDOR_ARCHIVOS/src/principal.mjs" ] || morir "No encuentro el servidor de Archivos en $SERVIDOR_ARCHIVOS."
+git -C "$ATENEA_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || morir "No encuentro un repo git con la puerta en $ATENEA_REPO: dilo con ATENEA_REPO=/ruta/al/clon/de/atenea."
+[ -d "$ATENEA_REPO/puerta" ] || morir "No encuentro la puerta en $ATENEA_REPO/puerta: dilo con ATENEA_REPO=/ruta/al/clon/de/atenea."
+[ -f "$SERVIDOR_ARCHIVOS/src/principal.mjs" ] || morir "No encuentro el servidor de Archivos en $SERVIDOR_ARCHIVOS (dilo con SERVIDOR_ARCHIVOS=...)."
 
 if [ "$LIMPIAR" = 1 ]; then
     parar control; parar puerta; parar archivos
@@ -35,7 +37,8 @@ if [ ! -f "$PUERTA_FUENTE/puerta/dist/main.js" ]; then
     rm -rf "$PUERTA_FUENTE"
     mkdir -p "$PUERTA_FUENTE"
     git -C "$ATENEA_REPO" archive "$ATENEA_RAMA_PUERTA" package.json package-lock.json tsconfig.base.json paquetes puerta \
-        | tar -x -C "$PUERTA_FUENTE"
+        | tar -x -C "$PUERTA_FUENTE" \
+        || morir "No he podido sacar la puerta de $ATENEA_REPO ($ATENEA_RAMA_PUERTA)."
     (cd "$PUERTA_FUENTE" && npm ci --no-audit --no-fund >/dev/null) || morir "No he podido instalar lo de la puerta."
     (cd "$PUERTA_FUENTE" && npm run build >/dev/null) || morir "No he podido compilar la puerta."
 fi

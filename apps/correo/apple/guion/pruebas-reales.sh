@@ -13,7 +13,7 @@ set -eu
 
 AQUI=$(cd "$(dirname "$0")/.." && pwd)
 TRABAJO=${ATENEA_TRABAJO:-$AQUI/pruebas-reales/trabajo}
-ATENEAKIT=${ATENEAKIT_RUTA:-$AQUI/../../atenea/apple/AteneaKit}
+ATENEAKIT=${ATENEAKIT_RUTA:-$AQUI/../../../apple/AteneaKit}
 DESTINO_IOS=${DESTINO_IOS:-platform=iOS Simulator,name=iPhone 17}
 DERIVADO=${DERIVADO:-$AQUI/build}
 NODE=${NODE:-/opt/homebrew/bin/node}
@@ -42,6 +42,11 @@ TEST_RUNNER_ATENEA_REAL_TESTIGO="$TESTIGO"
 export TEST_RUNNER_ATENEA_REAL_SERVIDOR TEST_RUNNER_ATENEA_REAL_CONTROL TEST_RUNNER_ATENEA_REAL_TESTIGO
 
 if [ "$QUE" = "todo" ] || [ "$QUE" = "ateneakit" ]; then
+    if [ ! -f "$ATENEAKIT/Package.swift" ]; then
+        echo "No encuentro AteneaKit en $ATENEAKIT (falta Package.swift)" >&2
+        echo "Di dónde está con ATENEAKIT_RUTA=/ruta/a/atenea/apple/AteneaKit" >&2
+        exit 1
+    fi
     echo "== AteneaKit contra la puerta de verdad =="
     (cd "$ATENEAKIT" && swift test)
 fi

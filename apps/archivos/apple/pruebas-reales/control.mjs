@@ -14,7 +14,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join, resolve, sep } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const TRABAJO = process.env.ATENEA_TRABAJO ?? ''
 const PUERTA_FUENTE = process.env.PUERTA_FUENTE ?? ''
@@ -280,7 +280,7 @@ const servidor = createServer((req, res) => {
   if (req.method === 'POST' && (url.pathname === '/puerta/parar' || url.pathname === '/puerta/arrancar')) {
     const guion = url.pathname.endsWith('parar') ? 'parar-puerta.sh' : 'arrancar-puerta.sh'
     try {
-      execFileSync('sh', [join(new URL('.', import.meta.url).pathname, guion)], { stdio: 'pipe' })
+      execFileSync('sh', [join(fileURLToPath(new URL('.', import.meta.url)), guion)], { stdio: 'pipe' })
       return responder(200, { hecho: guion })
     } catch (error) {
       return responder(500, { error: { codigo: 'no_se_pudo', mensaje: String(error.message ?? error), salida: String(error.stderr ?? '') } })

@@ -6,7 +6,7 @@ conversación entera, búsqueda, redactar y responder, la copia en el aparato pa
 - **Un proyecto, dos destinos**: `AteneaCorreo` (iPhone) y `AteneaCorreoMac` (Mac), con lo común en `Fuentes/Comun` y lo propio de
   cada plataforma en su carpeta.
 - **SwiftUI**, iOS 26 y macOS 26 (las actuales menos una, contrato §10), Swift 6.
-- Depende de **`AteneaKit`**, el paquete del repo `atenea` (`apple/AteneaKit`): el cliente de la puerta, el emparejamiento, el
+- Depende de **`AteneaKit`**, el paquete del monorepo (`../../../apple/AteneaKit` desde esta carpeta): el cliente de la puerta, el emparejamiento, el
   Llavero, los IDs y las citas y la copia local.
 - Proyecto generado con **XcodeGen** y compilado con `xcodebuild` **sin firmar**. Nada de TestFlight ni de certificados.
 - Las pruebas van **dentro de la app** (`@testable import`), no compilando otra vez su código; el servidor de juguete es el producto
@@ -14,11 +14,13 @@ conversación entera, búsqueda, redactar y responder, la copia en el aparato pa
 
 ## Cómo se compila y se prueba
 
-El paquete `AteneaKit` se toma del repo de al lado (`../atenea/apple/AteneaKit`). Si está en otro sitio:
+El paquete `AteneaKit` se toma del monorepo (`../../../apple/AteneaKit` desde `apps/correo/apple`). Si está en otro sitio:
 
 ```sh
-ATENEAKIT_RUTA=/ruta/a/atenea/apple/AteneaKit ./guion/compilar.sh
+ATENEAKIT_RUTA="/ruta/a/atenea/apple/AteneaKit" ./guion/compilar.sh
 ```
+
+Se respetan las rutas con espacios y las rutas relativas o absolutas; si falta `Package.swift`, el guion lo dice y sale con error.
 
 ```sh
 ./guion/generar-proyecto.sh     # deja AteneaCorreo.xcodeproj (no va en git)
@@ -27,6 +29,7 @@ ATENEAKIT_RUTA=/ruta/a/atenea/apple/AteneaKit ./guion/compilar.sh
 ./guion/pruebas-firmadas.sh     # lo mismo en el simulador, firmado ad-hoc (para el Llavero de verdad)
 ./guion/pruebas-reales.sh       # contra la puerta y el correo de verdad (antes: pruebas-reales/arrancar.sh --limpio)
 ./guion/capturas.sh <carpeta>   # cada pantalla con el correo de muestra, en claro, oscuro y letra grande (iPhone y Mac)
+./guion/pruebas-rutas.sh        # resuelve las rutas del generador y del arnés en Linux, sin Xcode
 ```
 
 Sin firmar no hay derecho al Llavero: emparejar fallaría en el último paso. Para que se pueda probar igual, la app usa

@@ -1,8 +1,8 @@
 # Pruebas reales de la app de Archivos
 
 Aquí se levanta **de verdad** lo que la app necesita para probarse: la puerta del contrato (§3) y el servidor de Archivos, en
-`127.0.0.1` y sin tocar nada de fuera. Nada de juguetes en el mismo proceso de la prueba: la puerta es la del repo `atenea` (rama
-`fase-1`) y el servidor es el de este repo (`servidor/`).
+`127.0.0.1` y sin tocar nada de fuera. Nada de juguetes en el mismo proceso de la prueba: la puerta es la de este mismo repo
+(`puerta/` en la raíz del monorepo) y el servidor es el de este repo (`servidor/`).
 
 ```
 control.mjs          el dueño de la instalación: passkey de software, sesión, archivos sembrados, códigos y la puerta que cae y vuelve
@@ -14,9 +14,9 @@ arrancar-puerta.sh / parar-puerta.sh   la puerta sola (para probar que la app ag
 
 ## Lo que hace falta
 
-- El clon de `atenea` al lado del de este repo (`../../../atenea` desde aquí, o `ATENEA_REPO=…`). La puerta se saca de su rama
-  `origin/fase-1` con `git archive` (ni se cambia de rama ni se toca su copia de trabajo), se instala con `npm ci` y se compila una
-  vez en `trabajo/puerta-fuente`.
+- La puerta de este mismo repo (`puerta/` en la raíz del monorepo, o `ATENEA_REPO=…`, entre comillas si la ruta tiene espacios).
+  Se saca de `ATENEA_RAMA_PUERTA` (por defecto `HEAD`) con `git archive` (ni se cambia de rama ni se toca la copia de trabajo), se
+  instala con `npm ci` y se compila una vez en `trabajo/puerta-fuente`.
 - Node 22.5 o más nuevo (el de casa, `/opt/homebrew/bin/node`, o `NODE=…`).
 - Nada de red: todo escucha en `127.0.0.1`, en **8890** (puerta), **8891** (Archivos) y **8899** (control).
 

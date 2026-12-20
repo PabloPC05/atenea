@@ -1,7 +1,7 @@
 # Especificación de XcodeGen para el proyecto de la app de Correo de Atenea (iPhone y Mac).
 #
-# No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit (por defecto, el
-# repo de al lado) y genera el proyecto. El proyecto generado no se guarda en git: se rehace en cada compilación, que es lo que hace
+# No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit del monorepo (o
+# `ATENEAKIT_RUTA`) y genera el proyecto. El proyecto generado no se guarda en git: se rehace en cada compilación, que es lo que hace
 # que se pueda reproducir.
 
 name: AteneaCorreo
