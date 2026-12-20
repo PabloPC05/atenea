@@ -11,6 +11,8 @@ public struct VistaRaizMac: View {
     @State private var emparejando = false
     /// La barra lateral se puede plegar: la decide SwiftUI con `NavigationSplitView`, no una constante.
     @State private var columnas: NavigationSplitViewVisibility = .all
+    /// La paleta de navegación (⌘K): busca buzones y cuentas y lleva a ellos sin salir del teclado.
+    @State private var paleta = ModeloPaleta()
     @Environment(\.openWindow) private var abrirVentana
 
     public init(estado: EstadoApp) {
@@ -65,6 +67,14 @@ public struct VistaRaizMac: View {
                     .frame(maxWidth: 520)
                     .padding(.bottom, 16)
             }
+        }
+        .overlay {
+            VistaPaletaDeNavegacion(modelo: paleta, estado: estado)
+        }
+        .background {
+            // El escucha del teclado vive en la ventana principal y no recibe clics: en Redactar las teclas no se tocan.
+            AtajosDePaleta(modelo: paleta, estado: estado)
+                .allowsHitTesting(false)
         }
         .sheet(isPresented: $emparejando) {
             VistaEmparejar(estado: estado) {
