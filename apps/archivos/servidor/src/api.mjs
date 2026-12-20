@@ -726,7 +726,8 @@ export function crearApi({ config, indice, operaciones, espacios, enlaces, versi
       desde = n;
     }
     const propio = /^dispositivo:(.+)$/.exec(String(sujeto ?? ""));
-    const dispositivo = url.searchParams.get("dispositivo") || propio?.[1] || null;
+    // Un dispositivo no puede pedir el manifiesto con las reglas de otro: manda siempre su propio perfil.
+    const dispositivo = propio ? propio[1] : url.searchParams.get("dispositivo") || null;
     return espacios.manifiesto(params[0], { desde, dispositivo });
   }
 
