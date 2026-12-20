@@ -20,7 +20,7 @@ public struct CopiaArchivos: Sendable {
     }
 
     public let copia: CopiaLocal
-    /// Dónde van los bytes: `SinConexion/<id>/<nombre>`, `Abiertos/…` (caché) y `Subidas/<cambio>` (lo que espera para subir).
+    /// Dónde van los bytes: `SinConexion/<id>/<versión>/<nombre>`, `Abiertos/…` (caché) y `Subidas/<cambio>` (lo que espera para subir).
     public let carpeta: URL
 
     public init(copia: CopiaLocal, carpeta: URL) {
@@ -90,16 +90,35 @@ public struct CopiaArchivos: Sendable {
     }
 
     /// Marca un documento para usarlo sin conexión: se queda con sus bytes (ya bajados a `temporal`).
+    ///
+    /// La versión nueva se guarda en su propia carpeta y no se borra la anterior hasta que la copia local la apunta: si falla
+    /// la descarga, el movimiento o la escritura, lo que ya estaba guardado sigue abriéndose.
     public func guardarSinConexion(_ elemento: Elemento, id: String, desde temporal: URL) async throws -> URL {
-        let destinoCarpeta = carpeta.appendingPathComponent("SinConexion/\(id)", isDirectory: true)
-        try? FileManager.default.removeItem(at: destinoCarpeta)
-        try FileManager.default.createDirectory(at: destinoCarpeta, withIntermediateDirectories: true)
-        let destino = destinoCarpeta.appendingPathComponent(Self.nombreSeguro(elemento.titulo))
-        try FileManager.default.moveItem(at: temporal, to: destino)
+        let idCarpeta = carpeta.appendingPathComponent("SinConexion/\(id)", isDirectory: true)
+        let version = UUID().uuidString
+        let versionCarpeta = idCarpeta.appendingPathComponent(version, isDirectory: true)
+        let destino = versionCarpeta.appendingPathComponent(Self.nombreSeguro(elemento.titulo))
+        do {
+            try FileManager.default.createDirectory(at: versionCarpeta, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: temporal, to: destino)
+        } catch {
+            try? FileManager.default.removeItem(at: versionCarpeta)
+            throw error
+        }
         var marcado = elemento
         marcado.idDocumento = id
-        let relativo = "SinConexion/\(id)/\(destino.lastPathComponent)"
-        try await copia.guardar(Guardado(elemento: marcado, archivo: relativo, guardado: Date()), coleccion: Coleccion.sinConexion, id: id, fecha: Date())
+        let relativo = "SinConexion/\(id)/\(version)/\(destino.lastPathComponent)"
+        do {
+            try await copia.guardar(Guardado(elemento: marcado, archivo: relativo, guardado: Date()), coleccion: Coleccion.sinConexion, id: id, fecha: Date())
+        } catch {
+            try? FileManager.default.removeItem(at: versionCarpeta)
+            throw error
+        }
+        if let anteriores = try? FileManager.default.contentsOfDirectory(at: idCarpeta, includingPropertiesForKeys: nil) {
+            for anterior in anteriores where anterior.lastPathComponent != version {
+                try? FileManager.default.removeItem(at: anterior)
+            }
+        }
         return destino
     }
 
