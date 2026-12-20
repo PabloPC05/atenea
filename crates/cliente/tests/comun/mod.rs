@@ -33,6 +33,7 @@ pub struct EstadoJuguete {
     pub codigo: String,
     pub espacios_disponibles: bool,
     pub perfiles_disponibles: bool,
+    pub perfiles_error: Option<u16>,
     pub archivos_boveda: BTreeMap<String, Vec<u8>>,
     pub carpetas_boveda: BTreeSet<String>,
     pub archivos_espacios: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
@@ -70,6 +71,7 @@ impl Default for EstadoJuguete {
             codigo: "ABCD2345".to_string(),
             espacios_disponibles: true,
             perfiles_disponibles: true,
+            perfiles_error: None,
             archivos_boveda,
             carpetas_boveda,
             archivos_espacios,
@@ -149,6 +151,14 @@ impl Juguete {
 
     pub fn con_perfiles(&self, disponibles: bool) {
         self.estado.lock().unwrap().perfiles_disponibles = disponibles;
+    }
+
+    pub fn con_error_perfiles(&self, estado: Option<u16>) {
+        self.estado.lock().unwrap().perfiles_error = estado;
+    }
+
+    pub fn poner_perfil_remoto(&self, perfil: Value) {
+        self.estado.lock().unwrap().perfiles.push(perfil);
     }
 
     pub fn archivo_espacio(&self, espacio: &str, ruta: &str) -> Option<Vec<u8>> {
@@ -1149,6 +1159,13 @@ fn responder(peticion: Peticion, estado: Arc<Mutex<EstadoJuguete>>) -> Respuesta
     }
     if peticion.metodo == "GET" && peticion.ruta == "/api/v1/archivos/sync/perfiles" {
         let guardado = estado.lock().unwrap();
+        if let Some(codigo) = guardado.perfiles_error {
+            return Respuesta::error(
+                codigo,
+                "fallo_interno",
+                "Fallo de prueba al leer los perfiles.",
+            );
+        }
         if !guardado.perfiles_disponibles {
             return Respuesta::error(404, "no_encontrado", "Todavía no hay perfiles.");
         }
