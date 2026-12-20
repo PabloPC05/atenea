@@ -97,6 +97,20 @@ ESPERADA=$(cd "$FALSO/apple/AteneaKit" && pwd)
 comprobar_path "$FALSO/apps/archivos/apple/proyecto-generado.yml" "$ESPERADA"
 echo "ok - monorepo en una ruta con espacios"
 
+SIN_XCODEGEN="$TMP/bin-sin-xcodegen"
+mkdir -p "$SIN_XCODEGEN"
+for herramienta in dirname mkdir awk; do
+    ln -s "$(command -v "$herramienta")" "$SIN_XCODEGEN/$herramienta"
+done
+rm -rf "$FALSO/apps/archivos/apple/Generado" "$FALSO/apps/archivos/apple/proyecto-generado.yml"
+if PATH="$SIN_XCODEGEN" /bin/sh "$FALSO/apps/archivos/apple/guion/generar-proyecto.sh" >"$TMP/salida" 2>"$TMP/error"; then
+    fallar "el generador siguió sin xcodegen"
+fi
+grep -Fq "xcodegen" "$TMP/error" || fallar "el error no dice que falta xcodegen: $(cat "$TMP/error")"
+[ ! -e "$FALSO/apps/archivos/apple/proyecto-generado.yml" ] || fallar "no debe crear proyecto-generado.yml si falta xcodegen"
+[ ! -d "$FALSO/apps/archivos/apple/Generado" ] || fallar "no debe crear Generado si falta xcodegen"
+echo "ok - diagnóstico claro y sin restos si falta xcodegen"
+
 valores=$( unset ATENEA_REPO ATENEA_RAMA_PUERTA SERVIDOR_ARCHIVOS ATENEA_TRABAJO; valores_comun )
 [ "$(linea "$valores" 1)" = "$RAIZ" ] || fallar "ATENEA_REPO por defecto no es la raíz del monorepo: $(linea "$valores" 1)"
 [ "$(linea "$valores" 2)" = "$RAIZ/apps/archivos/servidor" ] || fallar "el servidor por defecto no es apps/archivos/servidor: $(linea "$valores" 2)"
@@ -121,5 +135,14 @@ fi
 grep -Fq "$SIN_REPO" "$TMP/error" || fallar "el error de arrancar.sh no dice la ruta: $(cat "$TMP/error")"
 grep -Fq "ATENEA_REPO" "$TMP/error" || fallar "el error de arrancar.sh no dice el override"
 echo "ok - diagnóstico claro del arnés si falta la puerta"
+
+TRABAJO_RAMA="$TMP/trabajo rama mala"
+if ( unset ATENEA_REPO; NODE=true ATENEA_TRABAJO="$TRABAJO_RAMA" ATENEA_RAMA_PUERTA=rama-que-no-existe sh "$ARRANCAR" ) \
+    >"$TMP/salida" 2>"$TMP/error"; then
+    fallar "arrancar.sh siguió con una rama de la puerta que no existe"
+fi
+grep -Fq "No he podido sacar la puerta" "$TMP/error" || fallar "el error no dice que no se pudo sacar la puerta: $(cat "$TMP/error")"
+[ ! -e "$TRABAJO_RAMA/puerta-fuente.tar" ] || fallar "no debe quedar el archivo de la puerta si falla git archive"
+echo "ok - diagnóstico claro si la rama de la puerta no existe"
 
 echo "Pruebas de rutas de Archivos pasadas."
