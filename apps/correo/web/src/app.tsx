@@ -1,15 +1,17 @@
 // La web de Correo entera: el lateral, lo que pida la dirección y los avisos. Aquí viven los atajos que no son de la lista
 // (`c`, `/`, `?`, `u`, `Esc`), los eventos en vivo y la sesión (un 401 lleva a la página de entrar de la puerta).
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Avisos } from "./componentes/Avisos";
 import { BotonMenu } from "./componentes/Barra";
 import { Lateral } from "./componentes/Lateral";
+import { Paleta } from "./componentes/Paleta";
 import { abrirEventos } from "./estado/eventos";
 import { cargarCarpetas, cargarCuentas, cargarOtrasApps, leerEstado, poner, useAlmacen } from "./estado/almacen";
 import { Enlace } from "./componentes/Enlace";
 import { portadaDeLaPuerta } from "./modelo/portada";
 import { escribiendo } from "./modelo/teclado";
+import { comandosDePaleta } from "./modelo/paleta";
 import { analizar, navegar, rutaActual, type Ruta } from "./modelo/rutas";
 import { Ajustes } from "./vistas/Ajustes";
 import { Ayuda, DialogoDeAyuda } from "./vistas/Ayuda";
@@ -29,9 +31,26 @@ export function rutaDeLaDireccion(): Ruta {
 export function App() {
     const [ruta, setRuta] = useState<Ruta>(() => rutaDeLaDireccion());
     const [ayuda, setAyuda] = useState(false);
+    const [paletaAbierta, setPaletaAbierta] = useState(false);
     const sinSesion = useAlmacen((e) => e.sinSesion);
     const enVivo = useAlmacen((e) => e.enVivo);
     const avisos = useAlmacen((e) => e.avisos.length);
+    const cuentas = useAlmacen((e) => e.cuentas);
+    const carpetas = useAlmacen((e) => e.carpetas);
+    const comandos = useMemo(() => comandosDePaleta(cuentas, carpetas), [cuentas, carpetas]);
+    // Quien tenía el foco antes de abrir la paleta lo recupera al cerrarla.
+    const focoAntesDePaleta = useRef<HTMLElement | null>(null);
+    const paletaEstabaAbierta = useRef(false);
+
+    useEffect(() => {
+        if (paletaEstabaAbierta.current && !paletaAbierta) {
+            const previo = focoAntesDePaleta.current;
+            focoAntesDePaleta.current = null;
+            if (previo?.isConnected) previo.focus();
+            else document.getElementById("principal")?.focus();
+        }
+        paletaEstabaAbierta.current = paletaAbierta;
+    }, [paletaAbierta]);
 
     // La dirección manda: al cambiar (un enlace, el botón de atrás), se vuelve a pintar.
     useEffect(() => {
@@ -59,9 +78,30 @@ export function App() {
         return abrirEventos();
     }, []);
 
-    // Los atajos que no son de la lista.
+    const abrirPaleta = () => {
+        const activo = document.activeElement;
+        focoAntesDePaleta.current = activo instanceof HTMLElement && activo !== document.body ? activo : null;
+        setPaletaAbierta(true);
+    };
+
+    // Los atajos que no son de la lista (y la paleta de comandos con Cmd/Ctrl+K).
     useEffect(() => {
         const alPulsar = (e: KeyboardEvent) => {
+            const conPaleta = (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
+            if (paletaAbierta) {
+                if (e.key === "Escape" || (conPaleta && !e.repeat)) {
+                    e.preventDefault();
+                    setPaletaAbierta(false);
+                }
+                return;
+            }
+            if (conPaleta) {
+                // Escribiendo en un campo, las teclas son para el campo: la paleta no se mete en medio.
+                if (e.repeat || escribiendo(e.target)) return;
+                e.preventDefault();
+                abrirPaleta();
+                return;
+            }
             if (e.key === "Escape") {
                 setAyuda(false);
                 if (leerEstado().menuAbierto) {
@@ -153,6 +193,7 @@ export function App() {
             ) : null}
 
             {ayuda ? <DialogoDeAyuda alCerrar={() => setAyuda(false)} /> : null}
+            {paletaAbierta ? <Paleta comandos={comandos} alCerrar={() => setPaletaAbierta(false)} /> : null}
             {avisos > 0 ? <Avisos /> : null}
         </div>
     );

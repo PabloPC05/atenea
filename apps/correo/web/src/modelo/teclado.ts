@@ -21,6 +21,7 @@ export const ATAJOS: { tecla: string; que: string }[] = [
     { tecla: "x", que: "Seleccionar el correo de la lista" },
     { tecla: "Intro", que: "Abrir el correo seleccionado" },
     { tecla: "/", que: "Buscar en todo el correo" },
+    { tecla: "Ctrl/⌘ K", que: "Paleta de comandos" },
     { tecla: "u", que: "Volver a la lista" },
     { tecla: "Esc", que: "Cerrar lo que esté abierto" },
     { tecla: "?", que: "Esta ayuda" }
