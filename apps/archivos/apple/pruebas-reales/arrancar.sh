@@ -35,10 +35,14 @@ preparar_clave
 if [ ! -f "$PUERTA_FUENTE/puerta/dist/main.js" ]; then
     decir "Sacando la puerta de $ATENEA_RAMA_PUERTA y compilándola (una vez)…"
     rm -rf "$PUERTA_FUENTE"
+    ARCHIVO_PUERTA="$TRABAJO/puerta-fuente.tar"
+    git -C "$ATENEA_REPO" archive --output="$ARCHIVO_PUERTA" "$ATENEA_RAMA_PUERTA" \
+        package.json package-lock.json tsconfig.base.json paquetes puerta \
+        || { rm -f "$ARCHIVO_PUERTA"; morir "No he podido sacar la puerta de $ATENEA_REPO ($ATENEA_RAMA_PUERTA)."; }
     mkdir -p "$PUERTA_FUENTE"
-    git -C "$ATENEA_REPO" archive "$ATENEA_RAMA_PUERTA" package.json package-lock.json tsconfig.base.json paquetes puerta \
-        | tar -x -C "$PUERTA_FUENTE" \
-        || morir "No he podido sacar la puerta de $ATENEA_REPO ($ATENEA_RAMA_PUERTA)."
+    tar -x -f "$ARCHIVO_PUERTA" -C "$PUERTA_FUENTE" \
+        || { rm -rf "$PUERTA_FUENTE" "$ARCHIVO_PUERTA"; morir "No he podido descomprimir la puerta de $ATENEA_REPO ($ATENEA_RAMA_PUERTA)."; }
+    rm -f "$ARCHIVO_PUERTA"
     (cd "$PUERTA_FUENTE" && npm ci --no-audit --no-fund >/dev/null) || morir "No he podido instalar lo de la puerta."
     (cd "$PUERTA_FUENTE" && npm run build >/dev/null) || morir "No he podido compilar la puerta."
 fi

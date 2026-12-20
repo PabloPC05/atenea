@@ -98,6 +98,20 @@ ESPERADA=$(cd "$FALSO/apple/AteneaKit" && pwd)
 comprobar_path "$FALSO/apps/correo/apple/proyecto-generado.yml" "$ESPERADA"
 echo "ok - monorepo en una ruta con espacios"
 
+SIN_XCODEGEN="$TMP/bin-sin-xcodegen"
+mkdir -p "$SIN_XCODEGEN"
+for herramienta in dirname mkdir awk; do
+    ln -s "$(command -v "$herramienta")" "$SIN_XCODEGEN/$herramienta"
+done
+rm -rf "$FALSO/apps/correo/apple/Generado" "$FALSO/apps/correo/apple/proyecto-generado.yml"
+if PATH="$SIN_XCODEGEN" /bin/sh "$FALSO/apps/correo/apple/guion/generar-proyecto.sh" >"$TMP/salida" 2>"$TMP/error"; then
+    fallar "el generador siguió sin xcodegen"
+fi
+grep -Fq "xcodegen" "$TMP/error" || fallar "el error no dice que falta xcodegen: $(cat "$TMP/error")"
+[ ! -e "$FALSO/apps/correo/apple/proyecto-generado.yml" ] || fallar "no debe crear proyecto-generado.yml si falta xcodegen"
+[ ! -d "$FALSO/apps/correo/apple/Generado" ] || fallar "no debe crear Generado si falta xcodegen"
+echo "ok - diagnóstico claro y sin restos si falta xcodegen"
+
 valores=$( unset ATENEA_SERVIDORES ATENEA_REPO ATENEA_PUERTA_REPO ATENEA_CORREO_REPO ATENEA_TRABAJO; valores_comun )
 [ "$(linea "$valores" 1)" = "$RAIZ" ] || fallar "la puerta por defecto no es la raíz del monorepo: $(linea "$valores" 1)"
 [ "$(linea "$valores" 2)" = "$RAIZ/apps/correo" ] || fallar "el correo por defecto no es apps/correo: $(linea "$valores" 2)"

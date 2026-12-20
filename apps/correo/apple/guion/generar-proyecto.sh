@@ -15,6 +15,10 @@ if [ ! -f "$RUTA/Package.swift" ]; then
     exit 1
 fi
 RUTA=$(cd "$RUTA" && pwd)
+if ! command -v xcodegen >/dev/null 2>&1; then
+    echo "No encuentro xcodegen en el PATH: instálalo para generar el proyecto." >&2
+    exit 1
+fi
 mkdir -p "$AQUI/Generado"
 
 # Sustituye el marcador sin que importen espacios (ni `&`, `|` o `\`) en la ruta.
@@ -27,10 +31,6 @@ RUTA_NUEVA="$RUTA" awk '
         print
     }
 ' "$AQUI/proyecto.yml" > "$AQUI/proyecto-generado.yml"
-if ! command -v xcodegen >/dev/null 2>&1; then
-    echo "No encuentro xcodegen en el PATH: instálalo para generar el proyecto." >&2
-    exit 1
-fi
 cd "$AQUI"
 xcodegen generate --spec proyecto-generado.yml --quiet
 echo "Proyecto generado: AteneaCorreo.xcodeproj (AteneaKit en $RUTA)"
