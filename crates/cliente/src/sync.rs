@@ -17,6 +17,7 @@ use atenea_contrato::{ElementoManifiesto, ManifiestoEspacio, PerfilSync};
 use crate::cache::EstadoRuta;
 use crate::cliente::Cliente;
 use crate::error::ErrorCliente;
+use crate::tipos::{perfil_activo, perfil_solo_lectura};
 use crate::util::{
     ahora_iso, ahora_ms, escribir_atomico, esta_en_git, normalizar_ruta_relativa,
     ruta_segura, sha256_archivo, sha256_hex,
@@ -1195,6 +1196,16 @@ pub async fn planificar_perfil(
     perfil: &PerfilSync,
     estado: &HashMap<String, EstadoRuta>,
 ) -> Result<PlanSync, ErrorCliente> {
+    if !perfil_activo(perfil) {
+        return Ok(PlanSync {
+            disponible: true,
+            avisos: vec![format!(
+                "El perfil «{}» está inactivo; no se sincroniza.",
+                perfil.nombre
+            )],
+            ..PlanSync::default()
+        });
+    }
     if perfil.carpeta.trim().is_empty() {
         return Err(ErrorCliente::Config(format!(
             "El perfil «{}» no tiene carpeta local.",
@@ -1218,6 +1229,22 @@ pub async fn planificar_perfil(
     let mut plan = planificar(&local, &remota, estado);
     if let Some(aviso) = respuesta.aviso {
         plan.avisos.push(aviso);
+    }
+    if perfil_solo_lectura(perfil) {
+        let antes = plan.acciones.len();
+        plan.acciones.retain(|accion| {
+            !matches!(
+                accion,
+                AccionSync::Subir { .. } | AccionSync::CrearCarpetaRemota { .. }
+            )
+        });
+        let omitidas = antes - plan.acciones.len();
+        if omitidas > 0 {
+            plan.avisos.push(format!(
+                "El perfil «{}» es de solo lectura; se omiten {omitidas} cambios que modificarían el servidor.",
+                perfil.nombre
+            ));
+        }
     }
     Ok(plan)
 }
