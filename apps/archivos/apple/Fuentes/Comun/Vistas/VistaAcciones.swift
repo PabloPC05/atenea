@@ -10,6 +10,8 @@ import SwiftUI
 
 #if canImport(UIKit)
 import UIKit
+#elseif canImport(AppKit)
+import AppKit
 #endif
 
 /// Una acción que pide una hoja o un diálogo.
@@ -39,6 +41,9 @@ public enum Portapapeles {
     public static func copiar(_ texto: String) {
         #if canImport(UIKit)
         UIPasteboard.general.string = texto
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(texto, forType: .string)
         #endif
     }
 }
@@ -289,7 +294,7 @@ struct BotonRapido: View {
             .frame(maxWidth: .infinity, minHeight: 72)
             .padding(.vertical, 6)
             .background(
-                puesto == true ? Color.accentColor.opacity(0.14) : Color(.secondarySystemGroupedBackground),
+                puesto == true ? Color.accentColor.opacity(0.14) : Color.ateneaFondoAgrupado,
                 in: RoundedRectangle(cornerRadius: 14, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -365,10 +370,12 @@ public struct VistaDetalle: View {
                     }
                 }
             }
+            #if os(iOS)
             .listSectionSpacing(.compact)
+            #endif
             .tint(.primary)
             .navigationTitle("Información")
-            .navigationBarTitleDisplayMode(.inline)
+            .tituloCompacto()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { cerrar() }
@@ -480,19 +487,25 @@ public struct VistaElegirCarpeta: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                ToolbarItem(placement: .bottomBar) {
-                    Button {
-                        alElegir(carpeta)
-                        cerrar()
-                    } label: {
-                        Text("\(boton) · «\(RutaArchivos.titulo(carpeta))»")
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .accessibilityLabel(boton)
-                }
+                #if os(iOS)
+                ToolbarItem(placement: .bottomBar) { botonDeElegir(carpeta) }
+                #else
+                ToolbarItem(placement: .confirmationAction) { botonDeElegir(carpeta) }
+                #endif
             }
+    }
+
+    private func botonDeElegir(_ carpeta: String) -> some View {
+        Button {
+            alElegir(carpeta)
+            cerrar()
+        } label: {
+            Text("\(boton) · «\(RutaArchivos.titulo(carpeta))»")
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.glassProminent)
+        .accessibilityLabel(boton)
     }
 }
 
@@ -524,7 +537,7 @@ private struct ListaDeCarpetas: View {
             }
         }
         .navigationTitle(RutaArchivos.titulo(carpeta))
-        .navigationBarTitleDisplayMode(.inline)
+        .tituloCompacto()
         .task { await estado.cargar(carpeta: carpeta) }
     }
 }

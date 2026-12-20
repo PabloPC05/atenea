@@ -1,4 +1,4 @@
-# Especificación de XcodeGen para la app de Archivos de Atenea (iPhone) y su extensión de compartir.
+# Especificación de XcodeGen para la app de Archivos de Atenea (iPhone, Mac) y su extensión de compartir.
 #
 # No se usa directamente: `guion/generar-proyecto.sh` sustituye `__ATENEAKIT__` por la ruta del paquete AteneaKit del monorepo (o
 # `ATENEAKIT_RUTA`) y genera el proyecto. El proyecto generado no va en git: se rehace en cada compilación.
@@ -12,6 +12,7 @@ options:
   developmentLanguage: es
   deploymentTarget:
     iOS: "26.0"
+    macOS: "26.0"
 
 settings:
   base:
@@ -99,6 +100,32 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Entitlements/Compartir.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
 
+  # La app nativa para el Mac: tres columnas (lateral, navegador de carpetas y detalle), sin extensión ni File Provider todavía.
+  AteneaArchivosMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Fuentes/Comun
+      - path: Fuentes/macOS
+    dependencies:
+      - package: AteneaKit
+        product: AteneaKit
+    info:
+      path: Generado/Info-macOS.plist
+      properties:
+        CFBundleDisplayName: Archivos
+        CFBundleName: Archivos
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: Atenea · AGPL-3.0
+        # Para las pruebas contra la puerta de verdad en 127.0.0.1 (HTTP solo dentro de este Mac).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.archivos.mac
+
   # La app de verdad, tocada como la tocaría una persona, en el simulador. Va contra los servidores de verdad
   # (`guion/pruebas-reales.sh`); sin ellos se salta.
   AteneaArchivosUITests:
@@ -137,6 +164,30 @@ targets:
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/AteneaArchivos.app/AteneaArchivos"
         BUNDLE_LOADER: "$(TEST_HOST)"
 
+  # Las pruebas del Mac: se compilan las fuentes de la app en el propio paquete de pruebas, sin TEST_HOST, para ejecutarlas con
+  # xctest sin abrir la app ni ninguna ventana. Prueban el navegador, los datos del detalle, los estados y las vistas montadas.
+  AteneaArchivosMacPruebas:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Fuentes/Comun
+      - path: Fuentes/macOS
+        excludes:
+          - AppArchivosMac.swift
+      - path: Pruebas/MacPruebas
+      - path: Pruebas/Soporte/ArchivosJuguete.swift
+      - path: Pruebas/Soporte/Ayudas.swift
+    dependencies:
+      - package: AteneaKit
+        product: AteneaKit
+      - package: AteneaKit
+        product: AteneaKitJuguete
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.atenea.archivos.mac.pruebas
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+
 schemes:
   AteneaArchivos:
     build:
@@ -150,3 +201,15 @@ schemes:
       targets:
         - AteneaArchivosPruebas
         - AteneaArchivosUITests
+
+  AteneaArchivosMac:
+    build:
+      targets:
+        AteneaArchivosMac: all
+        AteneaArchivosMacPruebas: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - AteneaArchivosMacPruebas

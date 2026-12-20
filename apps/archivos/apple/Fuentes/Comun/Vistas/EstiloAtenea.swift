@@ -153,7 +153,7 @@ public struct IconoDeElemento: View {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: tamano * 0.4))
                         .foregroundStyle(.white, Color.green)
-                        .background(Circle().fill(Color(.systemBackground)).padding(-1.5))
+                        .background(Circle().fill(Color.ateneaFondo).padding(-1.5))
                         .offset(x: tamano * 0.12, y: tamano * 0.08)
                         .accessibilityHidden(true)
                 }
@@ -306,7 +306,7 @@ public struct CeldaDeElemento: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: elemento.esCarpeta ? 12 : 16, style: .continuous)
-                .strokeBorder(seleccionado == true ? Color.accentColor : Color(.separator).opacity(contraste == .increased ? 1 : 0.6),
+                .strokeBorder(seleccionado == true ? Color.accentColor : Color.ateneaSeparador.opacity(contraste == .increased ? 1 : 0.6),
                               lineWidth: seleccionado == true ? 2.5 : 1)
         }
         .overlay(alignment: elemento.esCarpeta ? .trailing : .topLeading) {
@@ -338,7 +338,7 @@ public struct CeldaDeElemento: View {
         .padding(.trailing, 34)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.ateneaFondoSecundario, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private var tarjeta: some View {
@@ -382,7 +382,7 @@ public struct CeldaDeElemento: View {
             .padding(.trailing, 38)
             .frame(minHeight: 52)
         }
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.ateneaFondoSecundario, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 

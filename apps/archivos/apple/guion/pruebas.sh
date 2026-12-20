@@ -8,12 +8,13 @@ set -eu
 AQUI=$(cd "$(dirname "$0")/.." && pwd)
 DESTINO_IOS=${DESTINO_IOS:-platform=iOS Simulator,name=iPhone 17e}
 DERIVADO=${DERIVADO:-$AQUI/DerivedData}
+JOBS=${JOBS:-2}
 
 "$AQUI/guion/generar-proyecto.sh"
 
 echo "== Pruebas en el simulador ($DESTINO_IOS) =="
 xcodebuild -project "$AQUI/AteneaArchivos.xcodeproj" -scheme AteneaArchivos \
-    -destination "$DESTINO_IOS" -derivedDataPath "$DERIVADO" \
+    -destination "$DESTINO_IOS" -derivedDataPath "$DERIVADO/ios" -jobs "$JOBS" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
     -skip-testing:AteneaArchivosUITests test
 

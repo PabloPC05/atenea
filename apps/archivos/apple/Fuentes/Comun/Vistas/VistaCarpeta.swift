@@ -186,10 +186,12 @@ public struct VistaCarpeta: View {
             if estado.puedeGestionar && !seleccionando { botonNuevo }
         }
         .navigationTitle(seleccionando ? tituloDeSeleccion : titulo)
+        #if os(iOS)
         .navigationBarTitleDisplayMode(carpeta.isEmpty && !seleccionando ? .large : .inline)
         .navigationBarBackButtonHidden(seleccionando)
         .toolbar { if seleccionando { barraDeSeleccion } else { barra } }
         .toolbar(seleccionando ? .hidden : .automatic, for: .tabBar)
+        #endif
         .modifier(BuscadorDeArchivos(estado: estado, carpeta: carpeta, siempreVisible: carpeta.isEmpty))
         .refreshable { await estado.cargar(carpeta: carpeta) }
         .task { await estado.cargar(carpeta: carpeta) }
@@ -430,6 +432,7 @@ public struct VistaCarpeta: View {
 
     // MARK: - Las barras
 
+    #if os(iOS)
     @ToolbarContentBuilder
     private var barra: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
@@ -502,6 +505,7 @@ public struct VistaCarpeta: View {
             }
         }
     }
+    #endif
 
     // MARK: - Selección
 
@@ -611,7 +615,7 @@ public struct VistaListaLocal: View {
         .overlay {
             if elementos.isEmpty {
                 if cual == .recientes {
-                    VistaVacia(simbolo: "clock", titulo: "Nada reciente", detalle: "Lo que abras en este iPhone saldrá aquí.")
+                    VistaVacia(simbolo: "clock", titulo: "Nada reciente", detalle: "Lo que abras en este \(Aparato.nombreDelSitio) saldrá aquí.")
                 } else {
                     VistaVacia(simbolo: "star", titulo: "Sin destacados",
                                detalle: "Toca «⋯» en un archivo o una carpeta, o mantenlo pulsado, y elige «Destacar».")

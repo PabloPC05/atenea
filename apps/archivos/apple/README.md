@@ -1,27 +1,31 @@
-# Archivos de Atenea para iPhone
+# Archivos de Atenea para iPhone y Mac
 
-Un Drive propio, nativo: la app de **Archivos** de [Atenea](https://github.com/PabloPC05/atenea) para el iPhone. Ves y ordenas las
-carpetas de tu instalación, abres cualquier documento en la vista previa, subes desde Archivos, Fotos o la cámara, compartes con un
-enlace que caduca, copias la cita para la memoria y te llevas lo que quieras **sin conexión**.
+Un Drive propio, nativo: la app de **Archivos** de [Atenea](https://github.com/PabloPC05/atenea) para el iPhone y el Mac. En el
+iPhone ves y ordenas las carpetas de tu instalación, abres cualquier documento en la vista previa, subes desde Archivos, Fotos o la
+cámara, compartes con un enlace que caduca, copias la cita para la memoria y te llevas lo que quieras **sin conexión**. En el Mac
+tienes el primer destino nativo de escritorio: barra lateral, navegador de carpetas y vista de detalle.
 
-- **Un proyecto, dos destinos**: la app (`AteneaArchivos`, que se llama «Archivos») y su extensión para compartir desde otras apps
-  (`Compartir`). Lo común en `Fuentes/Comun`, lo del iPhone en `Fuentes/iOS` y la extensión en `Fuentes/Compartir`. Solo iPhone: la app
-  de Mac tipo Drive es otra cosa y va más adelante.
-- **SwiftUI**, iOS 26 (las actuales menos una, contrato §10), Swift 6 con concurrencia estricta.
+- **Un proyecto, tres destinos**: la app del iPhone (`AteneaArchivos`, que se llama «Archivos»), su extensión para compartir desde
+  otras apps (`Compartir`) y la app nativa del Mac (`AteneaArchivosMac`). Lo común en `Fuentes/Comun`, lo del iPhone en
+  `Fuentes/iOS`, la extensión en `Fuentes/Compartir` y lo del Mac en `Fuentes/macOS`.
+- **SwiftUI**, iOS 26 y macOS 26 (las actuales menos una, contrato §10), Swift 6 con concurrencia estricta.
 - Depende de **`AteneaKit`** (`../../../apple/AteneaKit` desde esta carpeta): el cliente de la puerta, el emparejamiento, el Llavero, los IDs y las citas, la
   copia local y la cola. La estructura, los guiones y el estilo son los de la app de Correo.
 - Proyecto generado con **XcodeGen** y compilado con `xcodebuild` **sin firmar**.
+- **El Mac, todavía sin File Provider**: no hay extensión del Mac, ni integración con Finder, ni dominio de File Provider; los archivos
+  se abren con la app del sistema después de bajarlos. La app del iPhone y su extensión siguen siendo las de siempre.
 
 ## Cómo se compila y se prueba
 
 `AteneaKit` se toma del monorepo (`../../../apple/AteneaKit` desde `apps/archivos/apple`); si está en otro sitio,
 `ATENEAKIT_RUTA=…` (con comillas si la ruta tiene espacios). Si falta `Package.swift`, el guion lo dice y sale con error.
-Todo va en el simulador **iPhone 17e** (`DESTINO_IOS=…` para otro).
+Todo va en el simulador **iPhone 17e** (`DESTINO_IOS=…` para otro) y en el Mac (`platform=macOS`).
 
 ```sh
 ./guion/generar-proyecto.sh     # deja AteneaArchivos.xcodeproj (no va en git)
-./guion/compilar.sh             # la app y la extensión, sin firmar
-./guion/pruebas.sh              # las pruebas contra el juguete (las reales y la de interfaz se saltan)
+./guion/compilar.sh             # iPhone (app y extensión) y Mac, sin firmar y con -jobs 2
+./guion/pruebas.sh              # pruebas del iPhone contra el juguete (las reales y la de interfaz se saltan)
+./guion/pruebas-mac.sh          # pruebas del Mac sin ventanas ni TEST_HOST, contra el juguete
 ./guion/pruebas-firmadas.sh     # lo mismo firmado ad-hoc (el Llavero y el grupo de apps de verdad)
 pruebas-reales/arrancar.sh --limpio && ./guion/pruebas-reales.sh && pruebas-reales/parar.sh   # contra la puerta y Archivos de verdad
 pruebas-reales/arrancar.sh --limpio && node pruebas-reales/muestras.mjs && ./guion/capturas.sh /ruta && pruebas-reales/parar.sh
@@ -29,7 +33,8 @@ pruebas-reales/arrancar.sh --limpio && node pruebas-reales/muestras.mjs && ./gui
 ./guion/pruebas-rutas.sh        # resuelve las rutas del generador y del arnés en Linux, sin Xcode
 ```
 
-`DERIVADO=…` cambia la carpeta de `DerivedData` (por defecto, `apple/DerivedData`, fuera de git).
+`DERIVADO=…` cambia la carpeta de `DerivedData` (por defecto, `apple/DerivedData`, fuera de git); iOS usa `$DERIVADO/ios` y el Mac
+`$DERIVADO/mac`. `JOBS=…` cambia los trabajos de `xcodebuild` (por defecto 2, para no ahogar la máquina).
 
 ## Qué hay
 
@@ -42,9 +47,11 @@ pruebas-reales/arrancar.sh --limpio && node pruebas-reales/muestras.mjs && ./gui
 | `Fuentes/Comun/Modelo/EstadoApp.swift` | todo lo que la app sabe y hace: navegar, abrir, operar, la cola sin conexión, las subidas, los enlaces, los eventos |
 | `Fuentes/Comun/Buzon/BuzonCompartido.swift` | el buzón entre la extensión y la app (lo compilan los dos destinos) |
 | `Fuentes/Comun/Vistas/` | la carpeta en lista y en cuadrícula (con orden, selección múltiple y «+»), la búsqueda en cápsula con sus filtros (`Buscador.swift`), las miniaturas (`Miniatura.swift`), las acciones (menú contextual, deslizar, VoiceOver y la hoja del «⋯»), elegir carpeta, compartir con enlace, compartidos, papelera, recientes, destacados, ajustes y emparejar |
-| `Fuentes/iOS/` | la app: pestañas, la vista previa (QuickLook), el lector de QR y la cámara |
-| `Fuentes/Compartir/` | la extensión «Guardar en Archivos» |
-| `Pruebas/` | las pruebas, el juguete (`Soporte/ArchivosJuguete.swift`) y las de verdad (`Soporte/ServidoresReales.swift`); `Pruebas/UI`, la de interfaz |
+| `Fuentes/iOS/` | la app del iPhone: pestañas, la vista previa (QuickLook), el lector de QR y la cámara |
+| `Fuentes/macOS/` | la app del Mac: `NavegadorMac.swift` (secciones, historial de carpetas, selección y datos del detalle), `VistaRaizMac.swift` (tres columnas), `VistaLateralMac.swift`, `VistaNavegadorMac.swift` (migas de pan, listas y estados vacíos, de carga y error), `VistaDetalleMac.swift` (información y acciones) y `AppArchivosMac.swift` |
+| `Fuentes/Comun/Vistas/Compatibilidad.swift` | los colores del sistema con su nombre en iOS y macOS y los modificadores de barra que solo existen en iOS, para que lo común compile en los dos destinos |
+| `Fuentes/Compartir/` | la extensión «Guardar en Archivos» (solo iPhone) |
+| `Pruebas/` | las pruebas del iPhone, el juguete (`Soporte/ArchivosJuguete.swift`) y las de verdad (`Soporte/ServidoresReales.swift`); `Pruebas/MacPruebas`, las del Mac; `Pruebas/UI`, la de interfaz |
 | `pruebas-reales/` | el arnés que levanta la puerta y el servidor de Archivos de verdad (ver su [README](pruebas-reales/README.md)) |
 
 ## Decisiones
@@ -86,6 +93,18 @@ pruebas-reales/arrancar.sh --limpio && node pruebas-reales/muestras.mjs && ./gui
   papelera). Fuentes y colores del sistema (claro, oscuro y más contraste), todo crece con la letra (`@ScaledMetric`) y los botones
   pequeños tienen 44×44 pt. El tipo de un archivo se dice con el símbolo, no solo con el color; un estado (destacado, sin conexión, un
   enlace activo o revocado, un filtro puesto), con símbolo y palabra.
+
+- **El Mac reutiliza lo común**: `EstadoApp`, los modelos (`Elemento`, `RutaArchivos`, `Tamano`…), `VistaEmparejar`, `VistaAjustes`,
+  `BandaDeEstado`, `FilaDeElemento` y `VistaVacia` son los mismos del iPhone. La barra lateral tiene Mi unidad, Recientes, Destacados,
+  Compartidos y Papelera; el navegador enseña la carpeta con migas de pan e historial (atrás, adelante y subir) y el detalle los datos
+  del elemento (tipo, ubicación, ruta, tamaño, fecha, ID y cita, con `GET /id?ruta=` si el archivo aún no traía ID) y sus acciones.
+  Sin permiso `gestionar` no se ofrecen las que cambian algo; un error del servidor con la lista vacía se enseña como error con su
+  mensaje y «Reintentar», y sin emparejar se ofrece «Emparejar…».
+- **UIKit aislado**: lo común usa `#if os(iOS)` para lo que solo existe en iOS (títulos de barra, teclado, cámara, pestañas) y en el
+  Mac usa AppKit para lo que era UIKit: `NSPasteboard` al copiar, `NSImage` en las miniaturas de QuickLook y `NSWorkspace` al abrir un
+  archivo. Las pruebas del Mac compilan las fuentes en su propio paquete sin `TEST_HOST`, así que no se abre ninguna ventana.
+- **Lo que aún no hace el Mac**: nada de File Provider, Finder ni extensión de compartir; la vista previa integrada (QuickLook) y la
+  búsqueda en cápsula quedan para entregas siguientes. Sin firma, el Llavero del Mac se repliega a memoria como en el iPhone.
 
 ## El diseño
 
@@ -174,6 +193,13 @@ No se ha cambiado `AteneaKit`; esto vive en la app y convendría subirlo:
   una carpeta, abrir el PDF en la vista previa y cerrarla, crear una carpeta, renombrarla y tirarla a la papelera desde el menú
   contextual.
 
+### Pruebas del Mac
+
+12 pruebas (XCTest, `./guion/pruebas-mac.sh`) sin red ni ventanas: el navegador (secciones, historial, subir, abrir carpeta y archivo,
+selección), los estados de la lista (sin emparejar, cargando, vacío, error y con elementos), los datos del detalle, el emparejamiento
+con el juguete y el montaje con `NSHostingView` de la barra lateral, el navegador, el detalle, las pantallas comunes de emparejar y
+ajustes y la raíz. No se abren ventanas ni se lanza la app: el destino de pruebas es un paquete lógico sin `TEST_HOST`.
+
 ## Lo que no se ha podido probar
 
 - **La extensión de compartir en marcha**: sin firma no hay grupo de apps, y lanzar la hoja de compartir de otra app desde XCUITest no
@@ -183,3 +209,7 @@ No se ha cambiado `AteneaKit`; esto vive en la app y convendría subirlo:
 - **El Llavero y el grupo de apps de verdad**: `guion/pruebas-firmadas.sh` firma ad-hoc para eso, pero la tanda de este PR es sin firmar.
 - **El aspecto fino**: se comprueba que todo se pinta (claro, oscuro, letra de accesibilidad) y la interfaz funciona; las capturas se
   miran a ojo (no hay comparación automática de imágenes).
+- **El Mac con ventana y con documentos reales**: como esta tanda es sin ventanas ni firma, no se ha abierto la app del Mac ni se ha
+  probado a mano la apertura con `NSWorkspace` de documentos de verdad, ni el Llavero del Mac firmado; lo que hay son las pruebas de
+  navegador, estados, datos y montaje de vistas, y la compilación sin firmar. Tampoco hay todavía File Provider, Finder ni extensión
+  de compartir en el Mac.
