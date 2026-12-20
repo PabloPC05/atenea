@@ -41,6 +41,24 @@ Su prueba, sola y sin piezas: `node --test pruebas/integracion/certificado-jugue
 node pruebas/integracion/integracion.mjs
 ```
 
+Antes de clonar, construir o arrancar nada, la orden hace una **comprobación previa (preflight)**. Si algo no está
+listo, enseña todos los problemas juntos, cada uno con la ruta o el valor que falló y qué hacer para arreglarlo, y
+sale con código no cero sin tocar el árbol de trabajo ni levantar procesos. Comprueba:
+
+- **Dependencias**: Node 22.18 o posterior, `node` y `git` en el `PATH`, y `npm` solo si hay alguna pieza por construir.
+  Si se piden los puntos 2 o 9 (o todos), Playwright, su Chromium y las bibliotecas que Chromium necesite; si se pide
+  otro punto, no hace falta. Si faltan bibliotecas, el aviso dice cuáles y que se pueden pasar con `--bibliotecas` o
+  `ATENEA_PRUEBAS_LD_LIBRARY_PATH`.
+- **Rutas personalizadas**: cada ruta local de `--puerta`, `--comando`, `--correo`, `--archivos` y `--memoria` tiene
+  que existir, ser un repositorio git con commit y traer los archivos base de su pieza. Con `--sin-construir=1` también
+  tienen que estar sus artefactos ya construidos. Las fuentes `url#rama` se validan sin tocar la red y sus archivos se
+  comprueban otra vez al terminar el clon. Se respetan las rutas con espacios y las que se pasen en cualquier opción.
+- **Opciones con ruta**: `--certificado` y `--clave` van juntos y deben existir; `--playwright` debe apuntar a un módulo
+  válido; `--trabajo` no puede ser un archivo y la carpeta de `--json` debe existir.
+
+`--solo-comprobar=1` hace solo esa comprobación y sale (0 si todo está bien, 1 si falta algo), sin lanzar la
+integración. Sus pruebas, positivas y negativas: `node --test pruebas/integracion/preflight.pruebas.mjs`.
+
 Sin argumentos usa las **rutas locales del monorepo** (la puerta en la raíz, y `cli/`, `apps/correo/`,
 `apps/archivos/` y `apps/memoria/`): no se clona nada. Cada pieza se puede dar también como **`url#rama`** (o
 `url#commit`), y entonces se clona limpia en el árbol de trabajo, o como una **ruta local** a un clon que ya tengas:
@@ -56,8 +74,9 @@ node pruebas/integracion/integracion.mjs \
 
 Lo que hace falta en la máquina:
 
-- **Node 22.18 o posterior** (el comando usa el de la máquina; el resto de piezas, Node 22.5+).
-- **`git`** y **`npm`** si se va a clonar y construir.
+- **Node 22.18 o posterior** (el comando usa el de la máquina; el resto de piezas, Node 22.5+, y `node` tiene que
+  estar en el `PATH` porque la prueba lanza procesos con él).
+- **`git`** en el `PATH`, y **`npm`** si hay que clonar y construir (si las piezas ya están construidas no se usa).
 - **Playwright** con su Chromium (`~/.cache/ms-playwright`) para los puntos 2 y 9. Se carga, por este orden, del que diga
   `--playwright=<carpeta>`, del que ya trae la web de Archivos (`<archivos>/web/node_modules/playwright`) o de
   `playwright` del `PATH`. Si este Chromium no encuentra sus bibliotecas, se le pasan solo a él con
@@ -131,6 +150,7 @@ punto y los commits probados. Lo que falla es **un hallazgo de la pieza**, no de
 | `--puertos=contrato` | Los puertos del contrato (879x) en vez de unos libres. |
 | `--conservar=1` | No borra el árbol de trabajo al acabar. |
 | `--sin-construir=1` | No construye nada: da por hecho que las piezas ya están construidas. |
+| `--solo-comprobar=1` | Solo ejecuta el preflight (dependencias y rutas); no construye ni arranca nada. |
 | `--playwright=<carpeta>`, `--bibliotecas=<rutas>` | Dónde está Playwright y las bibliotecas de su Chromium. |
 | `--certificado=<ruta>` y `--clave=<ruta>` | Otro certificado (y su clave) para el proxy de juguete, en vez del que se genera. |
 | `--json=<ruta>` | Deja el resumen y los resultados en un JSON. |
