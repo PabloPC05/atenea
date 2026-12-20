@@ -161,7 +161,7 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 | `crear_regla` | `gestionar` | — | la regla creada |
 | `editar_regla` | `gestionar` | `id` | la regla editada |
 | `borrar_regla` | `gestionar` | `id` | `{ borrada }` |
-| `aplicar_regla` | `gestionar` | `id` (y `limite`: cuántos correos de Recibidos mira por cuenta, 300 por defecto y 2000 como mucho) | `{ revisados, aplicada_a, mirados, aplicados, errores? }`: `revisados` = `mirados` (los que ha mirado) y `aplicada_a` = `aplicados` (a cuántos se la aplicó de verdad; los dos nombres valen lo mismo). Lo que no se pudo (modo solo lectura, un rechazo del proveedor, una escritura que quedó en la cola) va en `errores: [ { id, error } ]`, que solo está si hay alguno |
+| `aplicar_regla` | `gestionar` | `id` (y `limite`: cuántos correos de Recibidos mira por cuenta, 300 por defecto y 2000 como mucho; y `simular`: `true` para una vista previa) | Sin `simular`: `{ revisados, aplicada_a, mirados, aplicados, errores? }`: `revisados` = `mirados` (los que ha mirado) y `aplicada_a` = `aplicados` (a cuántos se la aplicó de verdad; los dos nombres valen lo mismo). Lo que no se pudo (modo solo lectura, un rechazo del proveedor, una escritura que quedó en la cola) va en `errores: [ { id, error } ]`, que solo está si hay alguno. Con `simular: true`: `{ simulado, revisados, mirados, coincidencias, mostrando, total }`, la vista previa de esa misma regla con el mismo permiso (`gestionar`), la misma ventana (`limite`) y el mismo criterio de coincidencia, sin mover, etiquetar, encolar, enviar ni tocar mensajes, cola, eventos ni reglas; `revisados` = `mirados`, `coincidencias` es la lista acotada (como mucho 50) de `{ id, id_c, cuenta, fecha, de, asunto }`, `mostrando` es lo que trae esa lista y `total` cuántos correos casan en la ventana mirada |
 | `responder` | `enviar` | `id` (y `a_todos`) | como `enviar`, pero lo que falta lo pone `preparar`: con solo `id` y `texto` contesta a quien toca, desde la cuenta que recibió el correo, con `RE:`, `In-Reply-To`, `References` y el hilo. Lo que la petición trae (`para`, `cc`, `asunto`…) manda sobre lo calculado |
 | `reenviar` | `enviar` | `id`, `para` | como `enviar`, con el correo original **dentro** del texto (quién lo escribió, cuándo, de qué iba y su cuerpo) y **con sus adjuntos**. No lo mete dos veces si el `texto` ya lo trae (es lo que `preparar` da en `citado`). `sin_adjuntos: true` los deja fuera; con `adjuntos` propios (aunque sea `[]`) valen esos |
 | `resolver` | `leer` | `id` | la ficha para citar |
@@ -177,6 +177,26 @@ también el id interno del prototipo (no sale en ninguna respuesta).
 
 ¹ `leer` con `marcar_leido` **escribe** en el buzón: pide `gestionar`, no `leer`. Es la única acción de lectura que cambia algo, y
 el servidor decide con la misma función que comprueba el permiso, así que lo que se comprueba y lo que se hace no pueden discrepar.
+
+### Vista previa de una regla
+
+`aplicar_regla` con `simular: true` enseña qué correos casan con una regla **existente** sin aplicarla: mismo permiso
+(`gestionar`), mismo `limite` por cuenta y el mismo criterio de coincidencia que la aplicación normal. No mueve, etiqueta, marca,
+encola, envía, anota eventos ni cambia contadores ni reglas (y por eso también se puede pedir en modo solo lectura).
+
+La respuesta cambia de forma a propósito para no confundirse con una aplicación real:
+
+```json
+{
+  "simulado": true, "revisados": 300, "mirados": 300,
+  "coincidencias": [ { "id": "c_…", "id_c": "c_…", "cuenta": "ana@ejemplo.com", "fecha": "…", "de": "Luis <luis@ejemplo.com>", "asunto": "Factura" } ],
+  "mostrando": 1, "total": 12
+}
+```
+
+`coincidencias` está acotada a 50 correos; `total` dice cuántos casan en toda la ventana mirada. Como no tiene efecto, la
+simulación no se guarda con `Idempotency-Key` (una aplicación real posterior con la misma clave sí se hace). Sin `simular` (o con un
+valor falso), la acción contesta exactamente como antes.
 
 ### Responder y reenviar
 

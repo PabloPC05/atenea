@@ -83,6 +83,14 @@ test("las filas de API.md nombran lo que contestan las acciones (aplicar_regla, 
         assert.equal(aplicada.revisados, aplicada.mirados);
         nombraLosCampos("aplicar_regla", aplicada);
         assert.ok(!/\{ aplicada, hechos, errores \}/.test(fila("aplicar_regla")), "la fila de aplicar_regla sigue con la forma vieja");
+        const previa = await s.llamar("aplicar_regla", { id: regla.id, simular: true });
+        for (const campo of ["simulado", "revisados", "mirados", "coincidencias", "mostrando", "total"]) {
+            assert.ok(campo in previa, `aplicar_regla con simular no devuelve «${campo}»`);
+        }
+        assert.equal(previa.simulado, true);
+        assert.equal(previa.total, 2);
+        assert.equal(previa.coincidencias.length, 2);
+        nombraLosCampos("aplicar_regla", previa);
 
         const borrador = await s.llamar("guardar_borrador", { para: "luis@ejemplo.com", asunto: "B", texto: "x" });
         nombraLosCampos("guardar_borrador", borrador);

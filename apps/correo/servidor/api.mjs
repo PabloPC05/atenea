@@ -22,7 +22,7 @@
 import { createServer } from "node:http";
 
 import { CABECERAS, DERIVA_MAXIMA_MS, FalloPuerta, verificarPeticion } from "./puerta.mjs";
-import { alcanza, permisoDe, permisoNecesario, tienePermiso } from "./permisos.mjs";
+import { alcanza, pideSimulacion, permisoDe, permisoNecesario, tienePermiso } from "./permisos.mjs";
 
 /** Lo máximo que se acepta de cuerpo: un adjunto de 10 MB en base64 entra de sobra. */
 export const MAX_CUERPO = 20 * 1024 * 1024;
@@ -554,7 +554,11 @@ export function crearApi({
                 const nombre = resto.startsWith("/acciones/") ? resto.slice("/acciones/".length) : resto.replace(/^\//, "");
                 if (/^[a-z_]+$/.test(nombre)) {
                     const argumentos = crudo.length ? cuerpo() : {};
-                    const r = await idempotente(accionDe(nombre, argumentos), async () => ({ codigo: 200, cuerpo: await ejecutarAccion(nombre, argumentos, contexto) }));
+                    // Una simulación de regla no tiene efecto que repetir: no se guarda en la idempotencia (así no envenena con su
+                    // respuesta una aplicación de verdad con la misma clave). El permiso se comprueba igual, dentro de ejecutarAccion.
+                    const r = pideSimulacion(nombre, argumentos)
+                        ? { codigo: 200, cuerpo: await ejecutarAccion(nombre, argumentos, contexto) }
+                        : await idempotente(accionDe(nombre, argumentos), async () => ({ codigo: 200, cuerpo: await ejecutarAccion(nombre, argumentos, contexto) }));
                     const salida = r.repetida ? { ...r.cuerpo, idempotente: true } : r.cuerpo;
                     return json(res, r.codigo, salida);
                 }
