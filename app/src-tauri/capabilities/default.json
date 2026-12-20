@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Permisos por defecto de la app unificada de Atenea",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

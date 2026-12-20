@@ -14,3 +14,8 @@ pruebas-tmp/
 *.clave
 *.p8
 .env
+# Rust y app Tauri
+target/
+app/dist/
+app/node_modules/
+app/src-tauri/gen/

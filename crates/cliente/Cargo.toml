@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 los autores de Atenea
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "atenea-cliente"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cliente local-first, caché SQLite, sincronización selectiva y CLI de Atenea."
+
+[lib]
+name = "atenea_cliente"
+path = "src/lib.rs"
+
+[[bin]]
+name = "atenea-sync"
+path = "src/bin/atenea-sync.rs"
+
+[dependencies]
+atenea-contrato = { path = "../contrato" }
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true
+sha2.workspace = true
+hex.workspace = true
+clap.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

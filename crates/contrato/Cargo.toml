@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 los autores de Atenea
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "atenea-contrato"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Tipos, IDs, citas y firma del contrato común de Atenea (v0.7)."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
